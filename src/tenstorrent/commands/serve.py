@@ -745,7 +745,8 @@ def _serve_with_tt_model_manager(
     if device is not None:
         appctx.output.warn(
             "--device is a tt-inference-server option; tt-model detects the machine "
-            "itself (override with its own --arch)."
+            "itself (override with its own --arch). To serve on one chip, pass "
+            "tt-model's --device-id N."
         )
     # The author's own build: no catalog row can vouch for it, so there is
     # nothing to warn about or confirm.

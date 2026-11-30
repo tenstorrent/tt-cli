@@ -480,6 +480,8 @@ def test_serve_tt_model_warns_that_device_is_not_its_flag(
     result = runner.invoke(app, ["serve", "ns/bundle", "--device", "p300x2"])
     assert result.exit_code == 0, result.output
     assert "--device is a tt-inference-server option" in result.output
+    # what pins a bundle to a chip instead, so the warning is a way forward
+    assert "--device-id" in result.output
     record = json.loads(fake_model_manager.read_text().splitlines()[-1])
     assert "--device" not in record["argv"]
 
