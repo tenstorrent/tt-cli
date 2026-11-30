@@ -303,6 +303,90 @@ def test_ps_probe_marks_a_silent_running_container_starting(runner, fake_docker)
     assert elapsed < 4
 
 
+COHOST_LABELS = {
+    "org.tenstorrent.tt-model": "cohost-speech-blackhole",
+    "org.tenstorrent.tt-model.repo": "jashansinghTT/cohost-speech-blackhole",
+    "org.tenstorrent.tt-model.profile": "p150",
+    "tt.model.kind": "cohost",
+    # every co-host group is labelled OpenAI-compatible, whatever its members speak
+    "tt.model.openai_compatible": "true",
+}
+
+
+def _cohost(status_port: int) -> dict:
+    """A co-host group: three member ports, then its status port, the highest."""
+    record = _record(
+        "c0c0c0c0c0c0" + "0" * 52,
+        "tt-model-cohost-speech-blackhole-p150",
+        image="tt-model/cohost-speech:r3",
+        labels=COHOST_LABELS,
+    )
+    record["HostConfig"]["PortBindings"] = {
+        f"{p}/tcp": [{"HostIp": "0.0.0.0", "HostPort": str(p)}]
+        for p in range(status_port - 3, status_port + 1)
+    }
+    return record
+
+
+def _members(**ready: bool) -> dict:
+    return {
+        "mesh_device": "P150",
+        "members": {name: {"kind": "app", "port": 0, "ready": r} for name, r in ready.items()},
+    }
+
+
+@pytest.mark.fakes_only
+def test_ps_cohost_row_is_healthy_when_its_status_reports_every_member_ready(
+    runner, fake_docker, answering
+):
+    set_containers, _ = fake_docker
+    status = answering(_members(whisper=True, s2pro=True, music3=True))
+    set_containers([_cohost(status)])
+    result = runner.invoke(app, ["model", "ps", "--json"])
+    assert result.exit_code == 0, result.output
+    row = _served(result)["served"][0]
+    assert row["health"] == "healthy"
+    assert row["port"] == status - 3  # the first member, as for any row
+
+
+@pytest.mark.fakes_only
+def test_ps_cohost_row_with_a_member_still_loading_is_starting(
+    runner, fake_docker, answering
+):
+    set_containers, _ = fake_docker
+    status = answering(_members(whisper=True, s2pro=False, music3=True))
+    set_containers([_cohost(status)])
+    result = runner.invoke(app, ["model", "ps", "--json"])
+    assert _served(result)["served"][0]["health"] == "starting"
+
+
+@pytest.mark.fakes_only
+def test_ps_non_openai_row_is_healthy_on_health_alone(runner, fake_docker, answering):
+    """A robot policy server answers /health and has no /v1/models."""
+    set_containers, _ = fake_docker
+    port = answering({"status": "ok"})
+    record = _tt_model(port=port)
+    record["Config"]["Labels"] = {
+        **TT_MODEL_LABELS, "tt.model.kind": "container", "tt.model.openai_compatible": "false",
+    }
+    set_containers([record])
+    result = runner.invoke(app, ["model", "ps", "--json"])
+    row = _served(result)["served"][0]
+    assert row["health"] == "healthy"
+    assert row["served_id"] is None
+
+
+@pytest.mark.fakes_only
+def test_ps_non_openai_row_with_a_failing_health_is_starting(runner, fake_docker, answering):
+    set_containers, _ = fake_docker
+    port = answering({"status": "loading"}, status=503)
+    record = _tt_model(port=port)
+    record["Config"]["Labels"] = {**TT_MODEL_LABELS, "tt.model.openai_compatible": "false"}
+    set_containers([record])
+    result = runner.invoke(app, ["model", "ps", "--json"])
+    assert _served(result)["served"][0]["health"] == "starting"
+
+
 @pytest.mark.fakes_only
 def test_ps_probe_ignores_a_non_openai_server_on_the_default_port(
     runner, fake_docker, served, monkeypatch

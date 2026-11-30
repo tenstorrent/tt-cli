@@ -42,6 +42,7 @@ from ...tools.runlog import open_secure_file
 from ...tools.runner import LineSplitter, Runner
 from ...ui.cards import interrupted_panel, ready_panel
 from ...ui.format import fmt_bytes, fmt_duration
+from . import readiness
 from .preparation import Preparation
 from .progress import Checklist, PhaseTracker, WeightsProgress, phases_for
 
@@ -286,6 +287,9 @@ def _watch(
     state: dict[str, object] = {
         "logs": None, "gone": False, "fatal": False, "next_look": 0.0, "next_weigh": 0.0,
         "fetching": None, "hf_home": None,
+        # The container's labels, read once it exists: they say which test of
+        # readiness applies (readiness.py), so nothing is probed before them.
+        "labels": None,
     }
 
     def pump_backend(chunk: bytes) -> None:
@@ -320,6 +324,7 @@ def _watch(
         )
         if exists.returncode != 0:
             return
+        state["labels"] = _labels(runner, runtime, str(prepare.container))
         if prepare.endpoint_port is None:
             prepare.endpoint_port = min(
                 _inspect_ports(runner, runtime, str(prepare.container))[1], default=None
@@ -497,12 +502,12 @@ def _watch(
             if drained and proc.returncode != 0 and ready_at is None:
                 return finish("failed")
 
-            if ready_at is None and prepare.container and now >= next_probe:
+            if (
+                ready_at is None and prepare.container and state["labels"] is not None
+                and now >= next_probe
+            ):
                 next_probe = now + _PROBE_INTERVAL_S
-                base_url = endpoint_for(prepare, port)
-                if discovery.probe(
-                    base_url, timeout_s=_PROBE_TIMEOUT_S
-                ) and _healthy(base_url) and _serves_on(runner, runtime, str(prepare.container), prepare.endpoint_port or port):
+                if _answering(runner, runtime, prepare, port, state["labels"]):
                     # Not returned yet unless the backend is done: it may poll
                     # the same endpoint and be about to exit on its own, and
                     # cutting its pipe mid-write would break a serve that has
@@ -527,6 +532,42 @@ def _watch(
             _release(logs)
             logs.terminate()
         _release(proc)
+
+
+def _answering(
+    runner: Runner, runtime: str, prepare: Preparation, port: int, labels: dict
+) -> bool:
+    """Whether this serve's server is ready, by the test its kind calls for, and
+    is this container's rather than a neighbour's on the same port."""
+    container = str(prepare.container)
+    if readiness.how(labels) != readiness.OPENAI:
+        # A co-host group or a server without the OpenAI API (readiness.py),
+        # asked on a port this container publishes.
+        running, ports = _inspect_ports(runner, runtime, container)
+        check = readiness.ready_check(labels, ports)
+        return running and check is not None and readiness.answers(
+            check, timeout_s=_PROBE_TIMEOUT_S
+        )
+    base_url = endpoint_for(prepare, port)
+    return bool(
+        discovery.probe(base_url, timeout_s=_PROBE_TIMEOUT_S)
+        and _healthy(base_url)
+        and _serves_on(runner, runtime, container, prepare.endpoint_port or port)
+    )
+
+
+def _labels(runner: Runner, runtime: str, container: str) -> dict:
+    """The container's labels; empty when docker cannot say (the /v1/models
+    test then applies, as it did before kinds were told apart)."""
+    listed = runner.capture(
+        [runtime, "inspect", "--format", "{{json .Config.Labels}}", container],
+        tool=runtime, check=False,
+    )
+    try:
+        labels = json.loads(listed.stdout or "null") if listed.returncode == 0 else None
+    except ValueError:
+        labels = None
+    return labels if isinstance(labels, dict) else {}
 
 
 def _healthy(base_url: str) -> bool:

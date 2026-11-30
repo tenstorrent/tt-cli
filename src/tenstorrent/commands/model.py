@@ -1929,9 +1929,10 @@ def _ps_table(payload: dict) -> Table | str:
     table = Table(
         title="Served models",
         caption=(
-            "health: healthy answers GET /v1/models; starting is running but not "
-            "answering yet (docker logs -f <container>); stopped appears only with "
-            "--all; unknown means not probed or no published port."
+            "health: healthy answers GET /v1/models (a co-host group: every member "
+            "ready; a server without the OpenAI API: GET /health); starting is "
+            "running but not ready yet (docker logs -f <container>); stopped appears "
+            "only with --all; unknown means not probed or no published port."
         ),
     )
     table.add_column("name", overflow="fold")
