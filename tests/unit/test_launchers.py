@@ -772,7 +772,7 @@ def ttdr_home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def nothing_answers(monkeypatch):
-    monkeypatch.setattr("tenstorrent.launchers.apps.deep_research.probe", lambda url, **_: None)
+    monkeypatch.setattr("tenstorrent.launchers.recipe_app.probe", lambda url, **_: None)
 
 
 class _Ttdr:
@@ -865,7 +865,7 @@ def test_deep_research_offers_the_recipe_that_fits_what_is_running(nothing_answe
 def test_deep_research_never_serves_over_another_server_on_a_cohost_port(monkeypatch):
     other = RunningModel(served_id="Qwen/Qwen3-32B", base_url="http://127.0.0.1:8000/v1")
     monkeypatch.setattr(
-        "tenstorrent.launchers.apps.deep_research.probe",
+        "tenstorrent.launchers.recipe_app.probe",
         lambda url, **_: [other] if ":8000/" in url else None,
     )
     with pytest.raises(TTError) as err:
@@ -915,14 +915,14 @@ def test_deep_research_home_is_ttdr_home_else_its_default(tmp_path, monkeypatch)
 def test_deep_research_waits_until_every_model_of_its_recipe_answers(monkeypatch):
     model = RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1")
     monkeypatch.setattr(
-        "tenstorrent.launchers.apps.deep_research.probe",
+        "tenstorrent.launchers.recipe_app.probe",
         lambda url, **_: None if ":8004/" in url else [model],
     )
     with pytest.raises(TTError) as err:
         deep_research.served_llm(RECIPES[0])
     assert "Qwen3-VL-Reranker-8B" in err.value.what
     assert "tt model logs raahemnabeel/qwen3-vl-reranker-8b" in err.value.next_step
-    monkeypatch.setattr("tenstorrent.launchers.apps.deep_research.probe", lambda url, **_: [model])
+    monkeypatch.setattr("tenstorrent.launchers.recipe_app.probe", lambda url, **_: [model])
     assert deep_research.served_llm(RECIPES[0]) == model
 
 

@@ -1003,7 +1003,7 @@ def deep_research(monkeypatch, tmp_path, fake_docker_containers, model_manager_b
     recipes = json.loads(recipes_json.read_text())
     served = {m["url"]: RunningModel(served_id=m["model"], base_url=m["url"])
               for m in recipes[0]["models"]}
-    monkeypatch.setattr("tenstorrent.launchers.apps.deep_research.probe", lambda url, **_: (
+    monkeypatch.setattr("tenstorrent.launchers.recipe_app.probe", lambda url, **_: (
         [served[url]] if serve.answering and url in served else None
     ))
 
@@ -1218,7 +1218,7 @@ def test_deep_research_does_not_serve_over_another_model(runner, deep_research, 
 
     deep_research()  # nothing of its own running, but another model answers on 8000
     other = RunningModel(served_id="Qwen/Qwen3-32B", base_url="http://localhost:8000/v1")
-    monkeypatch.setattr("tenstorrent.launchers.apps.deep_research.probe", lambda url, **_: (
+    monkeypatch.setattr("tenstorrent.launchers.recipe_app.probe", lambda url, **_: (
         [other] if ":8000/" in url else None
     ))
     # A cohost bundle's ports are fixed; ttdr moves only a bundle of its own.
