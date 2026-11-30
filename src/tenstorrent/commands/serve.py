@@ -579,6 +579,8 @@ def _plan_renderer(plan: dict) -> Group:
                 if plan["port"]
                 else f"{bundle['port'] or '—'}  [dim](from the bundle)[/dim]",
             )
+            if bundle.get("members"):
+                table.add_row("members", _members_cell(bundle, plan["port"] or bundle["port"]))
         elif bundle is None:
             table.add_row(
                 "configuration",
@@ -661,6 +663,16 @@ def _plan_renderer(plan: dict) -> Group:
     # with an ellipsis, and a command you cannot copy is worse than none.
     command = Text(" ".join(shlex.quote(a) for a in plan["argv"]), style="dim")
     return Group(table, Text("\ncommand:", style="bold"), command)
+
+
+def _members_cell(bundle: dict, port: int | None) -> str:
+    """A cohost group's members and status endpoint, at real ports when the
+    serve port is known, else as offsets from it."""
+    def at(offset: int) -> str:
+        return str(port + offset) if port else f"+{offset}"
+
+    members = ", ".join(f"{m['name']} {at(m['port_offset'])}" for m in bundle["members"])
+    return f"{members} · status {at(bundle['status_offset'])}"
 
 
 def _token_cell(source: str | None) -> str:

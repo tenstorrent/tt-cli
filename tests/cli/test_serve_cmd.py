@@ -938,6 +938,48 @@ def test_serve_dry_run_reads_a_pulled_bundles_own_manifest(runner, pulled_bundle
     assert bundle["hardware"] == "p300x2"
 
 
+COHOST_MANIFEST = {
+    "schema_version": "5.1",
+    "name": "cohost-vision",
+    "arch": "blackhole",
+    "device_count": 1,
+    "weights": {"repo_id": "changh95/hamer-weights"},
+    "container": {
+        "kind": "cohost",
+        "image": {"tag": "tt-model/cohost-vision:003ea810f61d"},
+        "runtime": {"members": [
+            {"name": "hamer", "kind": "app", "port_offset": 0},
+            {"name": "gaze", "kind": "app", "port_offset": 1},
+            {"name": "rfdetr", "kind": "app", "port_offset": 2},
+            {"name": "vggt", "kind": "app", "port_offset": 3},
+        ]},
+        "serve": {"port": 20000},
+        "serve_profiles": [{"name": "p150"}],
+    },
+}
+
+
+def test_serve_dry_run_reads_a_local_manifest_and_names_every_members_port(
+    runner, tmp_path, isolated_dirs, monkeypatch
+):
+    """A local package has no index entry, but its manifest is right there: a
+    cohost group's dry run says where each member and the status endpoint will
+    listen."""
+    path = tmp_path / "cohost-vision" / "tt_kernel_manifest.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(COHOST_MANIFEST))
+    result = runner.invoke(app, ["serve", str(path), "--port", "21000", "--dry-run", "--json"])
+    assert result.exit_code == 0, result.output
+    bundle = json.loads(result.stdout)["bundle"]
+    assert bundle["engine"] == "cohost"
+    assert bundle["image"] == "tt-model/cohost-vision:003ea810f61d"
+    assert [m["name"] for m in bundle["members"]] == ["hamer", "gaze", "rfdetr", "vggt"]
+    assert bundle["status_offset"] == 4
+    monkeypatch.setenv("COLUMNS", "200")
+    table = runner.invoke(app, ["serve", str(path), "--port", "21000", "--dry-run"])
+    assert "hamer 21000, gaze 21001, rfdetr 21002, vggt 21003 · status 21004" in table.output
+
+
 def test_serve_dry_run_does_not_fetch_a_manifest_for_an_unpulled_bundle(
     runner, isolated_dirs, monkeypatch
 ):

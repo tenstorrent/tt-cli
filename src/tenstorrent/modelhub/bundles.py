@@ -224,9 +224,10 @@ def installed_bundle_ids() -> set[str]:
 
 
 def _manifest_for(repo_id: str, entry: dict) -> dict | None:
-    """A pulled bundle's manifest. The index records its path; fall back to the
-    conventional location for an older entry that does not."""
-    candidates = []
+    """A pulled bundle's manifest, or a local package's by its own path. The
+    index records a pulled one's path; fall back to the conventional location
+    for an older entry that does not."""
+    candidates = [Path(repo_id).expanduser()] if is_manifest_path(repo_id) else []
     recorded = entry.get("manifest")
     if recorded:
         candidates.append(Path(str(recorded)))
@@ -323,7 +324,8 @@ def serve_details(repo_id: str) -> dict | None:
     tt-model owns these values and applies them itself; tt neither passes nor
     overrides them, so this is reporting, not configuration.
     """
-    entry = installed_bundles().get(repo_id.lower())
+    # A local package is not in the index; its manifest is at the path itself.
+    entry = {} if is_manifest_path(repo_id) else installed_bundles().get(repo_id.lower())
     if entry is None:
         return None
     manifest = _manifest_for(repo_id, entry)
@@ -356,6 +358,25 @@ def serve_details(repo_id: str) -> dict | None:
         # only profile is it (container_manifest.resolved_default, mirrored).
         "default_profile": container.get("default_profile")
         or (profiles[0] if profiles else None),
+        # A cohost group: one port per member, from the serve port, then the
+        # status endpoint on the port after the last.
+        **_cohost_ports(container),
+    }
+
+
+def _cohost_ports(container: dict) -> dict:
+    """members [{name, kind, port_offset}] and status_offset of a cohost
+    container, as offsets from its serve port; empty for any other kind."""
+    if container.get("kind") != "cohost":
+        return {"members": [], "status_offset": None}
+    members = [
+        {"name": str(m.get("name")), "kind": m.get("kind"), "port_offset": int(m.get("port_offset") or 0)}
+        for m in ((container.get("runtime") or {}).get("members") or [])
+        if isinstance(m, dict) and m.get("name")
+    ]
+    return {
+        "members": members,
+        "status_offset": max((m["port_offset"] for m in members), default=-1) + 1,
     }
 
 
