@@ -166,6 +166,40 @@ def test_ensure_reinstalls_when_installed_version_is_stale(registry):
     assert registry.state.get("tt-inference-server").version == golden
 
 
+def test_concurrent_ensures_of_a_stale_tool_install_it_once(registry, monkeypatch):
+    """Two tt processes that find a tool stale at once (a pin bump, then two sessions)
+    must not both reinstall it: `uv tool install --force` into the same venv deletes
+    what the other is writing, and the tool the first one already handed over to."""
+    import threading
+    import time
+
+    stale = registry.paths.tool_bin_dir / "run.py"
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text("")
+    ToolState(registry.paths).record("tt-inference-server", version="v0.0.1", path=stale)
+    fake = registry._fake_installer
+    real_install = fake.install
+
+    def slow_install(spec, *, offline=False):
+        time.sleep(0.3)  # long enough for the other caller to find the tool stale too
+        return real_install(spec, offline=offline)
+
+    monkeypatch.setattr(fake, "install", slow_install)
+    paths: list = []
+    threads = [
+        threading.Thread(target=lambda: paths.append(registry.ensure("tt-inference-server")))
+        for _ in range(2)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert fake.calls == [("tt-inference-server", False)]  # installed once, not twice
+    fresh = registry.state.get("tt-inference-server")
+    assert fresh.version == registry.spec("tt-inference-server").golden_version
+    assert paths == [fresh.path, fresh.path]  # the one that waited got the new install
+
+
 def test_ensure_leaves_env_and_override_resolutions_alone(registry, monkeypatch, tmp_path):
     custom = tmp_path / "my-run.py"
     custom.write_text("")
