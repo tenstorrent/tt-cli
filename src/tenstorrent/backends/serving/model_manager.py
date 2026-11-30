@@ -53,6 +53,14 @@ def looks_like_bundle_id(name: str) -> bool:
     return len(parts) == 2 and all(parts) and not any(c.isspace() for c in name)
 
 
+def _log_slug(target: str) -> str:
+    """A file-name-safe name for a serve's raw log: the package's directory for a
+    manifest path, the Hub id with its slash replaced otherwise."""
+    if bundles.is_manifest_path(target):
+        return Path(target).expanduser().resolve().parent.name
+    return target.replace("/", "--")
+
+
 @dataclass(frozen=True)
 class BundleLaunch:
     """A resolved `tt-model serve`, from prepare() to launch()."""
@@ -145,7 +153,7 @@ class ModelManagerBackend:
             ui.handoff()
             return self.runner.stream(plan.argv, env=self._env(), tool=TOOL)
         repo_id = plan.repo_id
-        raw_log = boot.raw_log_path(self.config.paths.logs_dir, repo_id.replace("/", "--"))
+        raw_log = boot.raw_log_path(self.config.paths.logs_dir, _log_slug(repo_id))
         return boot.report_watched(
             self.output,
             name=repo_id,

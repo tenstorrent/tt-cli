@@ -394,6 +394,68 @@ def test_serve_offline_makes_tt_model_use_the_local_bundle(
     assert record["argv"] == ["--verbose", "serve", "ns/bundle", "--detach", "--local-only"]
 
 
+@pytest.fixture
+def local_manifest(tmp_path):
+    """A locally built package: its manifest on disk, not on the Hub or in the catalog."""
+    path = tmp_path / "cohost-vision" / "tt_kernel_manifest.json"
+    path.parent.mkdir()
+    path.write_text('{"name": "cohost-vision", "kind": "container"}')
+    return path
+
+
+@pytest.mark.fakes_only
+def test_serve_accepts_a_local_manifest_path_and_passes_device_id(
+    runner, fake_model_manager, local_manifest, isolated_dirs
+):
+    """A package built on this machine is served from its manifest path, and
+    tt-model's own --device-id still passes through to pin it to a chip."""
+    result = runner.invoke(
+        app,
+        ["serve", str(local_manifest), "--device-id", "1", "--port", "21000", "--detach"],
+    )
+    assert result.exit_code == 0, result.output
+    assert _served(fake_model_manager) == [
+        ["serve", str(local_manifest), "--port", "21000", "--detach", "--device-id", "1"]
+    ]
+
+
+@pytest.mark.fakes_only
+def test_serve_a_local_manifest_is_not_checked_against_the_catalog(
+    runner, fake_model_manager, local_manifest, curated_catalog, isolated_dirs
+):
+    """No catalog row can vouch for the author's own build, so there is nothing
+    to warn about or confirm, even without a terminal to ask on."""
+    curated_catalog("ns/other")
+    result = runner.invoke(app, ["serve", str(local_manifest), "--detach"])
+    assert result.exit_code == 0, result.output
+    assert "not a verified community bundle" not in result.output
+    assert "not in the model catalog" not in result.output
+    assert f"local package {local_manifest}" in result.output
+    assert len(_served(fake_model_manager)) == 1
+
+
+@pytest.mark.fakes_only
+def test_serve_watched_local_manifest_names_its_log_after_the_package(
+    runner, fake_model_manager, local_manifest, isolated_dirs
+):
+    result = runner.invoke(app, ["serve", str(local_manifest)])
+    assert result.exit_code == 0, result.output
+    assert f"tt model logs {local_manifest} --follow" in result.output
+    assert sorted((isolated_dirs / "data" / "logs").glob("serve-cohost-vision-*.log"))
+
+
+@pytest.mark.parametrize("name", ["notes.json", "missing/tt_kernel_manifest.json"])
+def test_serve_a_path_that_is_not_a_local_manifest_is_an_unknown_model(
+    runner, tmp_path, isolated_dirs, name
+):
+    """Only an existing tt_kernel_manifest.json is a package; any other path keeps
+    the catalog's error rather than reaching tt-model."""
+    (tmp_path / "notes.json").write_text("{}")
+    result = runner.invoke(app, ["serve", str(tmp_path / name)])
+    assert result.exit_code == ExitCode.USAGE
+    assert "Unknown model" in result.output
+
+
 def test_serve_unknown_name_that_is_not_a_bundle_id_is_usage(runner, isolated_dirs):
     """A catalog typo must keep the catalog's error rather than becoming a Hub 404."""
     result = runner.invoke(app, ["serve", "Llama-3.1-8B-Instrukt"])

@@ -1000,6 +1000,14 @@ def _dispatch(appctx, name: str):
     return None, name
 
 
+def _dispatch_served(appctx, name: str):
+    """_dispatch, plus the path of a local package's manifest: what `tt serve`
+    accepts, `tt model stop` and `tt model logs` accept too."""
+    if bundles.is_manifest_path(name):
+        return None, name
+    return _dispatch(appctx, name)
+
+
 model_app.command("serve", no_args_is_help=True, context_settings=SERVE_CONTEXT_SETTINGS)(serve)
 
 
@@ -1009,7 +1017,8 @@ def stop_model(
     ctx: typer.Context,
     names: list[str] = typer.Argument(
         None,
-        help="Model names or tt-model bundle ids, e.g. `tt model stop $(tt model ps --names)`.",
+        help="Model names, tt-model bundle ids or local package manifest paths, "
+        "e.g. `tt model stop $(tt model ps --names)`.",
         autocompletion=complete_local_model,
     ),
     profile: str = typer.Option(None, "--profile", help="Stop only this profile."),
@@ -1035,7 +1044,7 @@ def stop_model(
             exit_code=ExitCode.USAGE,
         )
     # Every name resolved first: a typo stops nothing.
-    targets = [(name, *_dispatch(appctx, name)) for name in dict.fromkeys(names)]
+    targets = [(name, *_dispatch_served(appctx, name)) for name in dict.fromkeys(names)]
     failed = []
     for name, model, bundle in targets:
         try:
@@ -1142,7 +1151,7 @@ def _stop_catalog_model(appctx, model) -> None:
 def logs_model(
     ctx: typer.Context,
     name: str = typer.Argument(
-        help="Model name or tt-model bundle id.",
+        help="Model name, tt-model bundle id or local package manifest path.",
         autocompletion=complete_local_model,
     ),
     follow: bool = typer.Option(
@@ -1177,7 +1186,7 @@ def logs_model(
             next_step="Drop --json; `tt model ps --json` has the structured view.",
             exit_code=ExitCode.USAGE,
         )
-    model, bundle = _dispatch(appctx, name)
+    model, bundle = _dispatch_served(appctx, name)
     try:
         if bundle is not None:
             _logs_bundle(appctx, bundle, follow=follow, since=since, tail=tail, profile=profile)

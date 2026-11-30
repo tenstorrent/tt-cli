@@ -481,6 +481,31 @@ def test_model_stop_bundle_delegates_to_tt_model(
     assert record["argv"] == ["stop", "ns/bundle"]
 
 
+@pytest.fixture
+def local_manifest(tmp_path):
+    """A locally built package, served from its manifest path (tt serve accepts it)."""
+    path = tmp_path / "cohost-vision" / "tt_kernel_manifest.json"
+    path.parent.mkdir()
+    path.write_text('{"name": "cohost-vision", "kind": "container"}')
+    return path
+
+
+@pytest.mark.fakes_only
+def test_model_stop_accepts_a_local_manifest_path(
+    runner, fake_model_manager, local_manifest, isolated_dirs
+):
+    result = runner.invoke(app, ["model", "stop", str(local_manifest)])
+    assert result.exit_code == 0, result.output
+    record = json.loads(fake_model_manager.read_text().splitlines()[-1])
+    assert record["argv"] == ["stop", str(local_manifest)]
+
+
+def test_model_stop_a_missing_manifest_path_is_an_unknown_model(runner, tmp_path, isolated_dirs):
+    result = runner.invoke(app, ["model", "stop", str(tmp_path / "x" / "tt_kernel_manifest.json")])
+    assert result.exit_code == ExitCode.USAGE
+    assert "Unknown model" in result.output
+
+
 def test_model_rm_removes_only_the_named_models_artifacts(
     runner, fake_checkout, always_tty, isolated_dirs
 ):
@@ -746,6 +771,16 @@ def test_model_logs_bundle_forwards_follow_and_profile(
     assert result.exit_code == 0, result.output
     record = json.loads(fake_model_manager.read_text().splitlines()[-1])
     assert record["argv"] == ["logs", "ns/bundle", "--follow", "--profile", "fast"]
+
+
+@pytest.mark.fakes_only
+def test_model_logs_accepts_a_local_manifest_path(
+    runner, fake_model_manager, fake_docker, local_manifest, isolated_dirs
+):
+    result = runner.invoke(app, ["model", "logs", str(local_manifest), "--follow"])
+    assert result.exit_code == 0, result.output
+    record = json.loads(fake_model_manager.read_text().splitlines()[-1])
+    assert record["argv"] == ["logs", str(local_manifest), "--follow"]
 
 
 def _tt_model_container(repo: str, profile: str, *, running: bool = True) -> dict:

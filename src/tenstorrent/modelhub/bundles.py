@@ -380,6 +380,18 @@ def _classify(tags: list[str]) -> tuple[str | None, str | None, list[str], list[
 MANIFEST_NAME = "tt_kernel_manifest.json"  # tt-model's on-disk contract, unrenamed
 
 
+def is_manifest_path(name: str) -> bool:
+    """Whether `name` is a path to a package's own manifest on this machine.
+
+    tt-model serves, stops and shows the logs of a package by that path as well as
+    by its Hub id; it is how an author runs a build before it is published. Only
+    an existing file with the manifest's name counts, so any other path keeps the
+    catalog's "unknown model" error.
+    """
+    path = Path(name).expanduser()
+    return path.name == MANIFEST_NAME and path.is_file()
+
+
 def is_bundle_repo(repo_id: str) -> bool | None:
     """Whether a Hub repo is a tt-model bundle rather than a plain weights repo.
 

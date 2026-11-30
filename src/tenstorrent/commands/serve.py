@@ -112,9 +112,9 @@ def serve(
     ctx: typer.Context,
     model: str = typer.Argument(
         None,
-        help="Catalog model name (Llama-3.1-8B-Instruct) or a tt-model bundle id "
-        "(namespace/name). Omit it with --inference-server/--studio/"
-        "--model-manager to pick from a list.",
+        help="Catalog model name (Llama-3.1-8B-Instruct), a tt-model bundle id "
+        "(namespace/name), or the path of a local package's tt_kernel_manifest.json. "
+        "Omit it with --inference-server/--studio/--model-manager to pick from a list.",
         autocompletion=complete_model,
     ),
     inference_server: bool = typer.Option(
@@ -732,8 +732,10 @@ def _serve_with_tt_model_manager(
     yes: bool = False,
 ) -> None:
     """Fallback path: a name the released spec does not know. Only Hub-style bundle
-    ids route here — anything else is a catalog typo and gets the catalog's error."""
-    if not looks_like_bundle_id(model):
+    ids and local package manifests route here — anything else is a catalog typo
+    and gets the catalog's error."""
+    local = bundles.is_manifest_path(model)
+    if not (local or looks_like_bundle_id(model)):
         raise unknown_model_error(model, catalog_origin)
     backend = ModelManagerBackend(
         appctx.registry, appctx.runner, appctx.config, appctx.output
@@ -745,7 +747,9 @@ def _serve_with_tt_model_manager(
             "--device is a tt-inference-server option; tt-model detects the machine "
             "itself (override with its own --arch)."
         )
-    verified = _check_verified(appctx, model)
+    # The author's own build: no catalog row can vouch for it, so there is
+    # nothing to warn about or confirm.
+    verified = local or _check_verified(appctx, model)
     if dry_run:
         plan = backend.plan(
             model, offline=offline, port=port, serve_flags=serve_flags, extra_args=extra_args
@@ -755,8 +759,11 @@ def _serve_with_tt_model_manager(
     if not verified and "--print" not in (serve_flags or []):
         _confirm_unverified(appctx, model, yes=yes)
     ui = appctx.output.ui
-    origin = f" ({catalog_origin})" if appctx.output.verbose else ""
-    ui.note(f"{model} is not in the model catalog{origin} — serving it as a tt-model bundle")
+    if local:
+        ui.note(f"Serving the local package {model} through tt-model")
+    else:
+        origin = f" ({catalog_origin})" if appctx.output.verbose else ""
+        ui.note(f"{model} is not in the model catalog{origin} — serving it as a tt-model bundle")
     ui.register_phases(PHASES)
     with ui.phase("Checks"):
         with ui.step("Container runtime") as step:
