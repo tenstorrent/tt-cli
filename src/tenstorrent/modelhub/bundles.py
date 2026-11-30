@@ -44,7 +44,7 @@ _KIND_TAGS = {
     "self-contained": "self-contained",
     "thin": "thin",
 }
-_ENGINE_TAGS = ("vllm-plugin", "vllm", "tt-dit-server")
+_ENGINE_TAGS = ("vllm-plugin", "vllm", "tt-dit-server", "cohost")
 _ENGINE_SUFFIXES = ("-server", "-plugin")
 
 

@@ -50,6 +50,15 @@ def test_classify_splits_arch_from_hardware_tags():
     assert hardware == ["p150x4"]
 
 
+def test_classify_reads_a_cohost_groups_engine_from_its_tag():
+    """Tags exactly as the Hub reports them for jashansinghTT/cohost-speech-blackhole."""
+    kind, engine, arch, hardware = _classify(
+        ["blackhole", "cohost", "p150", "tt-model-cache", "tt-model-catalog",
+         "tt-model-container", "text-to-speech", "license:other", "region:us"]
+    )
+    assert (kind, engine, arch, hardware) == ("container", "cohost", ["blackhole"], ["p150"])
+
+
 def test_classify_sorts_multiple_hardware_tags():
     _, _, _, hardware = _classify(["p300x2", "p150x4"])
     assert hardware == ["p150x4", "p300x2"]
