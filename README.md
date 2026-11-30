@@ -130,6 +130,8 @@ tt launch hermes --web                 # its web dashboard and chat, on the same
 tt launch stop hermes                  # stop that dashboard (any running Hermes dashboard)
 tt launch deep-research                # installs and starts tt-deep-research; serves its models first if none are running
 tt launch stop deep-research           # its `ttdr down`: the app and its models stop, data kept (--keep-models leaves the models)
+tt launch tacit                        # installs and starts Tacit: nine models on four Blackhole chips, and its web app
+tt launch stop tacit                   # its `tacit down`: the app and the groups it started stop, data kept
 ```
 
 ## Serving backends

@@ -1,0 +1,26 @@
+{
+  "version": "2.0.0b1",
+  "home": "/home/someone/.tacit",
+  "recipe": "default",
+  "ready": false,
+  "app": {"running": true, "pid": 41233, "url": "http://127.0.0.1:8710", "healthy": true},
+  "groups": [
+    {"name": "vision", "state": "ready", "chips": [0], "container": "tt-model-cohost-vision-p150",
+     "started_by_tacit": true,
+     "members": [{"name": "hamer", "url": "http://127.0.0.1:21000", "ready": true},
+                 {"name": "gaze", "url": "http://127.0.0.1:21001", "ready": true},
+                 {"name": "rfdetr", "url": "http://127.0.0.1:21002", "ready": true},
+                 {"name": "vggt", "url": "http://127.0.0.1:21003", "ready": true}]},
+    {"name": "speech", "state": "ready", "chips": [1],
+     "container": "tt-model-cohost-speech-blackhole-p150", "started_by_tacit": true,
+     "members": [{"name": "whisper", "url": "http://127.0.0.1:21010", "ready": true},
+                 {"name": "s2pro", "url": "http://127.0.0.1:21011", "ready": true},
+                 {"name": "music3", "url": "http://127.0.0.1:21012", "ready": true}]},
+    {"name": "llm", "state": "ready", "chips": [2],
+     "container": "tt-model-gpt-oss-20b-blackhole-fast-p150", "started_by_tacit": false,
+     "members": [{"name": "llm", "url": "http://127.0.0.1:21020/v1", "ready": true}]},
+    {"name": "gr00t", "state": "booting", "chips": [3],
+     "container": "tt-model-gr00t-n1.7-3b-p150-default", "started_by_tacit": true,
+     "members": [{"name": "gr00t", "url": "http://127.0.0.1:21030", "ready": false}]}
+  ]
+}

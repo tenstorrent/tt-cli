@@ -105,3 +105,23 @@ bin = "ttdr"
 python = "3.12"
 # Only users who launch it need it.
 lazy = true
+
+[tools.tacit]
+# Tacit: teach a robot by showing it (expert video to skill, lesson and robot
+# policy), with the models it serves on this machine's chips. `tt tacit <verb>`
+# forwards to its own `tacit` CLI. Not on PyPI, so uv installs it from git at a
+# release commit: one with the web UI built into the tree, which the wheel needs
+# (there is no Node at install time). The [robot] extra is the simulator and the
+# CPU build of torch for training policies.
+kind = "uv-tool"
+package = "tacit[robot]"
+# bin is set explicitly because bin_name would otherwise be the package string,
+# extra and all.
+bin = "tacit"
+repo = "https://github.com/jashansinghTT/tacit"
+golden_version = "cbc18b41d9f03a879f71390f0f8fc64641d41aca"
+python = "3.12"
+health = ["--version"]
+# Only users who run Tacit need it: installed on first use of `tt tacit` or
+# `tt launch tacit` (`tt update --include-lazy` forces it).
+lazy = true

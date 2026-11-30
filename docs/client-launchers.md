@@ -43,6 +43,16 @@ tt launch hermes        # picks the recipe's LLM from the models it serves
 
 `qb2-deep-research` is the skill for cited research with those tools. Hermes reads it from the app's folder, so it updates with the app.
 
+## Tacit: tt installs and starts it
+
+[Tacit](https://github.com/jashansinghTT/tacit) teaches a robot by showing it: a video of an expert becomes a skill, a lesson and a robot policy. `tt launch tacit` installs it at tt's pinned release on first launch and runs `tacit up --recipe <recipe>`, after asking you once. `tacit up` serves the recipe's model groups that are not running, one per Blackhole chip (vision, speech, an LLM and GR00T: nine models), waits until every member answers, and starts the web app on <http://127.0.0.1:8710> (the next free port if another program holds it, unless `--port` pins it). Tacit keeps its state, data and logs in `~/.tacit` (`$TACIT_HOME`).
+
+| App | Command | Install first | Models | Runs |
+|---|---|---|---|---|
+| [Tacit](https://github.com/jashansinghTT/tacit) | `tt launch tacit` | git and Docker. Nothing else: tt installs the app (Python 3.12 via uv) | its recipe's four groups on four Blackhole chips; `tacit up` serves the ones not running, through tt's own tt-model | the app on <http://127.0.0.1:8710>; `tt launch stop tacit` runs `tacit down`: the app and the groups `tacit up` started stop, groups it reused keep serving, and its data is kept (`--keep-models` stops only the app) |
+
+tt recognises a recipe's groups by their container names, so a group already serving is reused, and a second `tt launch tacit` with everything up says it is already running and restarts nothing. It never serves over models it didn't start: if another bundle holds the chips, or something else answers on one of the recipe's ports (Tacit's ports are fixed), it says what to stop and starts nothing. The first start builds the vision group locally and downloads the bundles (tens of GB, 30-60 minutes); later starts take minutes. `tt tacit <verb>` runs Tacit's own CLI against the running app.
+
 ## Terminal coding agents: you install them, tt configures them
 
 tt never installs these. Install the agent yourself, then `tt launch` writes the smallest config needed to reach your model and hands the terminal over to the agent.
@@ -78,6 +88,8 @@ tt launch stop openwebui             # stop a web UI (or the Hermes dashboard); 
 tt launch deep-research --list-recipes   # its recipes and what each serves
 tt launch deep-research --recipe ornith-35b-cohost   # pick the recipe yourself
 tt launch stop deep-research --keep-models  # stop the app, leave its models serving
+tt launch tacit --dry-run                 # what `tacit up` would serve, and where
+tt launch stop tacit                      # the app and the groups `tacit up` started
 tt launch disconnect opencode        # undo the config tt wrote for a client
 ```
 
@@ -91,8 +103,9 @@ tt launch disconnect opencode        # undo the config tt wrote for a client
 | `--no-exec` | Set the client up but don't start it (not deep-research: there is nothing to set up, so use `--dry-run`) |
 | `--yes`, `-y` | Skip the confirmation prompt |
 | `--force` | Connect even if the model can't do tool calling |
-| `--recipe NAME` | deep-research only: the recipe to start (default: the one whose models are running, else `default`) |
-| `--list-recipes` | deep-research only: its recipes and what each serves on which chips; on a terminal, pick one to start |
+| `--recipe NAME` | deep-research and tacit: the recipe to start (default: the one whose models are running, else `default`) |
+| `--list-recipes` | deep-research and tacit: its recipes and what each serves on which chips; on a terminal, pick one to start |
+| `--port N` | tacit only: the port for Tacit's web app (default 8710, or the next free one) |
 | `--aiq` | deep-research only: also run AI-Q's own harness beside Deep Agents (`ttdr up --aiq`), its UI on <http://localhost:3001> (or the next free port) |
 
 > [!TIP]

@@ -58,6 +58,11 @@ class RecipeApp:
         """The recipe the app last started with, if it records one."""
         return None
 
+    def running_bundles(self, containers: list[dict], recipes: list[dict]) -> list[str]:
+        """The bundles tt-model's running containers serve, as this app's recipes name
+        them: by default each container's repo label."""
+        return sorted({c["repo"] for c in containers if c["repo"]})
+
     # -- recipes -----------------------------------------------------------------------
     def list_hint(self) -> str:
         return f"`tt launch {self.id} --list-recipes` shows every recipe."

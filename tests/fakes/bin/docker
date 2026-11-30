@@ -7,7 +7,8 @@ NetworkSettings.Ports/Labels/Ports — the last a raw `docker ps --format {{.Por
 string, e.g. "0.0.0.0:20000->20000/tcp". `ps` lists running records only — one with
 no State at all counts as running — unless --all/-a is passed, like the real thing;
 --filter label=k[=v] narrows by top-level Labels, `--format {{.Label "k"}}` prints
-that label (each placeholder, when a format has several), `--format {{.Ports}}`
+that label (each placeholder, when a format has several, and `{{.Names}}` beside
+them the container's name), `--format {{.Ports}}`
 prints the Ports string, everything else prints one 12-char id per line (what tt
 asks for).
 FAKE_DOCKER_GONE names a file of container names (one per line) that no longer
@@ -75,7 +76,8 @@ def main() -> int:
         if wanted_label is not None:
             for entry in entries:
                 labels = entry.get("Labels") or {}
-                print(_LABEL_RE.sub(lambda m: labels.get(m.group(1), ""), wanted_label))
+                line = _LABEL_RE.sub(lambda m: labels.get(m.group(1), ""), wanted_label)
+                print(line.replace("{{.Names}}", str(entry.get("Name", "")).lstrip("/")))
             return 0
         if "{{.Ports}}" in args:
             for entry in entries:

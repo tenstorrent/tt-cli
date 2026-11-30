@@ -19,6 +19,7 @@ import dataclasses
 import json
 import shlex
 import sys
+from pathlib import Path
 
 import typer
 from rich.console import Group
@@ -118,9 +119,14 @@ def _model_manager(appctx) -> ModelManagerBackend:
 
 
 def _running_bundles(appctx) -> list[str]:
-    """tt-model bundles being served, for an app that matches its recipe to them."""
+    """tt-model bundles being served, by their containers' repo labels."""
+    return sorted({c["repo"] for c in _running_containers(appctx) if c["repo"]})
+
+
+def _running_containers(appctx) -> list[dict]:
+    """tt-model's running containers, for an app that matches its recipe to them."""
     try:
-        return _model_manager(appctx).running_repos()
+        return _model_manager(appctx).running_containers()
     except TTError:
         return []
 
@@ -148,13 +154,14 @@ def _app_llm(appctx, served: list[RunningModel]) -> str | None:
     """With several models up and no --model: the LLM of a recipe app whose recipe's
     models are the ones serving (the others embed, rerank, see or speak, and tt's
     catalog may know none)."""
-    bundles = _running_bundles(appctx)
-    if not bundles:
+    containers = _running_containers(appctx)
+    if not containers:
         return None
     for app in LAUNCHERS.values():
         executable = _installed_or_none(appctx, app) if getattr(app, "uses_recipes", False) else None
         if executable is None:
             continue
+        bundles = app.running_bundles(containers, app.recipes(executable, appctx.runner))
         llm = app.serving_llm(executable, bundles, appctx.runner)
         if llm in {s.served_id for s in served}:
             appctx.output.status(f"Using {llm}, the LLM of the {app.id} recipe that is serving.")
@@ -396,7 +403,7 @@ def _run_recipe_app(
         appctx.output.emit({"tool": launcher.id, "installed": False}, renderer=lambda _: None)
         return
     recipes = launcher.recipes(executable, appctx.runner)
-    bundles = _running_bundles(appctx)
+    bundles = launcher.running_bundles(_running_containers(appctx), recipes)
     interactive = (
         not (yes or dry_run or appctx.output.json_mode or appctx.output.quiet) and _stdin_isatty()
     )
@@ -409,7 +416,8 @@ def _run_recipe_app(
         if recipe is None:
             return
         yes = True  # picking one is the yes
-    elif recipe is None and interactive:
+    elif recipe is None and interactive and len(launcher.listed(recipes)) > 1:
+        # With one recipe there is nothing to pick; the consent prompt still asks.
         rows = launcher.listed(recipes)
         running = {r["name"] for r in launcher.running_recipes(recipes, bundles)}
         if len(running) > 1:  # several fit what is serving: which one
@@ -434,6 +442,7 @@ def _run_recipe_app(
         recipe=choice.recipe["path"],
         serves_models=choice.serves_models,
         hf_home=hf_home_dir(appctx.config),
+        tt_model=_tt_model_or_none(appctx),
         **extra,
     )
     _start(
@@ -442,6 +451,52 @@ def _run_recipe_app(
         rows={"serve": f"{launcher.binaries[0]} up serves the models"}
         if choice.serves_models
         else None,
+    )
+
+
+def _tt_model_or_none(appctx) -> Path | None:
+    """tt's own tt-model, for an app that serves bundles itself, when it is installed;
+    never installed just for that (the app installs what it needs)."""
+    try:
+        return appctx.registry.resolve("tt-model")
+    except TTError:
+        return None
+
+
+def _connect_tacit(
+    ctx: typer.Context,
+    recipe: str = typer.Option(
+        None,
+        "--recipe",
+        help="Recipe to start, by name (default: the one whose models are serving, "
+        "else the default).",
+    ),
+    list_recipes: bool = typer.Option(
+        False,
+        "--list-recipes",
+        help="Show every recipe; on a terminal, pick one to start.",
+    ),
+    port: int = typer.Option(
+        None,
+        "--port",
+        min=1,
+        max=65535,
+        help="Port for Tacit's web app (default 8710, or the next free port above it).",
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip the confirmation prompt."),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Show what would be done, and change nothing."
+    ),
+    json_mode: JsonFlag = False,
+    quiet: QuietFlag = False,
+    verbose: VerboseFlag = False,
+    no_color: NoColorFlag = False,
+) -> None:
+    """Tacit, by recipe, with its own --port (help: Tacit.summary)."""
+    _run_recipe_app(
+        ctx, recipe=recipe, list_recipes=list_recipes, yes=yes, dry_run=dry_run,
+        json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color,
+        extra={"web_port": port or DEFAULT_WEB_PORT, "web_port_pinned": port is not None},
     )
 
 
@@ -514,7 +569,7 @@ def _start(
 
 #: The command of each app that serves its own models by recipe: the shared recipe
 #: options plus the app's own (deep-research's --aiq).
-RECIPE_COMMANDS = {"deep-research": _connect_deep_research}
+RECIPE_COMMANDS = {"deep-research": _connect_deep_research, "tacit": _connect_tacit}
 
 for _name, _launcher_obj in LAUNCHERS.items():
     launch_app.command(
@@ -604,7 +659,7 @@ def stop(
     keep_models: bool = typer.Option(
         False,
         "--keep-models",
-        help="Leave the models it serves running (deep-research).",
+        help="Leave the models it serves running (deep-research, tacit).",
     ),
     json_mode: JsonFlag = False,
     quiet: QuietFlag = False,
