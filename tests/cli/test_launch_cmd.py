@@ -1432,6 +1432,8 @@ def test_a_client_defaults_to_deep_researchs_llm_among_its_models(
 
 # -- tacit: an app tt installs that serves nine models on four chips ------------------
 TACIT_DATA = Path(__file__).parents[1] / "fakes" / "data"
+# Where Tacit's default recipe lives in its installed package (Tacit's contract fixture).
+TACIT_RECIPE = json.loads((TACIT_DATA / "tacit_recipes.json").read_text())[0]["path"]
 TACIT_GROUPS = {  # container name -> (repo label as the image carries it, chip)
     "tt-model-cohost-vision-p150": ("tacit/cohost-vision", "0"),
     # r3's image was built FROM the S2 Pro package's, so it inherits that repo label
@@ -1494,7 +1496,7 @@ def tacit_app(monkeypatch, tmp_path, fake_docker_containers, tacit_bin, model_ma
 def test_tacit_runs_up_with_tts_environment_on_a_free_board(runner, tacit_app, isolated_dirs):
     result = runner.invoke(app, ["launch", "tacit", "--yes"])
     assert result.exit_code == 0, result.output
-    assert tacit_app.ran("up") == [["up", "--recipe", "recipes/default.toml"]]
+    assert tacit_app.ran("up") == [["up", "--recipe", TACIT_RECIPE]]
     env = next(c["env"] for c in tacit_app.calls() if c["argv"][:1] == ["up"])
     assert env["TACIT_FRONTEND"] == "tt" and env["PYTHONUNBUFFERED"] == "1"
     assert env["HF_HOME"] == str(isolated_dirs / "hf")
@@ -1513,7 +1515,7 @@ def test_tacit_asks_once_and_says_the_first_run_is_slow(runner, tacit_app, monke
     result = runner.invoke(app, ["launch", "tacit"])
     assert result.exit_code == 0, result.output
     (question,) = asked
-    assert "tacit up --recipe recipes/default.toml" in question
+    assert f"tacit up --recipe {TACIT_RECIPE}" in question
     assert "30-60 minutes" in question
     assert tacit_app.ran("up") == []  # declining starts nothing
 
@@ -1526,7 +1528,21 @@ def test_tacit_already_running_returns_without_running_up(runner, tacit_app):
     tacit_app.status("up", ready=True)
     result = runner.invoke(app, ["launch", "tacit"])
     assert result.exit_code == 0, result.output
-    assert "Tacit is already running at http://127.0.0.1:8710" in result.output
+    assert "Tacit is already running at http://127.0.0.1:8710." in result.output
+    assert tacit_app.ran("up") == []
+
+
+@pytest.mark.fakes_only
+def test_tacit_with_an_optional_group_down_is_already_running_and_says_so(runner, tacit_app):
+    """GR00T is optional (its group may be booting or absent): Tacit reports ready
+    from the required groups, and tt neither restarts it nor hides the gap."""
+    tacit_app(*list(TACIT_GROUPS)[:3])
+    groups = json.loads((TACIT_DATA / "tacit_status_up.json").read_text())["groups"]
+    groups[3] |= {"optional": True, "state": "booting"}
+    tacit_app.status("up", ready=True, degraded=True, groups=groups)
+    result = runner.invoke(app, ["launch", "tacit"])
+    assert result.exit_code == 0, result.output
+    assert "already running at http://127.0.0.1:8710 (optional: gr00t booting)" in result.output
     assert tacit_app.ran("up") == []
 
 
@@ -1536,7 +1552,7 @@ def test_tacit_partial_board_runs_up_to_start_the_rest(runner, tacit_app):
     tacit_app(names[0], names[2], names[3])  # speech was stopped by hand
     result = runner.invoke(app, ["launch", "tacit", "--yes"])
     assert result.exit_code == 0, result.output
-    assert tacit_app.ran("up") == [["up", "--recipe", "recipes/default.toml"]]
+    assert tacit_app.ran("up") == [["up", "--recipe", TACIT_RECIPE]]
 
 
 @pytest.mark.fakes_only
@@ -1565,14 +1581,15 @@ def test_tacit_foreign_server_on_a_group_port_is_refused(runner, tacit_app):
 def test_tacit_port_option_reaches_up(runner, tacit_app):
     result = runner.invoke(app, ["launch", "tacit", "--port", "8800", "--yes"])
     assert result.exit_code == 0, result.output
-    assert tacit_app.ran("up") == [["up", "--recipe", "recipes/default.toml", "--port", "8800"]]
+    assert tacit_app.ran("up") == [["up", "--recipe", TACIT_RECIPE, "--port", "8800"]]
 
 
 @pytest.mark.fakes_only
 def test_tacit_dry_run_starts_nothing_and_shows_the_command(runner, tacit_app):
     result = runner.invoke(app, ["launch", "tacit", "--dry-run"])
     assert result.exit_code == 0, result.output
-    assert "tacit up --recipe recipes/default.toml" in " ".join(result.output.split())
+    # the command wraps across lines; without whitespace it reads the same
+    assert f"tacitup--recipe{TACIT_RECIPE}" in "".join(result.output.split())
     assert tacit_app.ran("up") == []
 
 

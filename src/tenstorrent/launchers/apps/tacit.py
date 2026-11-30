@@ -81,7 +81,8 @@ class Tacit(RecipeApp):
         that moves a model to the next free one."""
         others = [b for b in bundles if b not in recipe["bundles"]]
         for group in recipe.get("groups", []):
-            if group["bundle"] in bundles:
+            # An optional group's port is `tacit up`'s to handle: it never waits for one.
+            if group["bundle"] in bundles or group.get("optional"):
                 continue
             taken = next((p for p in group.get("ports", []) if _listening(p)), None)
             if taken is not None:
@@ -142,14 +143,21 @@ class Tacit(RecipeApp):
         app = state.get("app") or {}
         port = options.web_port if options.web_port_pinned else APP_PORT
         url = app.get("url") or f"http://127.0.0.1:{port}"
+        # Tacit's `ready` counts the required groups and the app; an optional group
+        # (GR00T) that is not ready leaves it `degraded`, which is said, not restarted.
         if (
-            not options.serves_models
-            and state.get("ready")
+            state.get("ready")
             and app.get("healthy")
             # the status names the recipe it runs; a recipe file is named after it
             and state.get("recipe") == Path(recipe).stem
         ):
-            return Preparation(rows={**rows, "app": "already running"}, url=url)
+            waiting = [
+                f"{g['name']} {g.get('state', 'not ready')}"
+                for g in state.get("groups") or []
+                if g.get("optional") and g.get("state") != "ready"
+            ]
+            app_row = "already running" + (f" (optional: {', '.join(waiting)})" if waiting else "")
+            return Preparation(rows={**rows, "app": app_row}, url=url)
         exe = executable or self.binaries[0]
         up = [exe, "up", "--recipe", recipe]
         if options.web_port_pinned:
@@ -178,7 +186,8 @@ class Tacit(RecipeApp):
         # `tacit up` exits non-zero unless every member and the app answer, and says
         # where the app is itself; only an app already running needs telling.
         if not prep.steps:
-            env.output.status(f"Tacit is already running at {prep.url}")
+            note = prep.rows.get("app", "").removeprefix("already running")
+            env.output.status(f"Tacit is already running at {prep.url}{note}.")
 
     def container_state(self, executable: str | None, runner) -> str:
         """running / absent / unknown: running while the app runs or a group `tacit up`

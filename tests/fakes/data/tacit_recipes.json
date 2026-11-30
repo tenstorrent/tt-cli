@@ -2,7 +2,7 @@
   {
     "name": "default",
     "default": true,
-    "path": "recipes/default.toml",
+    "path": "/home/user/.local/share/tenstorrent/tools/tacit/lib/python3.12/site-packages/tacit/_recipes/default.toml",
     "description": "Nine models on four Blackhole chips",
     "requires": {
       "arch": "blackhole",
@@ -30,7 +30,8 @@
           21003,
           21004
         ],
-        "status_url": "http://127.0.0.1:21004/"
+        "status_url": "http://127.0.0.1:21004/",
+        "manifest": "/home/user/.tacit/build/cohost-vision/tt_kernel_manifest.json"
       },
       {
         "name": "speech",
@@ -101,7 +102,7 @@
       {
         "name": "rfdetr",
         "roles": [
-          "parts"
+          "objects"
         ],
         "model": "RF-DETR",
         "bundle": "tacit/cohost-vision",
@@ -113,7 +114,7 @@
       {
         "name": "vggt",
         "roles": [
-          "3d"
+          "geometry"
         ],
         "model": "VGGT-1B",
         "bundle": "tacit/cohost-vision",
@@ -125,9 +126,9 @@
       {
         "name": "whisper",
         "roles": [
-          "asr"
+          "stt"
         ],
-        "model": "openai/whisper-large-v3",
+        "model": "Whisper large-v3",
         "bundle": "jashansinghTT/cohost-speech-blackhole",
         "url": "http://127.0.0.1:21010",
         "health": "http://127.0.0.1:21010/health",
@@ -139,10 +140,10 @@
         "roles": [
           "tts"
         ],
-        "model": "fishaudio/s2-pro",
+        "model": "S2 Pro",
         "bundle": "jashansinghTT/cohost-speech-blackhole",
         "url": "http://127.0.0.1:21011",
-        "health": "http://127.0.0.1:21011/health",
+        "health": "http://127.0.0.1:21011/v1/models",
         "chips": "1",
         "cohosted_with": "speech"
       },
@@ -151,10 +152,10 @@
         "roles": [
           "music"
         ],
-        "model": "MiniMaxAI/MiniMax-Music3",
+        "model": "MiniMax Music 3",
         "bundle": "jashansinghTT/cohost-speech-blackhole",
         "url": "http://127.0.0.1:21012",
-        "health": "http://127.0.0.1:21012/health",
+        "health": "http://127.0.0.1:21012/v1/models",
         "chips": "1",
         "cohosted_with": "speech"
       },
@@ -173,9 +174,9 @@
       {
         "name": "gr00t",
         "roles": [
-          "policy"
+          "robot"
         ],
-        "model": "nvidia/GR00T-N1.7-3B",
+        "model": "GR00T N1.7",
         "bundle": "changh95/GR00T-N1.7-3B-p150",
         "url": "http://127.0.0.1:21030",
         "health": "http://127.0.0.1:21030/health",

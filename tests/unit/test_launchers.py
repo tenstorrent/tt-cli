@@ -1018,3 +1018,15 @@ def test_tacit_ports_of_a_running_group_are_its_own(monkeypatch):
     (recipe,) = _tacit_recipes()
     monkeypatch.setattr(tacit, "_listening", lambda port: True)
     assert tacit.Tacit()._conflicts(recipe, recipe["bundles"]) == ([], None)
+
+
+def test_an_optional_groups_port_does_not_block_the_recipe(monkeypatch):
+    """`tacit up` never waits for an optional group (GR00T), so its port is Tacit's to
+    sort out, not a reason to refuse the whole recipe."""
+    from tenstorrent.launchers.apps import tacit
+
+    (recipe,) = _tacit_recipes()
+    for group in recipe["groups"]:
+        group["optional"] = group["name"] == "gr00t"
+    monkeypatch.setattr(tacit, "_listening", lambda port: port == 21030)
+    assert tacit.Tacit()._conflicts(recipe, []) == ([], None)
