@@ -1,26 +1,130 @@
 {
   "version": "2.0.0b1",
-  "home": "/home/someone/.tacit",
+  "home": "/home/user/.tacit",
   "recipe": "default",
-  "ready": false,
-  "app": {"running": true, "pid": 41233, "url": "http://127.0.0.1:8710", "healthy": true},
+  "ready": true,
+  "docker": true,
+  "app": {
+    "running": true,
+    "pid": 41233,
+    "url": "http://127.0.0.1:8710",
+    "healthy": true
+  },
   "groups": [
-    {"name": "vision", "state": "ready", "chips": [0], "container": "tt-model-cohost-vision-p150",
-     "started_by_tacit": true,
-     "members": [{"name": "hamer", "url": "http://127.0.0.1:21000", "ready": true},
-                 {"name": "gaze", "url": "http://127.0.0.1:21001", "ready": true},
-                 {"name": "rfdetr", "url": "http://127.0.0.1:21002", "ready": true},
-                 {"name": "vggt", "url": "http://127.0.0.1:21003", "ready": true}]},
-    {"name": "speech", "state": "ready", "chips": [1],
-     "container": "tt-model-cohost-speech-blackhole-p150", "started_by_tacit": true,
-     "members": [{"name": "whisper", "url": "http://127.0.0.1:21010", "ready": true},
-                 {"name": "s2pro", "url": "http://127.0.0.1:21011", "ready": true},
-                 {"name": "music3", "url": "http://127.0.0.1:21012", "ready": true}]},
-    {"name": "llm", "state": "ready", "chips": [2],
-     "container": "tt-model-gpt-oss-20b-blackhole-fast-p150", "started_by_tacit": false,
-     "members": [{"name": "llm", "url": "http://127.0.0.1:21020/v1", "ready": true}]},
-    {"name": "gr00t", "state": "booting", "chips": [3],
-     "container": "tt-model-gr00t-n1.7-3b-p150-default", "started_by_tacit": true,
-     "members": [{"name": "gr00t", "url": "http://127.0.0.1:21030", "ready": false}]}
+    {
+      "name": "vision",
+      "title": "Vision co-host",
+      "bundle": "tacit/cohost-vision",
+      "chips": [
+        0
+      ],
+      "container": "tt-model-cohost-vision-p150",
+      "started_by_tacit": false,
+      "members": [
+        {
+          "name": "hamer",
+          "key": "hamer",
+          "model": "HaMeR",
+          "url": "http://127.0.0.1:21000",
+          "ready": true
+        },
+        {
+          "name": "gaze",
+          "key": "gaze",
+          "model": "Gaze-LLE",
+          "url": "http://127.0.0.1:21001",
+          "ready": true
+        },
+        {
+          "name": "rfdetr",
+          "key": "rfdetr",
+          "model": "RF-DETR",
+          "url": "http://127.0.0.1:21002",
+          "ready": true
+        },
+        {
+          "name": "vggt",
+          "key": "vggt",
+          "model": "VGGT-1B",
+          "url": "http://127.0.0.1:21003",
+          "ready": true
+        }
+      ],
+      "state": "ready"
+    },
+    {
+      "name": "speech",
+      "title": "Speech co-host",
+      "bundle": "jashansinghTT/cohost-speech-blackhole",
+      "chips": [
+        1
+      ],
+      "container": "tt-model-cohost-speech-blackhole-p150",
+      "started_by_tacit": true,
+      "members": [
+        {
+          "name": "whisper",
+          "key": "whisper",
+          "model": "Whisper large-v3",
+          "url": "http://127.0.0.1:21010",
+          "ready": true
+        },
+        {
+          "name": "s2pro",
+          "key": "tts",
+          "model": "S2 Pro",
+          "url": "http://127.0.0.1:21011",
+          "ready": true
+        },
+        {
+          "name": "music3",
+          "key": "music",
+          "model": "MiniMax Music 3",
+          "url": "http://127.0.0.1:21012",
+          "ready": true
+        }
+      ],
+      "state": "ready"
+    },
+    {
+      "name": "llm",
+      "title": "Language model",
+      "bundle": "jashansinghTT/gpt-oss-20b-blackhole-fast",
+      "chips": [
+        2
+      ],
+      "container": "tt-model-gpt-oss-20b-blackhole-fast-p150",
+      "started_by_tacit": true,
+      "members": [
+        {
+          "name": "llm",
+          "key": "llm",
+          "model": "gpt-oss-20b",
+          "url": "http://127.0.0.1:21020/v1",
+          "ready": true
+        }
+      ],
+      "state": "ready"
+    },
+    {
+      "name": "gr00t",
+      "title": "Robot foundation model",
+      "bundle": "changh95/GR00T-N1.7-3B-p150",
+      "chips": [
+        3
+      ],
+      "container": "tt-model-gr00t-n1.7-3b-p150-default",
+      "started_by_tacit": true,
+      "members": [
+        {
+          "name": "gr00t",
+          "key": "gr00t",
+          "model": "GR00T N1.7",
+          "url": "http://127.0.0.1:21030",
+          "ready": true
+        }
+      ],
+      "state": "ready"
+    }
   ]
 }

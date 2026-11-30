@@ -243,6 +243,16 @@ def test_status_merges_tacit_status_with_held_chips(
     assert calls == [["status", "--json"]]
 
 
+def _status(monkeypatch, tmp_path, base: str, group: str | None = None, **changes) -> None:
+    """Tacit's status fixture `base` with `changes` made to one group (or the top level)."""
+    data = json.loads((DATA / f"tacit_status_{base}.json").read_text())
+    target = next(g for g in data["groups"] if g["name"] == group) if group else data
+    target.update(changes)
+    path = tmp_path / f"status-{base}-{group}.json"
+    path.write_text(json.dumps(data))
+    monkeypatch.setenv("FAKE_TACIT_STATUS", str(path))
+
+
 def test_status_table_shows_the_app_and_each_group_on_its_chip(
     runner, tacit_bin, docker_bin, tmp_path, monkeypatch
 ):
@@ -251,13 +261,28 @@ def test_status_table_shows_the_app_and_each_group_on_its_chip(
     result = runner.invoke(app, ["tacit", "status"])
     assert result.exit_code == 0, result.output
     assert "running at http://127.0.0.1:8710 (pid 41233)" in result.output
-    assert "default · 3 of 4 groups ready" in result.output
-    assert re.search(r"chip 3\s.*gr00t\s+booting", result.output)
+    assert "default · 4 of 4 groups ready" in result.output
+    assert re.search(r"chip 3\s.*gr00t\s+ready", result.output)
+
+
+def test_status_shows_an_optional_group_that_is_not_ready_and_the_degraded_recipe(
+    runner, tacit_bin, docker_bin, tmp_path, monkeypatch
+):
+    _chips(monkeypatch, tmp_path, 4)
+    _status(monkeypatch, tmp_path, "up", "gr00t", state="booting", optional=True)
+    data = json.loads(Path(os.environ["FAKE_TACIT_STATUS"]).read_text())
+    Path(os.environ["FAKE_TACIT_STATUS"]).write_text(json.dumps({**data, "degraded": True}))
+    monkeypatch.setenv("COLUMNS", "120")
+    result = runner.invoke(app, ["tacit", "status"])
+    assert result.exit_code == 0, result.output
+    assert "default · 3 of 4 groups ready · degraded" in result.output
+    assert re.search(r"chip 3\s.*gr00t\s+booting \(optional\)", result.output)
 
 
 def test_status_names_what_blocks_a_group(runner, tacit_bin, docker_bin, tmp_path, monkeypatch):
     _chips(monkeypatch, tmp_path, 4)
-    monkeypatch.setenv("FAKE_TACIT_STATUS", str(DATA / "tacit_status_down.json"))
+    _status(monkeypatch, tmp_path, "down", "llm", state="blocked",
+            blocked_by="jashansinghTT/s2-pro-blackhole")
     monkeypatch.setenv("COLUMNS", "120")
     result = runner.invoke(app, ["tacit", "status"])
     assert result.exit_code == 0, result.output

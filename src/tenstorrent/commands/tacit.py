@@ -205,12 +205,17 @@ def status(
             )
             groups = state.get("groups") or []
             ready = sum(1 for g in groups if g.get("state") == "ready")
-            table.add_row("recipe", f"{state.get('recipe') or '—'} · {ready} of {len(groups)} groups ready")
+            recipe = f"{state.get('recipe') or '—'} · {ready} of {len(groups)} groups ready"
+            if state.get("degraded"):  # an optional group is not ready; the rest is
+                recipe += " · degraded"
+            table.add_row("recipe", recipe)
             for group in groups:
                 where = ", ".join(str(c) for c in group.get("chips") or []) or "—"
                 state_text = str(group.get("state") or "—")
                 if group.get("blocked_by"):
                     state_text += f" (by {group['blocked_by']})"
+                if group.get("optional"):
+                    state_text += " (optional)"
                 table.add_row(f"chip {where}", f"{group.get('name')}  {state_text}")
         elif data["status_error"]:
             table.add_row("status", f"unavailable: {data['status_error']}")
