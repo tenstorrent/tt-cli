@@ -218,6 +218,17 @@ def installed_bundles() -> dict[str, dict]:
     }
 
 
+def installed_repo_named(name: str) -> str | None:
+    """The installed bundle whose manifest is called `name` (the name tt-model
+    labels its containers with), or None."""
+    for key, entry in installed_bundles().items():
+        repo = str(entry.get("repo_id") or key)
+        manifest = _manifest_for(repo, entry) or {}
+        if str(manifest.get("name") or "").lower() == name.lower():
+            return repo
+    return None
+
+
 def installed_bundle_ids() -> set[str]:
     """Repo ids tt-model records as installed locally; empty if it never ran."""
     return set(installed_bundles())

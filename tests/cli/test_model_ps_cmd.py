@@ -387,6 +387,48 @@ def test_ps_non_openai_row_with_a_failing_health_is_starting(runner, fake_docker
     assert _served(result)["served"][0]["health"] == "starting"
 
 
+# The published speech group r3 as it runs: its image was built FROM the S2 Pro
+# package's, so it inherits that package's `.repo` label.
+R3_LABELS = {**COHOST_LABELS, "org.tenstorrent.tt-model.repo": "jashansinghTT/s2-pro-blackhole"}
+
+
+def _installed(tmp_path, monkeypatch, repo: str, name: str) -> None:
+    """tt-model's index with one pulled bundle whose manifest is named `name`."""
+    root = tmp_path / "xdg" / "tt-model"
+    pulled = root / "pulled" / repo.replace("/", "__")
+    pulled.mkdir(parents=True)
+    (pulled / "tt_kernel_manifest.json").write_text(json.dumps({"name": name}))
+    (root / "installed.json").write_text(json.dumps({repo: {"repo_id": repo}}))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+
+
+def test_ps_names_a_container_with_an_inherited_repo_label_by_its_installed_bundle(
+    runner, fake_docker, tmp_path, monkeypatch
+):
+    """The row name is what `tt model stop` takes; the inherited label names a
+    bundle that is not even installed."""
+    _installed(tmp_path, monkeypatch, "jashansinghTT/cohost-speech-blackhole",
+               "cohost-speech-blackhole")
+    set_containers, _ = fake_docker
+    record = _cohost(free_port())
+    record["Config"]["Labels"] = R3_LABELS
+    set_containers([record])
+    result = runner.invoke(app, ["model", "ps", "--no-probe", "--names"])
+    assert result.output.split() == ["jashansinghTT/cohost-speech-blackhole"]
+
+
+def test_ps_keeps_the_repo_label_when_no_installed_bundle_has_the_containers_name(
+    runner, fake_docker, tmp_path, monkeypatch
+):
+    _installed(tmp_path, monkeypatch, "ns/other", "other")
+    set_containers, _ = fake_docker
+    record = _cohost(free_port())
+    record["Config"]["Labels"] = R3_LABELS
+    set_containers([record])
+    result = runner.invoke(app, ["model", "ps", "--no-probe", "--names"])
+    assert result.output.split() == ["jashansinghTT/s2-pro-blackhole"]
+
+
 @pytest.mark.fakes_only
 def test_ps_probe_ignores_a_non_openai_server_on_the_default_port(
     runner, fake_docker, served, monkeypatch

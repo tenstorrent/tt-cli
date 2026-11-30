@@ -185,7 +185,7 @@ def _classify(entry: dict, catalog: _Catalog, now: datetime) -> ServedModel | No
         model_name = matched.name if matched else (hf_repo or volume or name)
     elif TT_MODEL_LABEL in labels:
         backend = MODEL_MANAGER
-        model_name = str(labels.get(f"{TT_MODEL_LABEL}.repo") or labels[TT_MODEL_LABEL])
+        model_name = _bundle_name(labels)
         profile = labels.get(f"{TT_MODEL_LABEL}.profile") or None
     elif image.startswith(STUDIO_IMAGE_PREFIX) or catalog.is_model_name(name):
         backend = STUDIO
@@ -213,6 +213,22 @@ def _classify(entry: dict, catalog: _Catalog, now: datetime) -> ServedModel | No
         profile=profile,
         served_id=None,
     )
+
+
+def _bundle_name(labels: dict) -> str:
+    """The bundle a tt-model container serves: its `.repo` label, unless that
+    disagrees with the container's own name label and an installed bundle has
+    that name. An image built FROM another package's image inherits that
+    package's `.repo` (the published speech group r3 reads
+    jashansinghTT/s2-pro-blackhole), and the row name is what `tt model stop`
+    is given."""
+    name = str(labels[TT_MODEL_LABEL])
+    repo = labels.get(f"{TT_MODEL_LABEL}.repo")
+    if repo and str(repo).rsplit("/", 1)[-1].lower() != name.lower():
+        from ...modelhub import bundles
+
+        return bundles.installed_repo_named(name) or str(repo)
+    return str(repo or name)
 
 
 def _published_port(entry: dict) -> int | None:
