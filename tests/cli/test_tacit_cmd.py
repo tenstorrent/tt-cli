@@ -268,10 +268,9 @@ def test_status_table_shows_the_app_and_each_group_on_its_chip(
 def test_status_shows_an_optional_group_that_is_not_ready_and_the_degraded_recipe(
     runner, tacit_bin, docker_bin, tmp_path, monkeypatch
 ):
+    """Tacit's own status while GR00T, optional, is still booting."""
     _chips(monkeypatch, tmp_path, 4)
-    _status(monkeypatch, tmp_path, "up", "gr00t", state="booting", optional=True)
-    data = json.loads(Path(os.environ["FAKE_TACIT_STATUS"]).read_text())
-    Path(os.environ["FAKE_TACIT_STATUS"]).write_text(json.dumps({**data, "degraded": True}))
+    monkeypatch.setenv("FAKE_TACIT_STATUS", str(DATA / "tacit_status_degraded.json"))
     monkeypatch.setenv("COLUMNS", "120")
     result = runner.invoke(app, ["tacit", "status"])
     assert result.exit_code == 0, result.output
