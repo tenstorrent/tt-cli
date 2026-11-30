@@ -5,7 +5,13 @@
 
 import pytest
 
-from tenstorrent.backends.serving.progress import HOST_PHASES, MEDIA_PHASES, VLLM_PHASES, phases_for
+from tenstorrent.backends.serving.progress import (
+    COHOST_PHASES,
+    HOST_PHASES,
+    MEDIA_PHASES,
+    VLLM_PHASES,
+    phases_for,
+)
 from tenstorrent.backends.serving.progress.phases import parse_bars, parse_pull_layer
 from tenstorrent.backends.serving.progress.tracker import PhaseTracker
 
@@ -43,6 +49,39 @@ Fetching 29 files:  55%|#####     | 16/29 [00:00<00:00, 4151.08it/s]
 (EngineCore_DP0 pid=127) 2026-09-08 20:41:45.702 | INFO | warmup_utils:120 - Warming up decode for sampling params: None
 (EngineCore_DP0 pid=127) INFO 09-08 20:44:08 core.py:286] init engine (profile, create kv cache, warmup model) took 144.83 seconds
 (APIServer pid=1) INFO 09-08 20:44:17 api_server.py:500] Starting vLLM API server 0 on http://0.0.0.0:8010
+"""
+
+
+# Trimmed from a real cold boot of jashansinghTT/cohost-speech-blackhole r3 on one
+# p150 chip (tt-model 4986b0f, 2026-11-30), in log order: whisper, S2 Pro and
+# MiniMax Music 3 in one process, each loaded, compiled and trace-captured in turn.
+COHOST_LOG = """\
+2026-11-30 17:15:13.461 | info     |          Device | Opening user mode device driver (tt_cluster.cpp:224)
+2026-11-30 17:15:13.537 | info     |             UMD | Starting devices in cluster (cluster.cpp:1205)
+2026-11-30 17:15:13.545 | info     |             UMD | Starting devices in cluster completed. (cluster.cpp:1213)
+2026-11-30 17:15:18,851 tt_cohost INFO cohost mesh P150 open: 1 devices
+2026-11-30 17:16:04,086 tt_cohost INFO cohost: whisper load: +3.89 GiB/chip DRAM (total 3.89); L1 held 0.0 KiB/core
+2026-11-30 17:16:04,087 tt_cohost INFO cohost: whisper load_model: loaded
+2026-11-30 17:17:42,262 tt_cohost INFO cohost: s2pro load: +6.79 GiB/chip DRAM (total 10.68); L1 held 14.5 KiB/core
+2026-11-30 17:17:42,262 tt_cohost INFO cohost: s2pro load_model: loaded
+2026-11-30 17:20:45,621 tt_cohost INFO cohost: music3 load: +18.32 GiB/chip DRAM (total 29.00); L1 held 18.8 KiB/core
+2026-11-30 17:20:45,672 tt_cohost INFO cohost: music3 load_model: loaded
+2026-11-30 17:22:03,029 tt_cohost INFO cohost: whisper warmup-compile: +0.06 GiB/chip DRAM (total 29.06); L1 held 18.8 KiB/core
+2026-11-30 17:22:03,030 tt_cohost INFO cohost: whisper compiled
+2026-11-30 17:26:07,271 tt_cohost INFO cohost: s2pro warmup-compile: +0.48 GiB/chip DRAM (total 29.54); L1 held 28.8 KiB/core
+2026-11-30 17:26:07,272 tt_cohost INFO cohost: s2pro compiled
+2026-11-30 17:28:58,998 tt_cohost INFO cohost: music3 warmup-compile: +-0.02 GiB/chip DRAM (total 29.51); L1 held 32.8 KiB/core
+2026-11-30 17:28:58,998 tt_cohost INFO cohost: music3 compiled
+2026-11-30 17:29:00,616 tt_cohost INFO cohost: whisper warmup-capture: +0.01 GiB/chip DRAM (total 29.50); L1 held 32.8 KiB/core
+2026-11-30 17:29:00,616 tt_cohost INFO cohost: whisper traces captured
+2026-11-30 17:29:15,168 tt_cohost INFO cohost: s2pro traces captured
+2026-11-30 17:30:09,566 tt_cohost INFO cohost: music3 traces captured
+INFO:     Started server process [1]
+INFO:     Uvicorn running on http://0.0.0.0:21010 (Press CTRL+C to quit)
+2026-11-30 17:30:10,645 tt_cohost INFO cohost: whisper ready on port 21010
+2026-11-30 17:30:10,646 tt_cohost INFO cohost: s2pro ready on port 21011
+2026-11-30 17:30:10,646 tt_cohost INFO cohost: music3 ready on port 21012
+cohost: all members ready
 """
 
 
@@ -125,6 +164,22 @@ def test_one_chip_is_not_one_chips(line, expected):
     tracker.feed("2026-09-08 | info | Device | Opening user mode device driver")
     tracker.feed(line)
     assert tracker.detail_for("device") == expected
+
+
+def test_cohost_template_walks_a_real_boot():
+    reached, details = drive(PhaseTracker(COHOST_PHASES), COHOST_LOG)
+    assert reached == ["device", "load", "compile", "capture", "serve"]
+    assert details["load"] == "29.0 GiB DRAM per chip"
+
+
+def test_a_cohost_group_gets_the_cohost_template():
+    """Its members start their own servers only after every trace is captured,
+    so a member's uvicorn banner must not read as the group being up."""
+    assert phases_for(["cohost"]) is COHOST_PHASES
+    tracker = PhaseTracker(COHOST_PHASES)
+    for line in COHOST_LOG.splitlines()[:-6]:
+        tracker.feed(line)
+    assert tracker.current.key == "capture"
 
 
 def test_media_models_get_the_media_template():
