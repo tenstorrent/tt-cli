@@ -45,6 +45,12 @@ class RecipeApp:
     uses_recipes = True
     # The app's `up` prints its own progress and where the app is, so tt adds no summary table.
     reports_itself = True
+    # The app's name in a sentence, when it is not its id ("Tacit", not "tacit").
+    display_name: str | None = None
+
+    @property
+    def title(self) -> str:
+        return self.display_name or self.id
 
     # -- what a subclass supplies ------------------------------------------------------
     def home(self) -> Path:
@@ -92,7 +98,7 @@ class RecipeApp:
             if len(running) > 1:
                 names = ", ".join(r["name"] for r in running)
                 raise TTError(
-                    f"Several {self.id} recipes fit the models tt-model is serving.",
+                    f"Several {self.title} recipes fit the models tt-model is serving.",
                     why=f"They all use what is running: {names}.",
                     next_step=f"Pick one: `tt launch {self.id} --recipe <name>`.",
                     exit_code=ExitCode.USAGE,
@@ -183,7 +189,7 @@ class RecipeApp:
                 return recipe
         listed = ", ".join(r["name"] for r in recipes if r["description"])
         raise TTError(
-            f"{self.id} has no recipe {wanted!r}.",
+            f"{self.title} has no recipe {wanted!r}.",
             why=f"Its recipes: {listed}.",
             next_step=self.list_hint(),
             exit_code=ExitCode.USAGE,
@@ -237,7 +243,7 @@ class RecipeApp:
                 f"Or use what is running: `tt launch {self.id} --recipe {fits[0]['name']}`."
             )
         return TTError(
-            f"{self.id} can't start its {name} recipe: something else holds the board.",
+            f"{self.title} can't start its {name} recipe: something else holds the board.",
             why=why,
             next_step=" ".join([*steps, self.list_hint()]),
             exit_code=ExitCode.ERROR,

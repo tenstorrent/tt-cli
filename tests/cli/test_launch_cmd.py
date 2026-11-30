@@ -1559,6 +1559,7 @@ def test_tacit_blocked_by_another_bundle_runs_nothing_and_names_the_stop(runner,
     result = runner.invoke(app, ["launch", "tacit", "--yes"])
     assert result.exit_code == ExitCode.ERROR
     flat = " ".join(result.output.split())
+    assert "Tacit can't start its default recipe" in flat
     assert "tt model stop jashansinghTT/s2-pro-blackhole" in flat
     assert tacit_app.ran("up") == []
 

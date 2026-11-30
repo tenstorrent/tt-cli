@@ -39,6 +39,7 @@ STATUS_TIMEOUT_S = 30
 
 class Tacit(RecipeApp):
     id = "tacit"
+    display_name = "Tacit"
     binaries = ("tacit",)
     # Installed and pinned by tt, through the tool registry, on first launch.
     managed_tool = "tacit"
