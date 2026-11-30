@@ -1,0 +1,17 @@
+{
+  "version": "2.0.0b1",
+  "home": "/home/someone/.tacit",
+  "recipe": "default",
+  "ready": false,
+  "app": {"running": false, "pid": null, "url": null, "healthy": false},
+  "groups": [
+    {"name": "vision", "state": "absent", "chips": [0], "container": "tt-model-cohost-vision-p150",
+     "started_by_tacit": false, "members": []},
+    {"name": "speech", "state": "absent", "chips": [1],
+     "container": "tt-model-cohost-speech-blackhole-p150", "started_by_tacit": false, "members": []},
+    {"name": "llm", "state": "blocked", "blocked_by": "jashansinghTT/s2-pro-blackhole", "chips": [2],
+     "container": "tt-model-gpt-oss-20b-blackhole-fast-p150", "started_by_tacit": false, "members": []},
+    {"name": "gr00t", "state": "absent", "chips": [3],
+     "container": "tt-model-gr00t-n1.7-3b-p150-default", "started_by_tacit": false, "members": []}
+  ]
+}
