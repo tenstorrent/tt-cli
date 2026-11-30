@@ -47,6 +47,15 @@ class ReadyCheck:
     port: int
 
 
+@dataclass(frozen=True)
+class CohostMember:
+    """One member as a co-host status endpoint reports it; `port` is the host
+    port it listens on (tt-model publishes each member on the same number)."""
+
+    ready: bool
+    port: int | None
+
+
 def how(labels: Mapping[str, str] | None) -> str:
     """OPENAI, COHOST or HEALTH: the test a container's labels call for."""
     labels = labels or {}
@@ -72,9 +81,9 @@ def ready_check(labels: Mapping[str, str] | None, ports: Iterable[int]) -> Ready
     return ReadyCheck(OPENAI, f"http://127.0.0.1:{published[0]}/v1", published[0])
 
 
-def cohost_members(status_url: str, *, timeout_s: float) -> dict[str, bool] | None:
-    """{member: ready} from a co-host status endpoint, or None when nothing
-    answers there the way a co-host status endpoint does."""
+def cohost_members(status_url: str, *, timeout_s: float) -> dict[str, CohostMember] | None:
+    """Each member of a co-host group, from its status endpoint, or None when
+    nothing answers there the way a co-host status endpoint does."""
     try:
         with urllib.request.urlopen(status_url, timeout=timeout_s) as reply:
             body = json.loads(reply.read(1 << 20) or b"null")
@@ -84,7 +93,11 @@ def cohost_members(status_url: str, *, timeout_s: float) -> dict[str, bool] | No
     if not isinstance(members, dict) or not members:
         return None
     return {
-        str(name): isinstance(info, dict) and info.get("ready") is True
+        str(name): CohostMember(
+            ready=isinstance(info, dict) and info.get("ready") is True,
+            port=info.get("port") if isinstance(info, dict) and isinstance(info.get("port"), int)
+            else None,
+        )
         for name, info in members.items()
     }
 
@@ -94,7 +107,7 @@ def answers(check: ReadyCheck, *, timeout_s: float) -> bool:
     through discovery.probe, which also says which model is served."""
     if check.how == COHOST:
         members = cohost_members(check.url, timeout_s=timeout_s)
-        return bool(members) and all(members.values())
+        return bool(members) and all(m.ready for m in members.values())
     if check.how == HEALTH:
         try:
             with urllib.request.urlopen(check.url, timeout=timeout_s) as reply:

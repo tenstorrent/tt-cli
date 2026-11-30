@@ -720,7 +720,9 @@ COHOST = {"tt.model.kind": "cohost", "tt.model.openai_compatible": "true"}
 
 
 def _members(**ready):
-    return {"members": {name: {"kind": "app", "ready": r} for name, r in ready.items()}}
+    ports = iter(range(21010, 21020))
+    return {"members": {name: {"kind": "app", "port": next(ports), "ready": r}
+                        for name, r in ready.items()}}
 
 
 def _tt_model_serve(harness, monkeypatch, *, labels, ports, **kw):
@@ -742,6 +744,8 @@ def test_a_cohost_group_is_ready_when_its_status_reports_every_member(
     )
     assert result.ready
     assert result.endpoint == f"http://127.0.0.1:{status - 3}/v1"
+    assert result.check.how == "cohost"
+    assert result.members == {"whisper": 21010, "s2pro": 21011, "music3": 21012}
 
 
 def test_one_member_answering_v1_models_does_not_make_a_cohost_group_ready(
@@ -780,3 +784,5 @@ def test_a_non_openai_server_is_ready_on_health_alone(harness, monkeypatch, answ
         ports=[port], logs_linger=5.0, probe_answers=(),
     )
     assert result.ready
+    assert result.check.url == f"http://127.0.0.1:{port}/health"
+    assert result.members == {}

@@ -29,7 +29,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Sequence
@@ -82,6 +82,10 @@ class BootResult:
     container: str | None
     raw_log: Path
     elapsed: float
+    #: how readiness was judged, when not by /v1/models (readiness.py)
+    check: readiness.ReadyCheck | None = None
+    #: a co-host group's members and the host port each listens on
+    members: dict[str, int | None] = field(default_factory=dict)
 
 
 def report_watched(
@@ -115,31 +119,54 @@ def report_watched(
             "`tt model ps` shows what is up."
         )
         return 0
-    output.emit(
-        {
-            "model": name,
-            "backend": backend,
-            "endpoint": result.endpoint,
-            "container": result.container,
-            "log": str(result.raw_log),
-            "ready_seconds": round(result.elapsed, 1),
-            "timings": ui.timings.to_dict(),
-        },
-        renderer=_ready_card,
-    )
+    payload = {
+        "model": name,
+        "backend": backend,
+        "endpoint": result.endpoint,
+        "container": result.container,
+        "log": str(result.raw_log),
+        "ready_seconds": round(result.elapsed, 1),
+        "timings": ui.timings.to_dict(),
+    }
+    check = result.check
+    if check is not None and check.how == readiness.COHOST:
+        payload |= {
+            "ready_by": check.how,
+            "members": [
+                {"name": member, "url": f"http://127.0.0.1:{port}" if port else None}
+                for member, port in result.members.items()
+            ],
+            "status": check.url,
+        }
+    elif check is not None and check.how == readiness.HEALTH:
+        payload |= {"ready_by": check.how, "health": check.url}
+    output.emit(payload, renderer=_ready_card)
     return 0
 
 
 def _ready_card(data: dict):
-    """The end-of-serve card: where the server is, and what to do with it next."""
+    """The end-of-serve card: where the server is, and what to do with it next.
+    A co-host group lists its members and status endpoint, and a server without
+    the OpenAI API its health URL, instead of the OpenAI client rows."""
     name = data["model"]
-    return ready_panel(
-        f"{name} ready",
-        [
+    ready_by = data.get("ready_by")
+    if ready_by == readiness.COHOST:
+        rows = [(m["name"], m["url"] or "—") for m in data["members"]]
+        rows.append(("status", f"curl {data['status']}"))
+    elif ready_by == readiness.HEALTH:
+        rows = [
+            ("endpoint", data["health"].removesuffix("/health")),
+            ("health", f"curl {data['health']}"),
+        ]
+    else:
+        rows = [
             ("endpoint", data["endpoint"]),
             ("models", f"curl {data['endpoint']}/models"),
             ("chat", "tt launch"),
-        ],
+        ]
+    return ready_panel(
+        f"{name} ready",
+        rows,
         footer_lines=[
             f"[muted]Ready in {fmt_duration(data['ready_seconds'])} · via {data['backend']}[/muted]",
             f"[muted]Logs · tt model logs {name} --follow[/muted]",
@@ -253,8 +280,10 @@ def watch_serve(
                 diagnosis=getattr(prepare, "diagnosis", None),
             )
 
+    check, members = _ready_detail(runner, runtime, str(prepare.container))
     return BootResult(
-        True, base_url, prepare.container, raw_log, time.monotonic() - started
+        True, base_url, prepare.container, raw_log, time.monotonic() - started,
+        check=check, members=members,
     )
 
 
@@ -554,6 +583,21 @@ def _answering(
         and _healthy(base_url)
         and _serves_on(runner, runtime, container, prepare.endpoint_port or port)
     )
+
+
+def _ready_detail(
+    runner: Runner, runtime: str, container: str
+) -> tuple[readiness.ReadyCheck | None, dict[str, int | None]]:
+    """For a ready server judged other than by /v1/models: its check and, for a
+    co-host group, each member's port (from its status endpoint), for the card."""
+    labels = _labels(runner, runtime, container)
+    if readiness.how(labels) == readiness.OPENAI:
+        return None, {}
+    check = readiness.ready_check(labels, _inspect_ports(runner, runtime, container)[1])
+    if check is None or check.how != readiness.COHOST:
+        return check, {}
+    found = readiness.cohost_members(check.url, timeout_s=_PROBE_TIMEOUT_S) or {}
+    return check, {member: info.port for member, info in found.items()}
 
 
 def _labels(runner: Runner, runtime: str, container: str) -> dict:
