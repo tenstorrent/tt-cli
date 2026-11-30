@@ -145,18 +145,21 @@ def _discover_local(appctx) -> list[RunningModel]:
 
 
 def _app_llm(appctx, served: list[RunningModel]) -> str | None:
-    """With several models up and no --model: deep-research's LLM, when its recipe's models
-    are the ones serving (the others embed and rerank, and tt's catalog may know none)."""
-    app = LAUNCHERS["deep-research"]
+    """With several models up and no --model: the LLM of a recipe app whose recipe's
+    models are the ones serving (the others embed, rerank, see or speak, and tt's
+    catalog may know none)."""
     bundles = _running_bundles(appctx)
-    executable = _installed_or_none(appctx, app) if bundles else None
-    if executable is None:
+    if not bundles:
         return None
-    llm = app.serving_llm(executable, bundles, appctx.runner)
-    if llm not in {s.served_id for s in served}:
-        return None
-    appctx.output.status(f"Using {llm}, the LLM of the deep-research recipe that is serving.")
-    return llm
+    for app in LAUNCHERS.values():
+        executable = _installed_or_none(appctx, app) if getattr(app, "uses_recipes", False) else None
+        if executable is None:
+            continue
+        llm = app.serving_llm(executable, bundles, appctx.runner)
+        if llm in {s.served_id for s in served}:
+            appctx.output.status(f"Using {llm}, the LLM of the {app.id} recipe that is serving.")
+            return llm
+    return None
 
 
 def _select(appctx, served: list[RunningModel], wanted: str | None) -> RunningModel:
@@ -328,7 +331,7 @@ def _connect(
     )
 
 
-def _connect_recipe(
+def _connect_deep_research(
     ctx: typer.Context,
     recipe: str = typer.Option(
         None,
@@ -358,6 +361,28 @@ def _connect_recipe(
     no_color: NoColorFlag = False,
 ) -> None:
     """An app that picks its own models, by recipe."""
+    _run_recipe_app(
+        ctx, recipe=recipe, list_recipes=list_recipes, yes=yes, dry_run=dry_run,
+        json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color,
+        extra={"aiq": aiq},
+    )
+
+
+def _run_recipe_app(
+    ctx: typer.Context,
+    *,
+    recipe: str | None,
+    list_recipes: bool,
+    yes: bool,
+    dry_run: bool,
+    json_mode: bool,
+    quiet: bool,
+    verbose: bool,
+    no_color: bool,
+    extra: dict,
+) -> None:
+    """Pick a recipe, check the board, and start the app with it. `extra` holds the
+    app's own options for LaunchOptions (deep-research's aiq)."""
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
     launcher = _launcher(ctx.info_name)
@@ -378,9 +403,9 @@ def _connect_recipe(
     if list_recipes:
         rows = launcher.listed(recipes)
         if not interactive:
-            appctx.output.emit(rows, renderer=_recipes_renderer)
+            appctx.output.emit(rows, renderer=lambda r: _recipes_renderer(launcher, r))
             return
-        recipe = _pick_recipe(appctx, rows, optional=True)
+        recipe = _pick_recipe(appctx, launcher, rows, optional=True)
         if recipe is None:
             return
         yes = True  # picking one is the yes
@@ -388,11 +413,13 @@ def _connect_recipe(
         rows = launcher.listed(recipes)
         running = {r["name"] for r in launcher.running_recipes(recipes, bundles)}
         if len(running) > 1:  # several fit what is serving: which one
-            recipe = _pick_recipe(appctx, [r for r in rows if r["recipe"] in running], optional=False)
+            recipe = _pick_recipe(
+                appctx, launcher, [r for r in rows if r["recipe"] in running], optional=False
+            )
             yes = True
         # Nothing running: a choice when one can start; otherwise choose() says what to stop.
         elif not running and launcher.can_start(recipes, bundles):
-            recipe = _pick_recipe(appctx, rows, optional=False)
+            recipe = _pick_recipe(appctx, launcher, rows, optional=False)
             yes = True
     choice = launcher.choose(recipes, recipe, bundles)
     llm = next(m for m in choice.recipe["models"] if "llm" in m["roles"])
@@ -407,17 +434,19 @@ def _connect_recipe(
         recipe=choice.recipe["path"],
         serves_models=choice.serves_models,
         hf_home=hf_home_dir(appctx.config),
-        aiq=aiq,
+        **extra,
     )
     _start(
         appctx, launcher, target, options, executable,
         yes=yes, no_exec=False, dry_run=dry_run, json_mode=json_mode,
-        rows={"serve": "ttdr up serves the models"} if choice.serves_models else None,
+        rows={"serve": f"{launcher.binaries[0]} up serves the models"}
+        if choice.serves_models
+        else None,
     )
 
 
-def _recipes_renderer(rows: list[dict], *, numbered: bool = False) -> Table:
-    table = Table(title="deep-research recipes", show_header=True, header_style="bold")
+def _recipes_renderer(launcher: Launcher, rows: list[dict], *, numbered: bool = False) -> Table:
+    table = Table(title=f"{launcher.id} recipes", show_header=True, header_style="bold")
     columns = ("recipe", "serves", "about")
     for column in ("#", *columns) if numbered else columns:
         table.add_column(column, overflow="fold")
@@ -427,10 +456,10 @@ def _recipes_renderer(rows: list[dict], *, numbered: bool = False) -> Table:
     return table
 
 
-def _pick_recipe(appctx, rows: list[dict], *, optional: bool) -> str | None:
+def _pick_recipe(appctx, launcher: Launcher, rows: list[dict], *, optional: bool) -> str | None:
     """Ask which recipe to start. With `optional`, Enter starts none (None); otherwise
     Enter takes the default recipe."""
-    appctx.output.status_console.print(_recipes_renderer(rows, numbered=True))
+    appctx.output.status_console.print(_recipes_renderer(launcher, rows, numbered=True))
     names = [row["recipe"] for row in rows]
 
     def parse(value: str) -> str | None:
@@ -483,13 +512,18 @@ def _start(
         launcher.handoff(target, prep, env)
 
 
+#: The command of each app that serves its own models by recipe: the shared recipe
+#: options plus the app's own (deep-research's --aiq).
+RECIPE_COMMANDS = {"deep-research": _connect_deep_research}
+
 for _name, _launcher_obj in LAUNCHERS.items():
     launch_app.command(
         _name,
-        help=f"Connect {_name} ({'terminal client' if _launcher_obj.hands_over_terminal else 'web service'}).",
+        help=getattr(_launcher_obj, "summary", None)
+        or f"Connect {_name} ({'terminal client' if _launcher_obj.hands_over_terminal else 'web service'}).",
     )(
         handle_tt_errors(
-            _connect_recipe
+            RECIPE_COMMANDS[_name]
             if getattr(_launcher_obj, "uses_recipes", False)
             else _connect
         )
