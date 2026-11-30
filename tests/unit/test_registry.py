@@ -183,3 +183,20 @@ def test_status_reports_source(registry, monkeypatch, tmp_path):
     monkeypatch.setenv("TT_TOOL_BIN_TT_SMI", str(fake))
     rows = {r.name: r for r in registry.status()}
     assert rows["tt-smi"].source == "env"
+
+
+def test_the_fake_suite_never_resolves_the_real_installer(registry, request):
+    """`tt update` runs tt-installer, which installs system packages and updates
+    firmware. In the fake suite it resolves to a binary that does not exist unless a
+    test asks for the fake one, so a test that forgets `installer_bin` fails fast
+    (TOOL_MISSING) instead of downloading and running the real install.sh."""
+    if request.config.getoption("--hardware"):
+        pytest.skip("under --hardware the real installer is fetched on demand")
+    path = registry.resolve("tt-installer")
+    assert not path.exists()
+    assert registry._fake_installer.calls == []  # nothing was installed to find it
+
+
+def test_installer_bin_still_gets_the_fake_installer(registry, installer_bin):
+    path = registry.resolve("tt-installer")
+    assert path.name == "install.sh" and path.exists()
