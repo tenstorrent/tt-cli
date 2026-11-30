@@ -3,6 +3,7 @@
   "home": "/home/user/.tacit",
   "recipe": "default",
   "ready": false,
+  "degraded": true,
   "docker": true,
   "app": {
     "running": false,
@@ -19,6 +20,7 @@
         0
       ],
       "container": "tt-model-cohost-vision-p150",
+      "optional": false,
       "started_by_tacit": false,
       "members": [
         {
@@ -60,6 +62,7 @@
         1
       ],
       "container": "tt-model-cohost-speech-blackhole-p150",
+      "optional": false,
       "started_by_tacit": false,
       "members": [
         {
@@ -94,6 +97,7 @@
         2
       ],
       "container": "tt-model-gpt-oss-20b-blackhole-fast-p150",
+      "optional": false,
       "started_by_tacit": false,
       "members": [
         {
@@ -114,6 +118,7 @@
         3
       ],
       "container": "tt-model-gr00t-n1.7-3b-p150-default",
+      "optional": true,
       "started_by_tacit": false,
       "members": [
         {

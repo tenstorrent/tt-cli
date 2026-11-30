@@ -1537,9 +1537,7 @@ def test_tacit_with_an_optional_group_down_is_already_running_and_says_so(runner
     """GR00T is optional (its group may be booting or absent): Tacit reports ready
     from the required groups, and tt neither restarts it nor hides the gap."""
     tacit_app(*list(TACIT_GROUPS)[:3])
-    groups = json.loads((TACIT_DATA / "tacit_status_up.json").read_text())["groups"]
-    groups[3] |= {"optional": True, "state": "booting"}
-    tacit_app.status("up", ready=True, degraded=True, groups=groups)
+    tacit_app.status("degraded")  # Tacit's own status while GR00T is booting
     result = runner.invoke(app, ["launch", "tacit"])
     assert result.exit_code == 0, result.output
     assert "already running at http://127.0.0.1:8710 (optional: gr00t booting)" in result.output

@@ -30,6 +30,7 @@
           21003,
           21004
         ],
+        "optional": false,
         "status_url": "http://127.0.0.1:21004/",
         "manifest": "/home/user/.tacit/build/cohost-vision/tt_kernel_manifest.json"
       },
@@ -47,6 +48,7 @@
           21012,
           21013
         ],
+        "optional": false,
         "status_url": "http://127.0.0.1:21013/"
       },
       {
@@ -59,7 +61,8 @@
         "container": "tt-model-gpt-oss-20b-blackhole-fast-p150",
         "ports": [
           21020
-        ]
+        ],
+        "optional": false
       },
       {
         "name": "gr00t",
@@ -71,7 +74,8 @@
         "container": "tt-model-gr00t-n1.7-3b-p150-default",
         "ports": [
           21030
-        ]
+        ],
+        "optional": true
       }
     ],
     "models": [
