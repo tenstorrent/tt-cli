@@ -108,6 +108,40 @@ def test_configures_and_hands_over(runner, served, fake_client, execed):
 
 
 @pytest.mark.fakes_only
+def test_opencode_2_runs_standalone_with_the_model_in_its_environment(
+    runner, served, fake_client, monkeypatch
+):
+    """OpenCode 2 rejects --model and its background service keeps a stale config."""
+    fake_client.write_text("#!/bin/sh\necho 'opencode v2.3.2'\n")
+    handed: list[tuple[list[str], dict]] = []
+
+    def fake_execvpe(file, argv, env):
+        handed.append((list(argv), env))
+        raise SystemExit(0)
+
+    monkeypatch.setattr("tenstorrent.tools.runner.os.execvpe", fake_execvpe)
+    result = runner.invoke(app, ["launch", "opencode", "--url", served("Qwen/Qwen3-32B")])
+    assert result.exit_code == 0, result.output
+    [(argv, env)] = handed
+    assert argv == [str(fake_client), "--standalone"]
+    assert json.loads(env["OPENCODE_CONFIG_CONTENT"]) == {"model": "tenstorrent/Qwen/Qwen3-32B"}
+    # The user's own default model is left alone.
+    assert "model" not in json.loads(opencode_config().read_text())
+
+
+@pytest.mark.fakes_only
+@pytest.mark.parametrize(("version", "warned"), [("2.3.2", False), ("3.0.0", True)])
+def test_opencode_newer_than_tested_warns_before_hand_off(
+    runner, served, fake_client, execed, version, warned
+):
+    """Once OpenCode has the terminal tt cannot explain a failure, so it says so first."""
+    fake_client.write_text(f"#!/bin/sh\necho 'opencode v{version}'\n")
+    result = runner.invoke(app, ["launch", "opencode", "--url", served("Qwen/Qwen3-32B")])
+    assert result.exit_code == 0, result.output
+    assert (f"OpenCode {version} is newer than tt supports" in result.output) is warned
+
+
+@pytest.mark.fakes_only
 def test_dry_run_changes_nothing_and_needs_no_client(runner, served, execed):
     base = served("Qwen/Qwen3-32B")
     result = runner.invoke(app, ["launch", "opencode", "--url", base, "--dry-run"])
