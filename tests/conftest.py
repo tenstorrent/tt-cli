@@ -174,6 +174,19 @@ def studio_bin(isolated_dirs, hardware_mode, monkeypatch, tmp_path) -> Path | No
 
 
 @pytest.fixture
+def tacit_bin(isolated_dirs, hardware_mode, monkeypatch, tmp_path) -> Path | None:
+    """The fake `tacit`, with its status answering from tests/fakes/data. Returns the
+    argv log; FAKE_TACIT_STATUS can be pointed at another status file."""
+    if hardware_mode:
+        pytest.skip("real tacit is a managed install; no fake to wire")
+    log = tmp_path / "tacit-argv.jsonl"
+    monkeypatch.setenv("TT_TOOL_BIN_TACIT", str(FAKE_BIN / "tacit"))
+    monkeypatch.setenv("FAKE_TACIT_LOG", str(log))
+    monkeypatch.setenv("FAKE_TACIT_STATUS", str(FAKES_DIR / "data" / "tacit_status_up.json"))
+    return log
+
+
+@pytest.fixture
 def model_manager_bin(isolated_dirs, hardware_mode, real_tools, monkeypatch, tmp_path) -> Path | None:
     if hardware_mode:
         monkeypatch.setenv("TT_TOOL_BIN_TT_MODEL", str(_require_real(real_tools, "tt-model")))
