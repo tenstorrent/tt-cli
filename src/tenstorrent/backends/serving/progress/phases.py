@@ -325,6 +325,45 @@ MEDIA_PHASES: tuple[Phase, ...] = (
 )
 
 
+# -- container side: a co-host group (several models, one process, one chip) -----------
+
+def _detail_cohost_dram(line: str) -> str | None:
+    """The group's DRAM so far, from the runtime's per-member load accounting."""
+    match = re.search(r"cohost: \S+ load: .*\(total ([\d.]+)\)", line)
+    return f"{float(match.group(1)):.1f} GiB DRAM per chip" if match else None
+
+
+#: tt-model's co-host runtime loads every member, then compiles each, then
+#: captures each one's traces, and only then starts the members' servers; it
+#: says so in its own `cohost:` lines (captured from a speech-group boot,
+#: tests/unit/test_serve_progress.py). It names no start of compiling, so the
+#: load row stays active through the first member's warmup.
+COHOST_PHASES: tuple[Phase, ...] = (
+    Phase(
+        "device", "opening the Tenstorrent device", "Tenstorrent device opened",
+        start=_rx(r"Opening user mode device driver", r"Starting devices in cluster"),
+    ),
+    Phase(
+        "load", "loading the models", "models loaded",
+        start=_rx(r"cohost mesh \S+ open:"),
+        detail=_detail_cohost_dram,
+    ),
+    Phase(
+        "compile", "compiling the models", "models compiled",
+        start=_rx(r"cohost: \S+ warmup-compile:", r"cohost: \S+ compiled\b"),
+    ),
+    Phase(
+        "capture", "capturing traces", "traces captured",
+        start=_rx(r"cohost: \S+ warmup-capture:", r"cohost: \S+ traces captured"),
+    ),
+    Phase(
+        "serve", "starting the members' servers", "members serving",
+        start=_rx(r"cohost: \S+ ready on port \d+"),
+        done=_rx(r"cohost: all members ready"),
+    ),
+)
+
+
 #: Lines that name a boot failure. Kept aside from the rolling tail.
 CAUSE_RE = _rx(
     r"Sysmem mapped at unexpected NOC address", r"CHIP_IN_USE", r"stale process holding",
@@ -347,6 +386,8 @@ def phases_for(engines: Sequence[str]) -> tuple[Phase, ...]:
     vLLM containers boot vLLM directly; `media` and `forge` models run inside
     tt-media-server, which wraps the engine in a worker pool.
     """
+    if any(e.lower() == "cohost" for e in engines):
+        return COHOST_PHASES
     # Substring, not equality: the same stack is called "vLLM" by
     # tt-inference-server's spec and "vllm-plugin" (once "vllm-fork") by a
     # tt-model bundle manifest.

@@ -4,6 +4,7 @@
 """The checklist as it renders: live on a terminal, plain lines everywhere else."""
 
 import io
+import re
 import time
 
 import pytest
@@ -146,6 +147,42 @@ def test_the_ready_card_names_the_endpoint_and_the_next_command():
     assert "http://127.0.0.1:20000/v1" in text
     assert "tt model logs" in text
     assert "Ready in 3m 34s" in text  # the one duration formatter
+
+
+def _card_text(data):
+    console = Console(file=io.StringIO(), width=100, theme=THEME)
+    console.print(_ready_card({"backend": "tt-model", "ready_seconds": 98.0, **data}))
+    return console.file.getvalue()
+
+
+def test_the_ready_card_lists_a_cohost_groups_members_and_its_status():
+    text = _card_text({
+        "model": "jashansinghTT/cohost-speech-blackhole",
+        "endpoint": "http://127.0.0.1:21010/v1",
+        "ready_by": "cohost",
+        "members": [
+            {"name": "whisper", "url": "http://127.0.0.1:21010"},
+            {"name": "s2pro", "url": "http://127.0.0.1:21011"},
+            {"name": "music3", "url": "http://127.0.0.1:21012"},
+        ],
+        "status": "http://127.0.0.1:21013/",
+    })
+    for name, port in (("whisper", 21010), ("s2pro", 21011), ("music3", 21012)):
+        assert re.search(rf"{name}\s+http://127\.0\.0\.1:{port}", text), text
+    assert "curl http://127.0.0.1:21013/" in text
+    # an OpenAI client is not the way into a group of mixed servers
+    assert "tt launch" not in text and "/models" not in text
+
+
+def test_the_ready_card_for_a_server_without_the_openai_api_points_at_its_health():
+    text = _card_text({
+        "model": "changh95/GR00T-N1.7-3B-p150",
+        "endpoint": "http://127.0.0.1:21030/v1",
+        "ready_by": "health",
+        "health": "http://127.0.0.1:21030/health",
+    })
+    assert "curl http://127.0.0.1:21030/health" in text
+    assert "/v1" not in text and "tt launch" not in text
 
 
 def test_a_piped_run_prints_no_durations(make_output):

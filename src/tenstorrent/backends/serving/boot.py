@@ -29,7 +29,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Sequence
@@ -42,6 +42,7 @@ from ...tools.runlog import open_secure_file
 from ...tools.runner import LineSplitter, Runner
 from ...ui.cards import interrupted_panel, ready_panel
 from ...ui.format import fmt_bytes, fmt_duration
+from . import readiness
 from .preparation import Preparation
 from .progress import Checklist, PhaseTracker, WeightsProgress, phases_for
 
@@ -81,6 +82,10 @@ class BootResult:
     container: str | None
     raw_log: Path
     elapsed: float
+    #: how readiness was judged, when not by /v1/models (readiness.py)
+    check: readiness.ReadyCheck | None = None
+    #: a co-host group's members and the host port each listens on
+    members: dict[str, int | None] = field(default_factory=dict)
 
 
 def report_watched(
@@ -114,31 +119,54 @@ def report_watched(
             "`tt model ps` shows what is up."
         )
         return 0
-    output.emit(
-        {
-            "model": name,
-            "backend": backend,
-            "endpoint": result.endpoint,
-            "container": result.container,
-            "log": str(result.raw_log),
-            "ready_seconds": round(result.elapsed, 1),
-            "timings": ui.timings.to_dict(),
-        },
-        renderer=_ready_card,
-    )
+    payload = {
+        "model": name,
+        "backend": backend,
+        "endpoint": result.endpoint,
+        "container": result.container,
+        "log": str(result.raw_log),
+        "ready_seconds": round(result.elapsed, 1),
+        "timings": ui.timings.to_dict(),
+    }
+    check = result.check
+    if check is not None and check.how == readiness.COHOST:
+        payload |= {
+            "ready_by": check.how,
+            "members": [
+                {"name": member, "url": f"http://127.0.0.1:{port}" if port else None}
+                for member, port in result.members.items()
+            ],
+            "status": check.url,
+        }
+    elif check is not None and check.how == readiness.HEALTH:
+        payload |= {"ready_by": check.how, "health": check.url}
+    output.emit(payload, renderer=_ready_card)
     return 0
 
 
 def _ready_card(data: dict):
-    """The end-of-serve card: where the server is, and what to do with it next."""
+    """The end-of-serve card: where the server is, and what to do with it next.
+    A co-host group lists its members and status endpoint, and a server without
+    the OpenAI API its health URL, instead of the OpenAI client rows."""
     name = data["model"]
-    return ready_panel(
-        f"{name} ready",
-        [
+    ready_by = data.get("ready_by")
+    if ready_by == readiness.COHOST:
+        rows = [(m["name"], m["url"] or "—") for m in data["members"]]
+        rows.append(("status", f"curl {data['status']}"))
+    elif ready_by == readiness.HEALTH:
+        rows = [
+            ("endpoint", data["health"].removesuffix("/health")),
+            ("health", f"curl {data['health']}"),
+        ]
+    else:
+        rows = [
             ("endpoint", data["endpoint"]),
             ("models", f"curl {data['endpoint']}/models"),
             ("chat", "tt launch"),
-        ],
+        ]
+    return ready_panel(
+        f"{name} ready",
+        rows,
         footer_lines=[
             f"[muted]Ready in {fmt_duration(data['ready_seconds'])} · via {data['backend']}[/muted]",
             f"[muted]Logs · tt model logs {name} --follow[/muted]",
@@ -252,8 +280,10 @@ def watch_serve(
                 diagnosis=getattr(prepare, "diagnosis", None),
             )
 
+    check, members = _ready_detail(runner, runtime, str(prepare.container))
     return BootResult(
-        True, base_url, prepare.container, raw_log, time.monotonic() - started
+        True, base_url, prepare.container, raw_log, time.monotonic() - started,
+        check=check, members=members,
     )
 
 
@@ -286,6 +316,9 @@ def _watch(
     state: dict[str, object] = {
         "logs": None, "gone": False, "fatal": False, "next_look": 0.0, "next_weigh": 0.0,
         "fetching": None, "hf_home": None,
+        # The container's labels, read once it exists: they say which test of
+        # readiness applies (readiness.py), so nothing is probed before them.
+        "labels": None,
     }
 
     def pump_backend(chunk: bytes) -> None:
@@ -320,6 +353,7 @@ def _watch(
         )
         if exists.returncode != 0:
             return
+        state["labels"] = _labels(runner, runtime, str(prepare.container))
         if prepare.endpoint_port is None:
             prepare.endpoint_port = min(
                 _inspect_ports(runner, runtime, str(prepare.container))[1], default=None
@@ -497,12 +531,12 @@ def _watch(
             if drained and proc.returncode != 0 and ready_at is None:
                 return finish("failed")
 
-            if ready_at is None and prepare.container and now >= next_probe:
+            if (
+                ready_at is None and prepare.container and state["labels"] is not None
+                and now >= next_probe
+            ):
                 next_probe = now + _PROBE_INTERVAL_S
-                base_url = endpoint_for(prepare, port)
-                if discovery.probe(
-                    base_url, timeout_s=_PROBE_TIMEOUT_S
-                ) and _healthy(base_url) and _serves_on(runner, runtime, str(prepare.container), prepare.endpoint_port or port):
+                if _answering(runner, runtime, prepare, port, state["labels"]):
                     # Not returned yet unless the backend is done: it may poll
                     # the same endpoint and be about to exit on its own, and
                     # cutting its pipe mid-write would break a serve that has
@@ -527,6 +561,57 @@ def _watch(
             _release(logs)
             logs.terminate()
         _release(proc)
+
+
+def _answering(
+    runner: Runner, runtime: str, prepare: Preparation, port: int, labels: dict
+) -> bool:
+    """Whether this serve's server is ready, by the test its kind calls for, and
+    is this container's rather than a neighbour's on the same port."""
+    container = str(prepare.container)
+    if readiness.how(labels) != readiness.OPENAI:
+        # A co-host group or a server without the OpenAI API (readiness.py),
+        # asked on a port this container publishes.
+        running, ports = _inspect_ports(runner, runtime, container)
+        check = readiness.ready_check(labels, ports)
+        return running and check is not None and readiness.answers(
+            check, timeout_s=_PROBE_TIMEOUT_S
+        )
+    base_url = endpoint_for(prepare, port)
+    return bool(
+        discovery.probe(base_url, timeout_s=_PROBE_TIMEOUT_S)
+        and _healthy(base_url)
+        and _serves_on(runner, runtime, container, prepare.endpoint_port or port)
+    )
+
+
+def _ready_detail(
+    runner: Runner, runtime: str, container: str
+) -> tuple[readiness.ReadyCheck | None, dict[str, int | None]]:
+    """For a ready server judged other than by /v1/models: its check and, for a
+    co-host group, each member's port (from its status endpoint), for the card."""
+    labels = _labels(runner, runtime, container)
+    if readiness.how(labels) == readiness.OPENAI:
+        return None, {}
+    check = readiness.ready_check(labels, _inspect_ports(runner, runtime, container)[1])
+    if check is None or check.how != readiness.COHOST:
+        return check, {}
+    found = readiness.cohost_members(check.url, timeout_s=_PROBE_TIMEOUT_S) or {}
+    return check, {member: info.port for member, info in found.items()}
+
+
+def _labels(runner: Runner, runtime: str, container: str) -> dict:
+    """The container's labels; empty when docker cannot say (the /v1/models
+    test then applies, as it did before kinds were told apart)."""
+    listed = runner.capture(
+        [runtime, "inspect", "--format", "{{json .Config.Labels}}", container],
+        tool=runtime, check=False,
+    )
+    try:
+        labels = json.loads(listed.stdout or "null") if listed.returncode == 0 else None
+    except ValueError:
+        labels = None
+    return labels if isinstance(labels, dict) else {}
 
 
 def _healthy(base_url: str) -> bool:

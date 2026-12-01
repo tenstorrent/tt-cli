@@ -27,13 +27,14 @@ it never makes the listing fail.
 Health is an HTTP probe — GET /v1/models on each published port, in parallel with
 a short timeout — plus the default endpoint `tt launch` would try, so a server tt
 did not start (or whose container we cannot recognise) still shows up, as
-backend "unknown".
+backend "unknown". A tt-model container labelled as a co-host group, or as a
+server without the OpenAI API, is asked what readiness means for its kind
+instead (readiness.py).
 """
 
 from __future__ import annotations
 
 import dataclasses
-import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -43,7 +44,13 @@ from urllib.parse import urlparse
 from ...launchers import discovery
 from ...models.served import ServedModel
 from ...tools.runner import Runner
-from .inference_server import CONTAINER_PREFIX, ServerContainer, _identity_from_inspect
+from . import readiness
+from .inference_server import (
+    CONTAINER_PREFIX,
+    ServerContainer,
+    _identity_from_inspect,
+    parse_inspect_records,
+)
 
 UTC = timezone.utc
 
@@ -80,13 +87,23 @@ def list_served(
     """Every model server on this machine, running rows first."""
     now = now or datetime.now(UTC)
     rows: list[ServedModel] = []
+    # Per container: a readiness check other than /v1/models, for the kinds of
+    # tt-model server that never answer it.
+    checks: dict[str, readiness.ReadyCheck] = {}
     catalog = _Catalog()
     for entry in _inspect_all(runner, runtime, include_stopped):
         row = _classify(entry, catalog, now)
-        if row is not None:
-            rows.append(row)
+        if row is None:
+            continue
+        rows.append(row)
+        if row.backend == MODEL_MANAGER:
+            check = readiness.ready_check(
+                (entry.get("Config") or {}).get("Labels"), _published_ports(entry)
+            )
+            if check is not None and check.how != readiness.OPENAI:
+                checks[row.container] = check
     if probe:
-        rows = _probe_rows(rows, catalog)
+        rows = _probe_rows(rows, catalog, checks)
     rows.sort(key=lambda r: (r.status != "running", r.port or 0, r.name.lower()))
     return rows
 
@@ -120,24 +137,7 @@ def _inspect_all(runner: Runner, runtime: str, include_stopped: bool) -> list[di
     inspected = runner.capture(
         [runtime, "inspect", "--format", "{{json .}}", *ids], tool=runtime
     )
-    entries: list[dict] = []
-    for line in inspected.stdout.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            doc = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(doc, dict):
-            entries.append(doc)
-    if not entries and inspected.stdout.strip():
-        # podman pretty-prints `inspect` output as one multi-line JSON array.
-        with suppress(ValueError):
-            doc = json.loads(inspected.stdout)
-            if isinstance(doc, list):
-                entries = [d for d in doc if isinstance(d, dict)]
-    return entries
+    return parse_inspect_records(inspected.stdout)
 
 
 # -- classification -------------------------------------------------------------------
@@ -185,7 +185,7 @@ def _classify(entry: dict, catalog: _Catalog, now: datetime) -> ServedModel | No
         model_name = matched.name if matched else (hf_repo or volume or name)
     elif TT_MODEL_LABEL in labels:
         backend = MODEL_MANAGER
-        model_name = str(labels.get(f"{TT_MODEL_LABEL}.repo") or labels[TT_MODEL_LABEL])
+        model_name = _bundle_name(labels)
         profile = labels.get(f"{TT_MODEL_LABEL}.profile") or None
     elif image.startswith(STUDIO_IMAGE_PREFIX) or catalog.is_model_name(name):
         backend = STUDIO
@@ -215,19 +215,41 @@ def _classify(entry: dict, catalog: _Catalog, now: datetime) -> ServedModel | No
     )
 
 
+def _bundle_name(labels: dict) -> str:
+    """The bundle a tt-model container serves: its `.repo` label, unless that
+    disagrees with the container's own name label and an installed bundle has
+    that name. An image built FROM another package's image inherits that
+    package's `.repo` (the published speech group r3 reads
+    jashansinghTT/s2-pro-blackhole), and the row name is what `tt model stop`
+    is given."""
+    name = str(labels[TT_MODEL_LABEL])
+    repo = labels.get(f"{TT_MODEL_LABEL}.repo")
+    if repo and str(repo).rsplit("/", 1)[-1].lower() != name.lower():
+        from ...modelhub import bundles
+
+        return bundles.installed_repo_named(name) or str(repo)
+    return str(repo or name)
+
+
 def _published_port(entry: dict) -> int | None:
     """The lowest host port the container publishes, or None.
 
     HostConfig.PortBindings, not NetworkSettings.Ports: the latter is empty while
     the container is stopped. IPv4 and IPv6 bindings of one port collapse; a
     container publishing several ports reports the lowest, deterministically."""
+    ports = _published_ports(entry)
+    return min(ports) if ports else None
+
+
+def _published_ports(entry: dict) -> set[int]:
+    """Every host port the container publishes (see _published_port)."""
     bindings = (entry.get("HostConfig") or {}).get("PortBindings") or {}
     ports: set[int] = set()
     for published in bindings.values():
         for binding in published or []:
             with suppress(TypeError, ValueError, AttributeError):
                 ports.add(int(binding.get("HostPort")))
-    return min(ports) if ports else None
+    return ports
 
 
 def _started_at(entry: dict) -> datetime | None:
@@ -251,14 +273,22 @@ def _started_at(entry: dict) -> datetime | None:
 
 
 # -- health -----------------------------------------------------------------------------
-def _probe_rows(rows: list[ServedModel], catalog: _Catalog) -> list[ServedModel]:
-    """Mark running rows healthy/starting from GET /v1/models, and add a row for a
-    server at the default endpoint that no container explains."""
+def _probe_rows(
+    rows: list[ServedModel],
+    catalog: _Catalog,
+    checks: dict[str, readiness.ReadyCheck] | None = None,
+) -> list[ServedModel]:
+    """Mark running rows healthy/starting from GET /v1/models (or the check their
+    kind needs, from `checks` by container name), and add a row for a server at
+    the default endpoint that no container explains."""
+    checks = checks or {}
     default_url = discovery.DEFAULT_BASE_URL
     default_port = urlparse(default_url).port
     urls: dict[str, None] = {}
     for row in rows:
-        if row.status == "running" and row.base_url:
+        if row.status == "running" and row.container in checks:
+            urls[checks[row.container].url] = None
+        elif row.status == "running" and row.base_url:
             urls[row.base_url] = None
     probe_default = not any(r.port == default_port and r.status == "running" for r in rows)
     if probe_default:
@@ -266,7 +296,11 @@ def _probe_rows(rows: list[ServedModel], catalog: _Catalog) -> list[ServedModel]
     if not urls:
         return rows
 
+    kinds = {check.url: check for check in checks.values()}
+
     def one(url: str):
+        if url in kinds:
+            return readiness.answers(kinds[url], timeout_s=PROBE_TIMEOUT_S)
         return discovery.probe(url, timeout_s=PROBE_TIMEOUT_S)
 
     with ThreadPoolExecutor(max_workers=min(_MAX_PROBES, len(urls))) as pool:
@@ -274,6 +308,10 @@ def _probe_rows(rows: list[ServedModel], catalog: _Catalog) -> list[ServedModel]
 
     probed: list[ServedModel] = []
     for row in rows:
+        if row.status == "running" and row.container in checks:
+            ready = results.get(checks[row.container].url)
+            probed.append(dataclasses.replace(row, health="healthy" if ready else "starting"))
+            continue
         if row.status != "running" or not row.base_url:
             probed.append(row)
             continue

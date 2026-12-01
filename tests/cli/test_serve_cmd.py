@@ -394,6 +394,68 @@ def test_serve_offline_makes_tt_model_use_the_local_bundle(
     assert record["argv"] == ["--verbose", "serve", "ns/bundle", "--detach", "--local-only"]
 
 
+@pytest.fixture
+def local_manifest(tmp_path):
+    """A locally built package: its manifest on disk, not on the Hub or in the catalog."""
+    path = tmp_path / "cohost-vision" / "tt_kernel_manifest.json"
+    path.parent.mkdir()
+    path.write_text('{"name": "cohost-vision", "kind": "container"}')
+    return path
+
+
+@pytest.mark.fakes_only
+def test_serve_accepts_a_local_manifest_path_and_passes_device_id(
+    runner, fake_model_manager, local_manifest, isolated_dirs
+):
+    """A package built on this machine is served from its manifest path, and
+    tt-model's own --device-id still passes through to pin it to a chip."""
+    result = runner.invoke(
+        app,
+        ["serve", str(local_manifest), "--device-id", "1", "--port", "21000", "--detach"],
+    )
+    assert result.exit_code == 0, result.output
+    assert _served(fake_model_manager) == [
+        ["serve", str(local_manifest), "--port", "21000", "--detach", "--device-id", "1"]
+    ]
+
+
+@pytest.mark.fakes_only
+def test_serve_a_local_manifest_is_not_checked_against_the_catalog(
+    runner, fake_model_manager, local_manifest, curated_catalog, isolated_dirs
+):
+    """No catalog row can vouch for the author's own build, so there is nothing
+    to warn about or confirm, even without a terminal to ask on."""
+    curated_catalog("ns/other")
+    result = runner.invoke(app, ["serve", str(local_manifest), "--detach"])
+    assert result.exit_code == 0, result.output
+    assert "not a verified community bundle" not in result.output
+    assert "not in the model catalog" not in result.output
+    assert f"local package {local_manifest}" in result.output
+    assert len(_served(fake_model_manager)) == 1
+
+
+@pytest.mark.fakes_only
+def test_serve_watched_local_manifest_names_its_log_after_the_package(
+    runner, fake_model_manager, local_manifest, isolated_dirs
+):
+    result = runner.invoke(app, ["serve", str(local_manifest)])
+    assert result.exit_code == 0, result.output
+    assert f"tt model logs {local_manifest} --follow" in result.output
+    assert sorted((isolated_dirs / "data" / "logs").glob("serve-cohost-vision-*.log"))
+
+
+@pytest.mark.parametrize("name", ["notes.json", "missing/tt_kernel_manifest.json"])
+def test_serve_a_path_that_is_not_a_local_manifest_is_an_unknown_model(
+    runner, tmp_path, isolated_dirs, name
+):
+    """Only an existing tt_kernel_manifest.json is a package; any other path keeps
+    the catalog's error rather than reaching tt-model."""
+    (tmp_path / "notes.json").write_text("{}")
+    result = runner.invoke(app, ["serve", str(tmp_path / name)])
+    assert result.exit_code == ExitCode.USAGE
+    assert "Unknown model" in result.output
+
+
 def test_serve_unknown_name_that_is_not_a_bundle_id_is_usage(runner, isolated_dirs):
     """A catalog typo must keep the catalog's error rather than becoming a Hub 404."""
     result = runner.invoke(app, ["serve", "Llama-3.1-8B-Instrukt"])
@@ -418,6 +480,8 @@ def test_serve_tt_model_warns_that_device_is_not_its_flag(
     result = runner.invoke(app, ["serve", "ns/bundle", "--device", "p300x2"])
     assert result.exit_code == 0, result.output
     assert "--device is a tt-inference-server option" in result.output
+    # what pins a bundle to a chip instead, so the warning is a way forward
+    assert "--device-id" in result.output
     record = json.loads(fake_model_manager.read_text().splitlines()[-1])
     assert "--device" not in record["argv"]
 
@@ -872,6 +936,48 @@ def test_serve_dry_run_reads_a_pulled_bundles_own_manifest(runner, pulled_bundle
     assert bundle["tt_config"] == {"trace_region_size": 50331648}
     assert bundle["weights_repo"] == "acme/demo-weights"
     assert bundle["hardware"] == "p300x2"
+
+
+COHOST_MANIFEST = {
+    "schema_version": "5.1",
+    "name": "cohost-vision",
+    "arch": "blackhole",
+    "device_count": 1,
+    "weights": {"repo_id": "changh95/hamer-weights"},
+    "container": {
+        "kind": "cohost",
+        "image": {"tag": "tt-model/cohost-vision:003ea810f61d"},
+        "runtime": {"members": [
+            {"name": "hamer", "kind": "app", "port_offset": 0},
+            {"name": "gaze", "kind": "app", "port_offset": 1},
+            {"name": "rfdetr", "kind": "app", "port_offset": 2},
+            {"name": "vggt", "kind": "app", "port_offset": 3},
+        ]},
+        "serve": {"port": 20000},
+        "serve_profiles": [{"name": "p150"}],
+    },
+}
+
+
+def test_serve_dry_run_reads_a_local_manifest_and_names_every_members_port(
+    runner, tmp_path, isolated_dirs, monkeypatch
+):
+    """A local package has no index entry, but its manifest is right there: a
+    cohost group's dry run says where each member and the status endpoint will
+    listen."""
+    path = tmp_path / "cohost-vision" / "tt_kernel_manifest.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(COHOST_MANIFEST))
+    result = runner.invoke(app, ["serve", str(path), "--port", "21000", "--dry-run", "--json"])
+    assert result.exit_code == 0, result.output
+    bundle = json.loads(result.stdout)["bundle"]
+    assert bundle["engine"] == "cohost"
+    assert bundle["image"] == "tt-model/cohost-vision:003ea810f61d"
+    assert [m["name"] for m in bundle["members"]] == ["hamer", "gaze", "rfdetr", "vggt"]
+    assert bundle["status_offset"] == 4
+    monkeypatch.setenv("COLUMNS", "200")
+    table = runner.invoke(app, ["serve", str(path), "--port", "21000", "--dry-run"])
+    assert "hamer 21000, gaze 21001, rfdetr 21002, vggt 21003 · status 21004" in table.output
 
 
 def test_serve_dry_run_does_not_fetch_a_manifest_for_an_unpulled_bundle(
