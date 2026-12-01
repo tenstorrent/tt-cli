@@ -442,7 +442,7 @@ def _run_recipe_app(
         recipe=choice.recipe["path"],
         serves_models=choice.serves_models,
         hf_home=hf_home_dir(appctx.config),
-        tt_model=_tt_model_or_none(appctx),
+        tt_model=_tt_model(appctx, install=choice.serves_models and not dry_run),
         **extra,
     )
     _start(
@@ -454,12 +454,17 @@ def _run_recipe_app(
     )
 
 
-def _tt_model_or_none(appctx) -> Path | None:
-    """tt's own tt-model, for an app that serves bundles itself, when it is installed;
-    never installed just for that (the app installs what it needs)."""
+def _tt_model(appctx, *, install: bool) -> Path | None:
+    """tt's own tt-model, for an app that serves bundles itself. When the app is about
+    to serve them (`install`), installed or updated to tt's pin first: the app has no
+    tt-model of its own, and without this one it would fall back to whichever
+    `tt-model` is on PATH (or none). Otherwise only an installed one, never installed
+    just to pass along (a dry run, or every model already serving)."""
     try:
-        return appctx.registry.resolve("tt-model")
+        return appctx.registry.ensure("tt-model") if install else appctx.registry.resolve("tt-model")
     except TTError:
+        if install:
+            raise
         return None
 
 

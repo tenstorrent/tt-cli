@@ -1507,6 +1507,51 @@ def test_tacit_runs_up_with_tts_environment_on_a_free_board(runner, tacit_app, i
 
 
 @pytest.mark.fakes_only
+def test_tacit_installs_tts_pinned_tt_model_before_up_rather_than_use_the_one_on_path(
+    runner, tacit_app, monkeypatch, tmp_path
+):
+    """tt has not installed tt-model yet (a clean box, or a pin bump): `tacit up` must
+    get tt's pinned tt-model, not fall back to an older `tt-model` on PATH."""
+    from tenstorrent.tools.registry import ToolRegistry
+
+    pinned = tmp_path / "tools" / "tt-model" / "bin" / "tt-model"
+    ensured: list[str] = []
+    real_ensure = ToolRegistry.ensure
+
+    def ensure(self, name, **kw):
+        if name != "tt-model":
+            return real_ensure(self, name, **kw)
+        ensured.append(name)
+        return pinned
+
+    monkeypatch.delenv("TT_TOOL_BIN_TT_MODEL", raising=False)
+    monkeypatch.setattr(ToolRegistry, "ensure", ensure)
+    result = runner.invoke(app, ["launch", "tacit", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert ensured == ["tt-model"]
+    env = next(c["env"] for c in tacit_app.calls() if c["argv"][:1] == ["up"])
+    assert env["TACIT_TT_MODEL"] == str(pinned)
+
+
+@pytest.mark.fakes_only
+def test_tacit_dry_run_never_installs_tt_model(runner, tacit_app, monkeypatch):
+    from tenstorrent.tools.registry import ToolRegistry
+
+    real_ensure = ToolRegistry.ensure
+    ensured: list[str] = []
+
+    def ensure(self, name, **kw):
+        ensured.append(name)
+        return real_ensure(self, name, **kw)
+
+    monkeypatch.delenv("TT_TOOL_BIN_TT_MODEL", raising=False)
+    monkeypatch.setattr(ToolRegistry, "ensure", ensure)
+    result = runner.invoke(app, ["launch", "tacit", "--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert "tt-model" not in ensured
+
+
+@pytest.mark.fakes_only
 def test_tacit_asks_once_and_says_the_first_run_is_slow(runner, tacit_app, monkeypatch):
     """One recipe, so no picker: the consent prompt is the only question."""
     monkeypatch.setattr("tenstorrent.commands.launch._stdin_isatty", lambda: True)
