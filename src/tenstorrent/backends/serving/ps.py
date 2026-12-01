@@ -43,7 +43,12 @@ from ...launchers import discovery
 from ...models.served import ServedModel
 from ...tools.runner import Runner
 from . import chips
-from .inference_server import CONTAINER_PREFIX, ServerContainer, _identity_from_inspect
+from .inference_server import (
+    CONTAINER_PREFIX,
+    ServerContainer,
+    _identity_from_inspect,
+    parse_inspect_records,
+)
 
 UTC = timezone.utc
 
