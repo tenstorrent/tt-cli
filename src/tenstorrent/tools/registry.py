@@ -13,7 +13,9 @@ Missing everywhere → TTError(TOOL_MISSING) pointing at `tt update`.
 
 from __future__ import annotations
 
+import contextlib
 import os
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -143,24 +145,55 @@ class ToolRegistry:
         for tools installed on demand (script, git-venv). An unknown golden pin
         (golden.json not fetched yet) never triggers a reinstall. The installer-venv
         fallback is a resolve-time convenience only: `tt update` still installs the
-        pinned copy, which then wins at step 3."""
+        pinned copy, which then wins at step 3.
+
+        Installs are serialised per tool across tt processes. Two that find a tool
+        stale at once (a pin bump, then two commands) would otherwise both run
+        `uv tool install --force` into the same venv, each deleting what the other is
+        writing and what the first already handed over to. The one that waited finds
+        the fresh install and returns it."""
         spec = self.spec(name)
+        path = self._up_to_date(name, spec)
+        if path is not None:
+            return path
+        with self._install_lock(name):
+            path = self._up_to_date(name, spec)  # another tt may have just installed it
+            if path is not None:
+                return path
+            return self.install(spec, offline=offline).path
+
+    def _up_to_date(self, name: str, spec: ToolSpec) -> Path | None:
+        """The path ensure() may return without installing, or None to install."""
         found = self._resolve_or_none(name)
-        if found is not None:
-            path, source = found
-            if source in ("env", "override"):
-                return path
-            if source == "installer":
-                return self.install(spec, offline=offline).path
-            installed = self.state.get(name)
-            if (
-                installed is None
-                or not spec.golden_version
-                or installed.version == spec.golden_version
-            ):
-                return path
-        result = self.install(spec, offline=offline)
-        return result.path
+        if found is None:
+            return None
+        path, source = found
+        if source in ("env", "override"):
+            return path
+        if source == "installer":
+            return None
+        installed = self.state.get(name)
+        if installed is None or not spec.golden_version or installed.version == spec.golden_version:
+            return path
+        return None
+
+    @contextlib.contextmanager
+    def _install_lock(self, name: str) -> Iterator[None]:
+        """Hold an exclusive per-tool lock across processes while installing `name`.
+        Degrades to unlocked where fcntl is unavailable, as the self-update check does."""
+        try:
+            import fcntl
+        except ImportError:  # pragma: no cover - non-POSIX
+            yield
+            return
+        lock_path = self.paths.tools_dir / f".{name}.install.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock_path, "a+") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
     def install(self, spec: ToolSpec, *, offline: bool = False) -> InstallResult:
         if not spec.golden_version:
