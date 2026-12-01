@@ -631,7 +631,7 @@ def test_hermes_passes_the_endpoint_in_the_environment(
     result = runner.invoke(app, ["launch", "hermes", "--url", base])
     assert result.exit_code == 0, result.output
     assert passed["argv"] == [
-        str(exe), "chat", "--provider", "openai", "--model", "Qwen/Qwen3-32B"
+        str(exe), "chat", "--provider", "tenstorrent", "--model", "Qwen/Qwen3-32B"
     ]
     assert passed["env"]["OPENAI_BASE_URL"] == base
     assert passed["env"]["OPENAI_API_KEY"] == "tt-local"
@@ -657,7 +657,7 @@ def test_hermes_web_starts_the_dashboard_on_the_same_endpoint(
     assert result.exit_code == 0, result.output
     assert passed["argv"] == [str(exe), "dashboard", "--port", "9200"]
     assert passed["env"]["OPENAI_BASE_URL"] == base
-    assert passed["env"]["HERMES_TUI_PROVIDER"] == "openai"
+    assert passed["env"]["HERMES_TUI_PROVIDER"] == "tenstorrent"
     assert passed["env"]["HERMES_MODEL"] == "Qwen/Qwen3-32B"
 
 
@@ -780,6 +780,9 @@ def _fake_hermes(monkeypatch, tmp_path, status: str = "", config: dict | None = 
         "elif args[:2] == ['config', 'set']:\n"
         "    config[args[2]] = args[3]\n"
         "    json.dump(config, open(state, 'w'))\n"
+        "elif args[:2] == ['config', 'unset']:\n"
+        "    config = {k: v for k, v in config.items() if k.split('.')[:2] != args[2].split('.')}\n"
+        "    json.dump(config, open(state, 'w'))\n"
         "sys.exit(0)\n"
     )
     exe.chmod(0o755)
@@ -795,6 +798,29 @@ def _hermes_calls(fake) -> list[list[str]]:
 
 
 @pytest.mark.fakes_only
+def test_hermes_saves_the_endpoint_as_a_provider(runner, served, monkeypatch, tmp_path, execed):
+    fake = _fake_hermes(monkeypatch, tmp_path)
+    base = served("Qwen/Qwen3-32B")
+    result = runner.invoke(app, ["launch", "hermes", "--url", base])
+    assert result.exit_code == 0, result.output
+    assert json.loads(fake.config.read_text())["providers.tenstorrent.base_url"] == base
+    assert execed[0][1:] == ["chat", "--provider", "tenstorrent", "--model", "Qwen/Qwen3-32B"]
+
+
+@pytest.mark.fakes_only
+def test_hermes_leaves_an_unchanged_provider_alone(runner, served, monkeypatch, tmp_path):
+    base = served("Qwen/Qwen3-32B")
+    fake = _fake_hermes(monkeypatch, tmp_path, config={"providers.tenstorrent.base_url": base})
+    monkeypatch.setattr(
+        "tenstorrent.commands.launch.confirm", lambda _: pytest.fail("asked without a change")
+    )
+    result = runner.invoke(app, ["launch", "hermes", "--url", base])
+    assert result.exit_code == 0, result.output
+    sets = [c for c in _hermes_calls(fake) if c[:2] == ["config", "set"]]
+    assert ["config", "set", "providers.tenstorrent.base_url", base] not in sets
+
+
+@pytest.mark.fakes_only
 def test_hermes_switches_a_default_profile_to_the_tenstorrent_look(
     runner, served, monkeypatch, tmp_path
 ):
@@ -803,10 +829,9 @@ def test_hermes_switches_a_default_profile_to_the_tenstorrent_look(
     assert result.exit_code == 0, result.output
     assert (fake.home / "skins" / "tenstorrent.yaml").is_file()
     assert (fake.home / "dashboard-themes" / "tenstorrent.yaml").is_file()
-    assert json.loads(fake.config.read_text()) == {
-        "display.skin": "tenstorrent",
-        "dashboard.theme": "tenstorrent",
-    }
+    config = json.loads(fake.config.read_text())
+    assert config["display.skin"] == "tenstorrent"
+    assert config["dashboard.theme"] == "tenstorrent"
     assert "Tenstorrent theme" in result.output
 
 
@@ -817,9 +842,26 @@ def test_hermes_leaves_a_skin_the_user_chose(runner, served, monkeypatch, tmp_pa
     assert result.exit_code == 0, result.output
     assert (fake.home / "skins" / "tenstorrent.yaml").is_file()
     assert not (fake.home / "dashboard-themes").exists()
-    assert json.loads(fake.config.read_text()) == {"display.skin": "ares"}
-    assert not [c for c in _hermes_calls(fake) if c[:2] == ["config", "set"]]
+    assert json.loads(fake.config.read_text())["display.skin"] == "ares"
+    assert ["config", "set", "display.skin", "tenstorrent"] not in _hermes_calls(fake)
     assert "Tenstorrent theme" not in result.output
+
+
+@pytest.mark.fakes_only
+def test_disconnect_hermes_removes_the_provider_and_keeps_the_look(
+    runner, monkeypatch, tmp_path
+):
+    fake = _fake_hermes(
+        monkeypatch,
+        tmp_path,
+        config={
+            "providers.tenstorrent.base_url": "http://127.0.0.1:8000/v1",
+            "display.skin": "tenstorrent",
+        },
+    )
+    result = runner.invoke(app, ["launch", "disconnect", "hermes"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(fake.config.read_text()) == {"display.skin": "tenstorrent"}
 
 
 @pytest.mark.fakes_only
