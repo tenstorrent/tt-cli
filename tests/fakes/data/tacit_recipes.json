@@ -1,0 +1,194 @@
+[
+  {
+    "name": "default",
+    "default": true,
+    "path": "/home/user/.local/share/tenstorrent/tools/tacit/lib/python3.12/site-packages/tacit/_recipes/default.toml",
+    "description": "Nine models on four Blackhole chips",
+    "requires": {
+      "arch": "blackhole",
+      "chips": 4
+    },
+    "bundles": [
+      "tacit/cohost-vision",
+      "jashansinghTT/cohost-speech-blackhole",
+      "jashansinghTT/gpt-oss-20b-blackhole-fast",
+      "changh95/GR00T-N1.7-3B-p150"
+    ],
+    "groups": [
+      {
+        "name": "vision",
+        "bundle": "tacit/cohost-vision",
+        "source": "local",
+        "manifest_name": "cohost-vision",
+        "profile": "p150",
+        "chips": "0",
+        "container": "tt-model-cohost-vision-p150",
+        "ports": [
+          21000,
+          21001,
+          21002,
+          21003,
+          21004
+        ],
+        "optional": false,
+        "status_url": "http://127.0.0.1:21004/",
+        "manifest": "/home/user/.tacit/build/cohost-vision/tt_kernel_manifest.json"
+      },
+      {
+        "name": "speech",
+        "bundle": "jashansinghTT/cohost-speech-blackhole",
+        "source": "hub",
+        "manifest_name": "cohost-speech-blackhole",
+        "profile": "p150",
+        "chips": "1",
+        "container": "tt-model-cohost-speech-blackhole-p150",
+        "ports": [
+          21010,
+          21011,
+          21012,
+          21013
+        ],
+        "optional": false,
+        "status_url": "http://127.0.0.1:21013/"
+      },
+      {
+        "name": "llm",
+        "bundle": "jashansinghTT/gpt-oss-20b-blackhole-fast",
+        "source": "hub",
+        "manifest_name": "gpt-oss-20b-blackhole-fast",
+        "profile": "p150",
+        "chips": "2",
+        "container": "tt-model-gpt-oss-20b-blackhole-fast-p150",
+        "ports": [
+          21020
+        ],
+        "optional": false
+      },
+      {
+        "name": "gr00t",
+        "bundle": "changh95/GR00T-N1.7-3B-p150",
+        "source": "hub",
+        "manifest_name": "gr00t-n1.7-3b-p150",
+        "profile": "default",
+        "chips": "3",
+        "container": "tt-model-gr00t-n1.7-3b-p150-default",
+        "ports": [
+          21030
+        ],
+        "optional": true
+      }
+    ],
+    "models": [
+      {
+        "name": "hamer",
+        "roles": [
+          "hands"
+        ],
+        "model": "HaMeR",
+        "bundle": "tacit/cohost-vision",
+        "url": "http://127.0.0.1:21000",
+        "health": "http://127.0.0.1:21000/health",
+        "chips": "0",
+        "cohosted_with": "vision"
+      },
+      {
+        "name": "gaze",
+        "roles": [
+          "gaze"
+        ],
+        "model": "Gaze-LLE",
+        "bundle": "tacit/cohost-vision",
+        "url": "http://127.0.0.1:21001",
+        "health": "http://127.0.0.1:21001/health",
+        "chips": "0",
+        "cohosted_with": "vision"
+      },
+      {
+        "name": "rfdetr",
+        "roles": [
+          "objects"
+        ],
+        "model": "RF-DETR",
+        "bundle": "tacit/cohost-vision",
+        "url": "http://127.0.0.1:21002",
+        "health": "http://127.0.0.1:21002/health",
+        "chips": "0",
+        "cohosted_with": "vision"
+      },
+      {
+        "name": "vggt",
+        "roles": [
+          "geometry"
+        ],
+        "model": "VGGT-1B",
+        "bundle": "tacit/cohost-vision",
+        "url": "http://127.0.0.1:21003",
+        "health": "http://127.0.0.1:21003/health",
+        "chips": "0",
+        "cohosted_with": "vision"
+      },
+      {
+        "name": "whisper",
+        "roles": [
+          "stt"
+        ],
+        "model": "Whisper large-v3",
+        "bundle": "jashansinghTT/cohost-speech-blackhole",
+        "url": "http://127.0.0.1:21010",
+        "health": "http://127.0.0.1:21010/health",
+        "chips": "1",
+        "cohosted_with": "speech"
+      },
+      {
+        "name": "s2pro",
+        "roles": [
+          "tts"
+        ],
+        "model": "S2 Pro",
+        "bundle": "jashansinghTT/cohost-speech-blackhole",
+        "url": "http://127.0.0.1:21011",
+        "health": "http://127.0.0.1:21011/v1/models",
+        "chips": "1",
+        "cohosted_with": "speech"
+      },
+      {
+        "name": "music3",
+        "roles": [
+          "music"
+        ],
+        "model": "MiniMax Music 3",
+        "bundle": "jashansinghTT/cohost-speech-blackhole",
+        "url": "http://127.0.0.1:21012",
+        "health": "http://127.0.0.1:21012/v1/models",
+        "chips": "1",
+        "cohosted_with": "speech"
+      },
+      {
+        "name": "llm",
+        "roles": [
+          "llm"
+        ],
+        "model": "openai/gpt-oss-20b",
+        "bundle": "jashansinghTT/gpt-oss-20b-blackhole-fast",
+        "url": "http://127.0.0.1:21020/v1",
+        "health": "http://127.0.0.1:21020/v1/models",
+        "chips": "2",
+        "cohosted_with": null
+      },
+      {
+        "name": "gr00t",
+        "roles": [
+          "robot"
+        ],
+        "model": "GR00T N1.7",
+        "bundle": "changh95/GR00T-N1.7-3B-p150",
+        "url": "http://127.0.0.1:21030",
+        "health": "http://127.0.0.1:21030/health",
+        "chips": "3",
+        "cohosted_with": null
+      }
+    ],
+    "ui": true,
+    "app_port": 8710
+  }
+]

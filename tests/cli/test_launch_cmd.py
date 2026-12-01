@@ -1003,7 +1003,7 @@ def deep_research(monkeypatch, tmp_path, fake_docker_containers, model_manager_b
     recipes = json.loads(recipes_json.read_text())
     served = {m["url"]: RunningModel(served_id=m["model"], base_url=m["url"])
               for m in recipes[0]["models"]}
-    monkeypatch.setattr("tenstorrent.launchers.apps.deep_research.probe", lambda url, **_: (
+    monkeypatch.setattr("tenstorrent.launchers.recipe_app.probe", lambda url, **_: (
         [served[url]] if serve.answering and url in served else None
     ))
 
@@ -1218,7 +1218,7 @@ def test_deep_research_does_not_serve_over_another_model(runner, deep_research, 
 
     deep_research()  # nothing of its own running, but another model answers on 8000
     other = RunningModel(served_id="Qwen/Qwen3-32B", base_url="http://localhost:8000/v1")
-    monkeypatch.setattr("tenstorrent.launchers.apps.deep_research.probe", lambda url, **_: (
+    monkeypatch.setattr("tenstorrent.launchers.recipe_app.probe", lambda url, **_: (
         [other] if ":8000/" in url else None
     ))
     # A cohost bundle's ports are fixed; ttdr moves only a bundle of its own.
@@ -1428,3 +1428,279 @@ def test_a_client_defaults_to_deep_researchs_llm_among_its_models(
     assert result.exit_code == 0, result.output
     assert passed["argv"][-1] == "ornith-ai/Ornith-1.5-35B-A3B"
     assert "choose with --model" not in result.output
+
+
+# -- tacit: an app tt installs that serves nine models on four chips ------------------
+TACIT_DATA = Path(__file__).parents[1] / "fakes" / "data"
+# Where Tacit's default recipe lives in its installed package (Tacit's contract fixture).
+TACIT_RECIPE = json.loads((TACIT_DATA / "tacit_recipes.json").read_text())[0]["path"]
+TACIT_GROUPS = {  # container name -> (repo label as the image carries it, chip)
+    "tt-model-cohost-vision-p150": ("tacit/cohost-vision", "0"),
+    # r3's image was built FROM the S2 Pro package's, so it inherits that repo label
+    "tt-model-cohost-speech-blackhole-p150": ("jashansinghTT/s2-pro-blackhole", "1"),
+    "tt-model-gpt-oss-20b-blackhole-fast-p150": ("jashansinghTT/gpt-oss-20b-blackhole-fast", "2"),
+    "tt-model-gr00t-n1.7-3b-p150-default": ("changh95/GR00T-N1.7-3B-p150", "3"),
+}
+
+
+@pytest.fixture
+def tacit_app(monkeypatch, tmp_path, fake_docker_containers, tacit_bin, model_manager_bin):
+    """The fake `tacit` installed (tacit_bin), docker reporting the containers
+    `tacit_app(*names)` names, `tacit_app.status(**changes)` for what `tacit
+    status --json` says, and `tacit_app.listening` for ports a foreign server holds."""
+    listening: set[int] = set()
+    monkeypatch.setattr(
+        "tenstorrent.launchers.apps.tacit._listening", lambda port: int(port) in listening
+    )
+    monkeypatch.setenv("TACIT_HOME", str(tmp_path / ".tacit"))
+
+    def serve(*names: str, others: tuple = ()):
+        entries = [
+            {"Id": f"{i:012d}", "Name": f"/{name}", "Labels": {
+                "org.tenstorrent.tt-model": name,
+                "org.tenstorrent.tt-model.repo": TACIT_GROUPS[name][0],
+                "org.tenstorrent.tt-model.devices": TACIT_GROUPS[name][1],
+            }}
+            for i, name in enumerate(names)
+        ]
+        entries += [
+            {"Id": f"ab{i:010d}", "Name": f"/tt-model-{repo.split('/')[1]}-p150", "Labels": {
+                "org.tenstorrent.tt-model": repo.split("/")[1],
+                "org.tenstorrent.tt-model.repo": repo,
+            }}
+            for i, repo in enumerate(others)
+        ]
+        fake_docker_containers(entries)
+
+    def status(base: str = "down", **changes):
+        data = json.loads((TACIT_DATA / f"tacit_status_{base}.json").read_text())
+        data.update(changes)
+        path = tmp_path / f"status-{len(list(tmp_path.glob('status-*')))}.json"
+        path.write_text(json.dumps(data))
+        monkeypatch.setenv("FAKE_TACIT_STATUS", str(path))
+
+    def calls() -> list[dict]:
+        if not tacit_bin.exists():
+            return []
+        return [json.loads(line) for line in tacit_bin.read_text().splitlines()]
+
+    def ran(verb: str) -> list[list[str]]:
+        return [c["argv"] for c in calls() if c["argv"][:1] == [verb]]
+
+    status()
+    serve.status, serve.calls, serve.ran, serve.listening = status, calls, ran, listening
+    return serve
+
+
+@pytest.mark.fakes_only
+def test_tacit_runs_up_with_tts_environment_on_a_free_board(runner, tacit_app, isolated_dirs):
+    result = runner.invoke(app, ["launch", "tacit", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert tacit_app.ran("up") == [["up", "--recipe", TACIT_RECIPE]]
+    env = next(c["env"] for c in tacit_app.calls() if c["argv"][:1] == ["up"])
+    assert env["TACIT_FRONTEND"] == "tt" and env["PYTHONUNBUFFERED"] == "1"
+    assert env["HF_HOME"] == str(isolated_dirs / "hf")
+    import os
+
+    assert env["TACIT_TT_MODEL"] == os.environ["TT_TOOL_BIN_TT_MODEL"]
+    assert env["TACIT_HOME"] == os.environ["TACIT_HOME"]
+
+
+@pytest.mark.fakes_only
+def test_tacit_installs_tts_pinned_tt_model_before_up_rather_than_use_the_one_on_path(
+    runner, tacit_app, monkeypatch, tmp_path
+):
+    """tt has not installed tt-model yet (a clean box, or a pin bump): `tacit up` must
+    get tt's pinned tt-model, not fall back to an older `tt-model` on PATH."""
+    from tenstorrent.tools.registry import ToolRegistry
+
+    pinned = tmp_path / "tools" / "tt-model" / "bin" / "tt-model"
+    ensured: list[str] = []
+    real_ensure = ToolRegistry.ensure
+
+    def ensure(self, name, **kw):
+        if name != "tt-model":
+            return real_ensure(self, name, **kw)
+        ensured.append(name)
+        return pinned
+
+    monkeypatch.delenv("TT_TOOL_BIN_TT_MODEL", raising=False)
+    monkeypatch.setattr(ToolRegistry, "ensure", ensure)
+    result = runner.invoke(app, ["launch", "tacit", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert ensured == ["tt-model"]
+    env = next(c["env"] for c in tacit_app.calls() if c["argv"][:1] == ["up"])
+    assert env["TACIT_TT_MODEL"] == str(pinned)
+
+
+@pytest.mark.fakes_only
+def test_tacit_dry_run_never_installs_tt_model(runner, tacit_app, monkeypatch):
+    from tenstorrent.tools.registry import ToolRegistry
+
+    real_ensure = ToolRegistry.ensure
+    ensured: list[str] = []
+
+    def ensure(self, name, **kw):
+        ensured.append(name)
+        return real_ensure(self, name, **kw)
+
+    monkeypatch.delenv("TT_TOOL_BIN_TT_MODEL", raising=False)
+    monkeypatch.setattr(ToolRegistry, "ensure", ensure)
+    result = runner.invoke(app, ["launch", "tacit", "--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert "tt-model" not in ensured
+
+
+@pytest.mark.fakes_only
+def test_tacit_asks_once_and_says_the_first_run_is_slow(runner, tacit_app, monkeypatch):
+    """One recipe, so no picker: the consent prompt is the only question."""
+    monkeypatch.setattr("tenstorrent.commands.launch._stdin_isatty", lambda: True)
+    asked: list[str] = []
+    monkeypatch.setattr("tenstorrent.commands.launch.confirm", lambda q: asked.append(q) or False)
+    result = runner.invoke(app, ["launch", "tacit"])
+    assert result.exit_code == 0, result.output
+    (question,) = asked
+    assert f"tacit up --recipe {TACIT_RECIPE}" in question
+    assert "30-60 minutes" in question
+    assert tacit_app.ran("up") == []  # declining starts nothing
+
+
+@pytest.mark.fakes_only
+def test_tacit_already_running_returns_without_running_up(runner, tacit_app):
+    """Every group's container is up (speech recognised by its container name, not its
+    inherited repo label) and Tacit says it is ready: nothing restarts."""
+    tacit_app(*TACIT_GROUPS)
+    tacit_app.status("up", ready=True)
+    result = runner.invoke(app, ["launch", "tacit"])
+    assert result.exit_code == 0, result.output
+    assert "Tacit is already running at http://127.0.0.1:8710." in result.output
+    assert tacit_app.ran("up") == []
+
+
+@pytest.mark.fakes_only
+def test_tacit_with_an_optional_group_down_is_already_running_and_says_so(runner, tacit_app):
+    """GR00T is optional (its group may be booting or absent): Tacit reports ready
+    from the required groups, and tt neither restarts it nor hides the gap."""
+    tacit_app(*list(TACIT_GROUPS)[:3])
+    tacit_app.status("degraded")  # Tacit's own status while GR00T is booting
+    result = runner.invoke(app, ["launch", "tacit"])
+    assert result.exit_code == 0, result.output
+    assert "already running at http://127.0.0.1:8710 (optional: gr00t booting)" in result.output
+    assert tacit_app.ran("up") == []
+
+
+@pytest.mark.fakes_only
+def test_tacit_partial_board_runs_up_to_start_the_rest(runner, tacit_app):
+    names = list(TACIT_GROUPS)
+    tacit_app(names[0], names[2], names[3])  # speech was stopped by hand
+    result = runner.invoke(app, ["launch", "tacit", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert tacit_app.ran("up") == [["up", "--recipe", TACIT_RECIPE]]
+
+
+@pytest.mark.fakes_only
+def test_tacit_blocked_by_another_bundle_runs_nothing_and_names_the_stop(runner, tacit_app):
+    tacit_app(others=("jashansinghTT/s2-pro-blackhole",))
+    result = runner.invoke(app, ["launch", "tacit", "--yes"])
+    assert result.exit_code == ExitCode.ERROR
+    flat = " ".join(result.output.split())
+    assert "Tacit can't start its default recipe" in flat
+    assert "tt model stop jashansinghTT/s2-pro-blackhole" in flat
+    assert tacit_app.ran("up") == []
+
+
+@pytest.mark.fakes_only
+def test_tacit_foreign_server_on_a_group_port_is_refused(runner, tacit_app):
+    """Tacit's ports are fixed: a plain HTTP server on the LLM's port blocks it, even
+    though it answers no /v1/models."""
+    tacit_app.listening.add(21020)
+    result = runner.invoke(app, ["launch", "tacit", "--yes"])
+    assert result.exit_code == ExitCode.ERROR
+    flat = " ".join(result.output.split()).lower()
+    assert "port 21020" in flat and "llm group" in flat
+    assert tacit_app.ran("up") == []
+
+
+@pytest.mark.fakes_only
+def test_tacit_port_option_reaches_up(runner, tacit_app):
+    result = runner.invoke(app, ["launch", "tacit", "--port", "8800", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert tacit_app.ran("up") == [["up", "--recipe", TACIT_RECIPE, "--port", "8800"]]
+
+
+@pytest.mark.fakes_only
+def test_tacit_dry_run_starts_nothing_and_shows_the_command(runner, tacit_app):
+    result = runner.invoke(app, ["launch", "tacit", "--dry-run"])
+    assert result.exit_code == 0, result.output
+    # the command wraps across lines; without whitespace it reads the same
+    assert f"tacitup--recipe{TACIT_RECIPE}" in "".join(result.output.split())
+    assert tacit_app.ran("up") == []
+
+
+@pytest.mark.fakes_only
+def test_tacit_dry_run_installs_nothing_when_not_installed(runner, isolated_dirs, monkeypatch):
+    monkeypatch.delenv("TT_TOOL_BIN_TACIT", raising=False)
+    installs = []
+    monkeypatch.setattr(
+        "tenstorrent.tools.registry.ToolRegistry.ensure",
+        lambda self, name, **_: installs.append(name),
+    )
+    result = runner.invoke(app, ["launch", "tacit", "--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert "tacit is not installed yet" in result.output
+    assert installs == []
+
+
+@pytest.mark.fakes_only
+def test_tacit_list_recipes_json(runner, tacit_app):
+    result = runner.invoke(app, ["launch", "tacit", "--list-recipes", "--json"])
+    assert result.exit_code == 0, result.output
+    (row,) = json.loads(result.stdout)
+    assert row["recipe"] == "default" and row["default"] is True
+    assert "gpt-oss-20b (chip 2)" in row["serves"]
+
+
+@pytest.mark.fakes_only
+def test_stop_tacit_runs_down(runner, tacit_app):
+    tacit_app.status("up")
+    result = runner.invoke(app, ["launch", "stop", "tacit"])
+    assert result.exit_code == 0, result.output
+    assert tacit_app.ran("down") == [["down"]]
+
+
+@pytest.mark.fakes_only
+def test_stop_tacit_keep_models_runs_down_keep_models(runner, tacit_app):
+    tacit_app.status("up")
+    result = runner.invoke(app, ["launch", "stop", "tacit", "--keep-models"])
+    assert result.exit_code == 0, result.output
+    assert tacit_app.ran("down") == [["down", "--keep-models"]]
+
+
+@pytest.mark.fakes_only
+def test_stop_tacit_when_not_running_is_clean(runner, tacit_app):
+    result = runner.invoke(app, ["launch", "stop", "tacit", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {"tool": "tacit", "stopped": False}
+    assert tacit_app.ran("down") == []
+
+
+def test_launch_list_shows_tacit_as_available_before_install(runner, isolated_dirs, monkeypatch):
+    monkeypatch.delenv("TT_TOOL_BIN_TACIT", raising=False)
+    result = runner.invoke(app, ["launch", "list", "--json"])
+    assert result.exit_code == 0, result.output
+    row = next(r for r in json.loads(result.stdout) if r["tool"] == "tacit")
+    assert row["available"] is True
+    assert row["model"] == "its own recipe (9 models, 4 chips)"
+    assert row["kind"] == "web service"
+
+
+def test_aiq_is_deep_researchs_option_not_tacits(runner, isolated_dirs):
+    result = runner.invoke(app, ["launch", "tacit", "--aiq"])
+    assert result.exit_code == ExitCode.USAGE
+    assert "--aiq" in runner.invoke(app, ["launch", "deep-research", "--help"]).output
+
+
+def test_group_help_lists_tacit_with_its_own_summary(runner):
+    result = runner.invoke(app, ["launch", "--help"])
+    assert "tacit" in result.output
+    assert "Install and start Tacit" in result.output

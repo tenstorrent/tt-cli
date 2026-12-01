@@ -329,6 +329,12 @@ class ModelManagerBackend:
     def running_repos(self) -> list[str]:
         """Bundles (Hub repo ids) tt-model's own containers are serving right now,
         read off their labels. Best effort: no docker → nothing."""
+        return sorted({c["repo"] for c in self.running_containers() if c["repo"]})
+
+    def running_containers(self) -> list[dict]:
+        """tt-model's running containers, from one `docker ps`: each one's `name`
+        (tt-model's `tt-model-<manifest name>-<profile>`), `repo` label and `devices`
+        label (the chips it holds). Best effort: no docker → nothing."""
         docker = shutil.which("docker")
         if docker is None:
             return []
@@ -336,11 +342,17 @@ class ModelManagerBackend:
             [
                 docker, "ps",
                 "--filter", f"label={_LABEL}",
-                "--format", f'{{{{.Label "{_LABEL}.repo"}}}}',
+                "--format",
+                f'{{{{.Names}}}}\t{{{{.Label "{_LABEL}.repo"}}}}\t{{{{.Label "{_LABEL}.devices"}}}}',
             ],
             tool="docker",
         )
-        return sorted({line.strip() for line in listed.stdout.splitlines() if line.strip()})
+        rows = (line.split("\t") for line in listed.stdout.splitlines())
+        return [
+            {"name": row[0].strip(), "repo": row[1].strip(), "devices": row[2].strip()}
+            for row in rows
+            if len(row) == 3
+        ]
 
     def running_profiles(self, repo_id: str) -> list[str]:
         """Profiles of `repo_id`'s containers that are running right now.

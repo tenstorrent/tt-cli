@@ -772,7 +772,7 @@ def ttdr_home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def nothing_answers(monkeypatch):
-    monkeypatch.setattr("tenstorrent.launchers.apps.deep_research.probe", lambda url, **_: None)
+    monkeypatch.setattr("tenstorrent.launchers.recipe_app.probe", lambda url, **_: None)
 
 
 class _Ttdr:
@@ -865,7 +865,7 @@ def test_deep_research_offers_the_recipe_that_fits_what_is_running(nothing_answe
 def test_deep_research_never_serves_over_another_server_on_a_cohost_port(monkeypatch):
     other = RunningModel(served_id="Qwen/Qwen3-32B", base_url="http://127.0.0.1:8000/v1")
     monkeypatch.setattr(
-        "tenstorrent.launchers.apps.deep_research.probe",
+        "tenstorrent.launchers.recipe_app.probe",
         lambda url, **_: [other] if ":8000/" in url else None,
     )
     with pytest.raises(TTError) as err:
@@ -915,14 +915,14 @@ def test_deep_research_home_is_ttdr_home_else_its_default(tmp_path, monkeypatch)
 def test_deep_research_waits_until_every_model_of_its_recipe_answers(monkeypatch):
     model = RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1")
     monkeypatch.setattr(
-        "tenstorrent.launchers.apps.deep_research.probe",
+        "tenstorrent.launchers.recipe_app.probe",
         lambda url, **_: None if ":8004/" in url else [model],
     )
     with pytest.raises(TTError) as err:
         deep_research.served_llm(RECIPES[0])
     assert "Qwen3-VL-Reranker-8B" in err.value.what
     assert "tt model logs raahemnabeel/qwen3-vl-reranker-8b" in err.value.next_step
-    monkeypatch.setattr("tenstorrent.launchers.apps.deep_research.probe", lambda url, **_: [model])
+    monkeypatch.setattr("tenstorrent.launchers.recipe_app.probe", lambda url, **_: [model])
     assert deep_research.served_llm(RECIPES[0]) == model
 
 
@@ -971,3 +971,62 @@ def test_deep_research_state_is_unknown_without_docker(monkeypatch):
         "tenstorrent.launchers.apps.deep_research.shutil.which", lambda name, **_: None
     )
     assert deep_research.container_state(None, None) == "unknown"
+
+
+# -- tacit: groups by container name, fixed ports --------------------------------------
+def _tacit_recipes():
+    path = Path(__file__).parents[1] / "fakes" / "data" / "tacit_recipes.json"
+    return json.loads(path.read_text())
+
+
+def test_tacit_recognises_a_group_by_container_name_not_its_repo_label():
+    from tenstorrent.launchers.apps.tacit import Tacit
+
+    containers = [
+        {"name": "tt-model-cohost-speech-blackhole-p150",
+         "repo": "jashansinghTT/s2-pro-blackhole", "devices": "1"},
+        {"name": "tt-model-other-p150", "repo": "ns/other", "devices": "0"},
+    ]
+    bundles = Tacit().running_bundles(containers, _tacit_recipes())
+    assert bundles == ["jashansinghTT/cohost-speech-blackhole", "ns/other"]
+
+
+def test_the_default_names_running_bundles_by_repo_label():
+    from tenstorrent.launchers.apps.deep_research import DeepResearch
+
+    containers = [{"name": "tt-model-x-p150", "repo": "ns/x", "devices": "0"},
+                  {"name": "", "repo": "", "devices": ""}]
+    assert DeepResearch().running_bundles(containers, []) == ["ns/x"]
+
+
+def test_tacit_is_not_ready_because_something_answers_on_its_llm_port(monkeypatch):
+    """Its LLM answering /v1/models without the llm group's container running is
+    somebody else's server on a port Tacit cannot move."""
+    from tenstorrent.launchers.apps import tacit
+
+    (recipe,) = _tacit_recipes()
+    monkeypatch.setattr(tacit, "_listening", lambda port: port == 21020)
+    app = tacit.Tacit()
+    assert not app._ready(recipe, [])
+    others, port = app._conflicts(recipe, [])
+    assert others == [] and "21020" in port and "llm" in port
+
+
+def test_tacit_ports_of_a_running_group_are_its_own(monkeypatch):
+    from tenstorrent.launchers.apps import tacit
+
+    (recipe,) = _tacit_recipes()
+    monkeypatch.setattr(tacit, "_listening", lambda port: True)
+    assert tacit.Tacit()._conflicts(recipe, recipe["bundles"]) == ([], None)
+
+
+def test_an_optional_groups_port_does_not_block_the_recipe(monkeypatch):
+    """`tacit up` never waits for an optional group (GR00T), so its port is Tacit's to
+    sort out, not a reason to refuse the whole recipe."""
+    from tenstorrent.launchers.apps import tacit
+
+    (recipe,) = _tacit_recipes()
+    for group in recipe["groups"]:
+        group["optional"] = group["name"] == "gr00t"
+    monkeypatch.setattr(tacit, "_listening", lambda port: port == 21030)
+    assert tacit.Tacit()._conflicts(recipe, []) == ([], None)
