@@ -107,7 +107,7 @@ package = "tacit[robot]"
 # extra and all.
 bin = "tacit"
 repo = "https://github.com/jashansinghTT/tacit"
-golden_version = "cbc18b41d9f03a879f71390f0f8fc64641d41aca"
+golden_version = "7b406375ae895951b1532ce2d6ab2d1e4d09c6dc"
 python = "3.12"
 health = ["--version"]
 # Only users who run Tacit need it: installed on first use of `tt tacit` or
