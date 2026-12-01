@@ -14,29 +14,35 @@ saved in config.yaml would otherwise outrank HERMES_INFERENCE_PROVIDER.
 
 Tenstorrent look: the terminal skin (`skins/`) is installed for every launch and the
 dashboard theme (`dashboard-themes/`) for --web. Both are bundled in
-`launchers/configs/hermes/`, laid out like the Hermes home. Each is made active through
-`hermes config set`, never by editing config.yaml, and only while the user is still
-on Hermes's shipped default. A skin or theme the user picked is never overridden.
+`launchers/configs/hermes/`, laid out like the Hermes home, and installed next to the
+active profile's config.yaml as reported by `hermes config path`. Each is made active
+through `hermes config set`, never by editing config.yaml, and only while the user is
+still on Hermes's shipped default. A skin or theme the user picked is never overridden.
 """
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from ...errors import TTError
 from ..base import LaunchEnv, LaunchOptions, Preparation, RunningModel, free_web_port
+
+if TYPE_CHECKING:  # pragma: no cover
+    from ...tools.runner import CaptureResult
 
 _PLACEHOLDER_KEY = "tt-local"
 _PROVIDER = "openai"
 _NAME = "tenstorrent"
 _SHIPPED_DEFAULTS = {"", "default"}
-
-
-def _hermes_home() -> Path:
-    home = os.environ.get("HERMES_HOME", "").strip()
-    return Path(home).expanduser() if home else Path.home() / ".hermes"
+# A first `hermes config` call on a fresh home sets up Hermes's runtime for several seconds.
+_CONFIG_TIMEOUT_S = 15
+_NOTICE = (
+    "Hermes will launch with the Tenstorrent theme. "
+    "You can change it in Hermes's theme settings."
+)
 
 
 @dataclass(frozen=True)
@@ -65,7 +71,7 @@ class Hermes:
     web_ui = True
 
     def target(self) -> str:
-        return "environment (this run only)"
+        return "environment (this run only), plus the Tenstorrent skin and theme"
 
     def plan(
         self,
@@ -96,33 +102,51 @@ class Hermes:
         )
 
     def apply(self, model: RunningModel, prep: Preparation, env: LaunchEnv) -> None:
-        """The environment is applied at hand-off; only the Tenstorrent look is written."""
-        self._adopt(_SKIN, env)
-        if prep.url is not None:
-            self._adopt(_THEME, env)
-
-    def _adopt(self, look: _Look, env: LaunchEnv) -> None:
-        """Install the look, and make it active unless the user already chose another.
+        """The environment is applied at hand-off; only the Tenstorrent look is written.
         Cosmetic, so nothing here may block the launch."""
+        path = self._config(env, "path")
+        if path is None or path.returncode != 0 or not path.stdout.strip():
+            return
+        home = Path(path.stdout.strip().splitlines()[-1]).parent
+        looks = (_SKIN, _THEME) if prep.url is not None else (_SKIN,)
+        switched = [look for look in looks if self._adopt(look, home, env)]
+        if switched:
+            env.output.status(_NOTICE)
+
+    def _adopt(self, look: _Look, home: Path, env: LaunchEnv) -> bool:
+        """Install the look, and make it active unless the user already chose another.
+        True if it was switched on."""
         source = resources.files("tenstorrent.launchers").joinpath(
             "configs", "hermes", look.hermes_dir, f"{_NAME}.yaml"
         )
-        target = _hermes_home() / look.hermes_dir / f"{_NAME}.yaml"
+        target = home / look.hermes_dir / f"{_NAME}.yaml"
         try:
             content = source.read_bytes()
             if not (target.exists() and target.read_bytes() == content):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(content)
         except OSError:
-            return
-        exe = env.executable
-        current = env.runner.capture([exe, "config", "get", look.config_key], check=False, tool=self.id)
+            return False
+        current = self._config(env, "get", look.config_key)
+        if current is None:
+            return False
         # `config get` exits non-zero when the key is unset.
         value = current.stdout.strip() if current.returncode == 0 else ""
-        if value in _SHIPPED_DEFAULTS:
-            env.runner.capture(
-                [exe, "config", "set", look.config_key, _NAME], check=False, tool=self.id
+        if value not in _SHIPPED_DEFAULTS:
+            return False
+        result = self._config(env, "set", look.config_key, _NAME)
+        return result is not None and result.returncode == 0
+
+    def _config(self, env: LaunchEnv, *args: str) -> CaptureResult | None:
+        try:
+            return env.runner.capture(
+                [env.executable, "config", *args],
+                check=False,
+                timeout=_CONFIG_TIMEOUT_S,
+                tool=self.id,
             )
+        except TTError:
+            return None
 
     def handoff(self, model: RunningModel, prep: Preparation, env: LaunchEnv) -> None:
         argv = [env.executable, *prep.steps[0][1:]]
@@ -143,7 +167,7 @@ class Hermes:
         env.runner.stream([env.executable, "dashboard", "--stop"], tool=self.id)
 
     def disconnect_plan(self, executable: str | None, runner) -> str | None:
-        """Only the skin and theme persist; both are cosmetic and switchable, so there is nothing to undo."""
+        """Only the skin and theme persist, and the user switches those in Hermes."""
         return None
 
     def disconnect(self, env: LaunchEnv) -> None:

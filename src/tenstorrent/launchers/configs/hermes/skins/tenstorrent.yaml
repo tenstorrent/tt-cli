@@ -51,7 +51,6 @@ spinner:
   - filling the KV cache
   - sharding across chips
   - compiling kernels
-  - reading the evidence
   wings:
   - - ⟪◆
     - ◆⟫
@@ -63,7 +62,7 @@ spinner:
     - ⬢⟫
 branding:
   agent_name: Tenstorrent Agent
-  welcome: Welcome to Tenstorrent Agent, running on your QuietBox. Type your message or /help for commands.
+  welcome: Welcome to Tenstorrent Agent, running on Tenstorrent hardware. Type your message or /help for commands.
   goodbye: Goodbye! ◆
   response_label: ' ◆ Tenstorrent '
   prompt_symbol: ◆

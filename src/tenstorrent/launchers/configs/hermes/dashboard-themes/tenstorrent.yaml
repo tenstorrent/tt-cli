@@ -1,4 +1,5 @@
-# Tenstorrent dashboard theme for Hermes, installed by `tt launch hermes --web`
+# Tenstorrent dashboard theme for Hermes, installed by `tt launch hermes --web`.
+# customCSS targets the dashboard DOM of Hermes Agent 0.23.5 and may need updating for later releases.
 name: tenstorrent
 label: Tenstorrent
 description: White and violet, like Tenstorrent Deep Research
@@ -17,7 +18,6 @@ palette:
 typography:
   fontSans: '"Noto Sans", system-ui, sans-serif'
   fontMono: '"Noto Sans Mono", ui-monospace, monospace'
-  fontUrl: https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;500;600;700&family=Noto+Sans+Mono:wght@400;500&display=swap
   baseSize: 15px
   lineHeight: '1.55'
   letterSpacing: '0'
