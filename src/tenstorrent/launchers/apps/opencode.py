@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from copy import deepcopy
 from pathlib import Path
 
@@ -27,6 +29,8 @@ PROVIDER_KEY = "tenstorrent"
 _SCHEMA = "https://opencode.ai/config.json"
 # The provider schema wants a key; models tt serves are unauthenticated and ignore it.
 _PLACEHOLDER_KEY = "tt-local"
+# Newest major release this adapter is known to work with.
+_TESTED_MAJOR = 2
 
 
 class OpenCode:
@@ -68,6 +72,13 @@ class OpenCode:
         provider.setdefault("models", {})[model.served_id] = self._model_entry(model)
         if created:
             doc.setdefault("$schema", _SCHEMA)
+        exe = executable or self.binaries[0]
+        version = self._version(executable, runner)
+        if (_major(version) or 0) >= 2:
+            steps = [[exe, "--standalone"]]
+            env = {"OPENCODE_CONFIG_CONTENT": json.dumps({"model": self._model_ref(model)})}
+        else:
+            steps, env = [self._argv(exe, model)], {}
         return Preparation(
             config=ConfigChange(
                 path=path,
@@ -80,7 +91,9 @@ class OpenCode:
             consent=None
             if before == provider
             else config_consent(path, f"provider.{PROVIDER_KEY}", existing=before),
-            steps=[self._argv(executable or self.binaries[0], model)],
+            steps=steps,
+            env=env,
+            rows={"client_version": version},
         )
 
     def apply(self, model: RunningModel, prep: Preparation, env: LaunchEnv) -> None:
@@ -88,7 +101,16 @@ class OpenCode:
         write_json_config(prep.config.path, prep.config.document)
 
     def handoff(self, model: RunningModel, prep: Preparation, env: LaunchEnv) -> None:
-        env.runner.exec_tty(self._argv(env.executable, model))
+        # tt is gone once OpenCode starts, so it cannot explain a failure afterwards.
+        version = prep.rows.get("client_version")
+        if (_major(version) or 0) > _TESTED_MAJOR:
+            env.output.warn(
+                f"OpenCode {version} is newer than tt supports ({_TESTED_MAJOR}.x). "
+                f"If it fails to start, add \"model\": \"{self._model_ref(model)}\" "
+                f"to {self.config_path()} and run opencode directly; the "
+                f"{PROVIDER_KEY} provider is already configured there."
+            )
+        env.runner.exec_tty([env.executable, *prep.steps[0][1:]], env=prep.env)
 
     def disconnect_plan(self, executable: str | None, runner) -> str | None:
         path = self.config_path()
@@ -109,8 +131,23 @@ class OpenCode:
             }
         return entry
 
-    def _argv(self, executable: str, model: RunningModel) -> list[str]:
+    def _version(self, executable: str | None, runner) -> str | None:
+        """The installed version, or None when it cannot be read."""
+        if executable is None or runner is None:
+            return None
+        result = runner.capture([executable, "--version"], check=False, tool=self.id)
+        match = re.search(r"\d+\.\d+(?:\.\d+)?", result.stdout)
+        return match.group(0) if match else None
+
+    def _model_ref(self, model: RunningModel) -> str:
         # served_id is whatever the API expects, so a repo-shaped id makes a ref
         # with two slashes (tenstorrent/Qwen/Qwen3-32B). Correctness with the
         # server wins: a shortened key would be sent verbatim and 404.
-        return [executable, "--model", f"{PROVIDER_KEY}/{model.served_id}"]
+        return f"{PROVIDER_KEY}/{model.served_id}"
+
+    def _argv(self, executable: str, model: RunningModel) -> list[str]:
+        return [executable, "--model", self._model_ref(model)]
+
+
+def _major(version: str | None) -> int | None:
+    return int(version.split(".")[0]) if version else None
