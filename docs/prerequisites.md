@@ -67,6 +67,7 @@ exit 4 (`TOOL_MISSING`); one that exists but fails produces exit 5 (`TOOL_FAILED
 | **sudo** | `tt device reset`; the system phase of `tt update` | `tt` probes `sudo -n true` and prompts on a terminal. Without a TTY (or under `--json`) it exits 6 (`NEEDS_SUDO`) and prints the command to re-run. Running as root skips sudo. Set `tools.sudo_command` to `""` to disable it |
 | **docker or podman** | `tt serve` (inference-server path); `tt model ps` / `stop` / `logs`; `tt launch openwebui` / `anythingllm` | Either runtime works here |
 | **docker** only | `tt serve --studio` (docker compose; podman is not supported); `tt serve <namespace>/<name>` (tt-model bundles); `tt launch deep-research` (docker compose, run by the app) | |
+| **git** and **uv** | `tt tacit` on first use | Installs Tacit from its pinned release commit with Python 3.12 provisioned by uv, the CPU build of torch included. Its models run on four Blackhole chips and need docker |
 | **An editor** | bare `tt config` | `$VISUAL`, then `$EDITOR`, then the first of `nano`, `vim`, `vi` on PATH. None found: exit 9 |
 | **A pager** | long output | `TT_PAGER`, `PAGER`, then `less`; optional, falls back to plain printing |
 | **A browser / mail client** | `tt report issue`, `tt report bundle` | Best effort: `webbrowser`, `xdg-open` (needs `DISPLAY` or `WAYLAND_DISPLAY`). On a headless box the URL or `.eml` path is printed instead |

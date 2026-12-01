@@ -146,6 +146,19 @@ tt launch stop tacit                   # its `tacit down`: the app and the group
 
 Every path inherits a Hugging Face token: `HF_TOKEN` from the shell if set, else the token `hf auth login` stored (`HF_TOKEN_PATH`, then `<HF_HOME>/token`). `tt serve --dry-run` names the source without printing the token.
 
+## Tacit with `tt tacit`
+
+[Tacit](https://github.com/jashansinghTT/tacit) teaches a robot by showing it: it turns a video of an expert into a skill, a lesson and a robot policy, with models it serves on this machine's chips. `tt tacit <verb>` runs Tacit's own `tacit` CLI. tt installs Tacit at its pinned release on first use, then hands the terminal over, forwarding everything after the verb untouched (`tt tacit train --help` is Tacit's help).
+
+```bash
+tt tacit status                          # is Tacit installed and running, and what each chip is serving
+tt tacit skill ingest clip.mp4 --title "Check candle jars"
+tt tacit dataset build sk_4f2a --preset quick
+tt tacit exec <verb> ...                 # any Tacit command tt does not list yet
+```
+
+Every run gets `TACIT_HOME` (default `~/.tacit`), tt's Hugging Face cache and token, and `TACIT_TT_MODEL`, the tt-model tt itself uses, when it is installed; a value you exported wins (except `HF_HOME`, which follows tt's cache setting as `tt serve` does). Starting and stopping Tacit's models is not a `tt tacit` verb: `tt tacit up` and `down` point at `tt launch`, which checks the board first.
+
 ## Coding agents with `tt agent`
 
 `tt agent` gets Claude Code ready for Tenstorrent work. It checks that Claude Code is installed (and offers the documented installer if not), asks what you are looking to do today, installs the matching plugins from the [tenstorrent/skills](https://github.com/tenstorrent/skills) marketplace, and hands the terminal to `claude`.
