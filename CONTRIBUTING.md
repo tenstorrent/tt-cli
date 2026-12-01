@@ -55,12 +55,16 @@ and opens one PR with every pin that moved, plus the files that must move with t
 
 Releases are cut by pushing a tag; `.github/workflows/release.yml` does the rest.
 
-1. Bump `__version__` in `src/tenstorrent/__init__.py` — the only place the version
-   lives, since `pyproject.toml` reads it via `[tool.hatch.version]`.
-2. Merge that to `main` through a PR.
-3. Tag the merged commit and push: `git tag v1.2.3 && git push origin v1.2.3`. The
-   tag must point at a commit on `main` and match `__version__` exactly (bar the
-   `v`), or the workflow stops before building.
+1. Cut `rc-v1.2.3` from `main` and stabilize it with PRs into that branch.
+2. Bump `__version__` in `src/tenstorrent/__init__.py` on the branch — the only place
+   the version lives, since `pyproject.toml` reads it via `[tool.hatch.version]`.
+3. Tag the branch head and push: `git tag v1.2.3 && git push origin v1.2.3`. The tag
+   must point at a commit on `rc-v1.2.3` (or `main`) and match `__version__` exactly
+   (bar the `v`), or the workflow stops before building.
+4. Merge `rc-v1.2.3` back into `main` and delete it. `main` stays on the stable line,
+   so a beta branch resets `__version__` to `main`'s value before merging back.
+
+Full steps: [docs/release-branches.md](docs/release-branches.md).
 
 The workflow then builds the sdist and wheel, checks the metadata, installs the wheel
 into a clean environment and runs `tt`, gates on the full test suite (fake-tool matrix
@@ -79,9 +83,11 @@ To rehearse without publishing anything, run the workflow manually from the Acti
 tab; it builds and validates the same artifacts, and optionally uploads them to
 TestPyPI.
 
-Features that need real users before a stable release ship as betas from a shared
-`beta/<version>` branch, so they never reach a stable release until they merge into
-`main`. See [docs/beta-releases.md](docs/beta-releases.md).
+Features that need real users before a stable release merge to `main` behind a
+feature flag and ship to the CLI beta channel as pre-releases (`1.5.0b1`), released from an
+`rc-v<version>` branch like any other version; stable builds keep them hidden until the flag graduates. See
+[docs/beta-releases.md](docs/beta-releases.md) and
+[docs/release-branches.md](docs/release-branches.md).
 
 ## Coding Standards
 

@@ -1,144 +1,130 @@
 # Beta releases
 
-A feature that needs real users before it is ready for a stable release ships
-as a beta from one shared branch. All beta features in flight at the same time
-target the same `beta/<version>` branch, cut from `main` and named after the
-minor version it is heading for. Betas are tagged from that branch's HEAD and
-published to PyPI as pre-releases as features land on it, and nothing on it can
-end up in a stable release until it is merged into `main`.
+tt-cli has two release channels, **stable** and **beta**, built from the same
+source. Unfinished work merges to `main` behind a **feature flag**, and the
+flag's state decides who can reach it. A beta is released like any other
+version: from an `rc-v<version>` branch, tagged at its head, merged back into
+`main` (see [release-branches.md](release-branches.md)). `main` itself always
+stays on the stable line: its `__version__` names the latest stable release.
 
+```mermaid
+gitGraph
+  commit id: "v1.4.0"
+  commit id: "deepresearch (off)"
+  commit id: "flag → beta"
+  branch rc-v1.5.0b1
+  commit id: "bump 1.5.0b1" tag: "v1.5.0b1"
+  commit id: "reset 1.4.0"
+  checkout main
+  merge rc-v1.5.0b1
+  commit id: "fixes"
+  branch rc-v1.5.0
+  commit id: "flag → stable, bump 1.5.0" tag: "v1.5.0"
+  checkout main
+  merge rc-v1.5.0
 ```
-main ──●──────────────●────────────────●──────── v1.2.3 ──── v1.3.0
-        \              \ (sync)         \ (sync)                ▲
-         beta/1.3 ──●── v1.3.0b1 ──●──●── v1.3.0b3 ────── PR ────┘ (graduate)
-                      (bio lands)   (deep-research lands)
+
+Scope: the channel covers tt-cli only. Drivers, firmware and serving
+components stay on the CI-tested golden set on both channels.
+
+## Feature flags
+
+Every experimental feature has one flag, declared in one registry with its
+name, owner, state, and target graduation release. The team sets the state
+through a PR to `main`; customers never do.
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  [*] --> off: code merges to main
+  off --> beta: ship to beta testers
+  beta --> stable: graduate
+  beta --> off: pull back
+  off --> [*]: remove
 ```
 
-## 1. Cut the branch
+| State    | Stable channel | Beta channel         |
+| -------- | -------------- | -------------------- |
+| `off`    | Hidden         | Hidden               |
+| `beta`   | Hidden¹        | Visible, with banner |
+| `stable` | Visible        | Visible              |
 
-Cut it once, the first time a feature needs a beta after the previous beta
-branch graduated or was retired:
+Hidden means absent from `--help`, tab completion and docs, and not imported
+at startup. ¹ Invoking a beta feature by name on stable prints
+`available on the CLI beta channel: tt update --channel beta`.
+
+Beta customers get every `beta`-state feature; there is no per-feature opt-in
+in v1. Stable CI asserts that no `off` or `beta` feature appears in `--help`
+or is imported at startup.
+
+## Cutting a beta
+
+1. **Land features on `main`** behind their flag, through normal reviewed PRs.
+   Set a flag to `beta` when it is ready for testers.
+2. **Pick the version.** Betas are PEP 440 pre-releases of the *next* minor:
+   `1.5.0b1`, `1.5.0b2`, … while stable is `1.4.x`. The `bN` counter goes up by
+   one per beta; check what's taken with `git tag -l 'v1.5.0b*'`.
+3. **Release it** through the usual
+   [release-branch steps](release-branches.md): cut `rc-v1.5.0b2` from `main`,
+   test, bump `__version__` to `1.5.0b2`, tag the head `v1.5.0b2`.
+4. **Reset the version, then merge back.** On the branch, set `__version__`
+   back to `main`'s stable value, then merge into `main`. Fixes reach `main`;
+   the beta version never does.
+
+`release.yml` creates a GitHub pre-release named
+`v1.5.0b2 (CLI beta channel)` and publishes to PyPI. A PyPI upload cannot be
+undone.
+
+Stable and patch releases are unaffected: their `rc` branch starts from
+`main`'s stable version, and flags left at `beta` stay hidden.
+
+## Graduating, pulling back, removing
+
+All three are a flag change in a PR to `main`, no branch surgery:
+
+- **Graduate:** `beta` → `stable`. Ships with the next stable release; stable
+  users get it on their next `tt update`.
+- **Pull back:** `beta` → `off`. Gone from the next beta. Yank betas on PyPI
+  only if they must no longer be installable.
+- **Remove:** delete the code and the registry entry.
+
+## Release notes
+
+Each release lists flag changes from the registry diff since the previous
+stable, grouped as **Now in beta / Still in beta / Graduated to stable /
+Removed**, alongside the usual PR changelog.
+
+## For testers
 
 ```console
-git checkout -b beta/1.3 main
-git push origin beta/1.3
+tt self update --channel beta     # once; persists as channel: beta in tt config
+tt update --channel stable        # switch back
 ```
 
-Name it after the minor version `main` is currently building toward. Feature
-PRs for any beta target this one branch, not `main`, and are reviewed as
-usual. Every beta feature in flight shares it until it graduates or the whole
-branch does.
-
-## 2. Keep it in sync with `main`
-
-Merge `main` into the beta branch regularly, and always right before tagging a
-beta, so beta users still get the fixes that shipped in stable patch releases.
-Merge rather than rebase: published beta tags must stay reachable from the
-branch.
-
-```console
-git checkout beta/1.3 && git pull
-git merge origin/main
-```
-
-## 3. Pick the version
-
-Beta versions use the **next minor** version with a `b` suffix, for example
-`1.3.0b1` while the latest stable release is `1.2.x`. Once `1.3.0` ships, the
-next beta branch moves to `1.4.0bN`, otherwise it would sort below the stable
-release.
-
-The `bN` number is a counter on the branch: it increments every time you cut a
-new beta tag from the branch's current HEAD, typically because another
-feature has landed on it since the last tag. Check which numbers are already
-taken before picking one:
-
-```console
-git fetch --tags
-git tag -l 'v1.3.0b*'
-```
-
-A collision fails at `git push` of the tag, since tags are unique.
-
-## 4. Tag the beta
-
-Bump `__version__` in `src/tenstorrent/__init__.py` on the beta branch, commit,
-then tag that commit and push the tag:
-
-```console
-git tag v1.3.0b1
-git push origin v1.3.0b1
-```
-
-`release.yml` builds, runs the full test suite, creates a GitHub pre-release
-named after the branch, and publishes to PyPI. A PyPI upload cannot be undone,
-so the same care applies as for a stable release.
-
-## 5. Share it with testers
-
-Testers install the exact beta version:
-
-```console
-uv tool install tenstorrent==1.3.0b1
-# or
-pipx install tenstorrent==1.3.0b1
-```
-
-Always pin the version. `pip install --pre tenstorrent` installs the highest
-pre-release, which may carry more or fewer features than the one you meant.
-
-Plain `pip install tenstorrent` and `tt self update` never pick up betas, so
-stable users are unaffected. Beta users are not notified of newer betas either,
-and a stable patch like `1.2.3` sorts below `1.3.0b1`, so announce each new beta
-to its testers directly. Once `1.3.0` is released, `tt self update` moves beta
-users onto it.
-
-## 6. Graduate
-
-Individual features normally ride the shared branch to graduation together:
-when the accumulated work is ready for stable, open a PR from `beta/1.3` into
-`main`. Before merging, reset `__version__` to the value on `main`, since beta
-versions must never land on `main`. The branch's contents then ship in the
-next stable release, cut the usual way (see
-[release-branches.md](release-branches.md)).
-
-Delete `beta/1.3` after the PR merges, then cut the next beta branch (for
-example `beta/1.4`) off the new `main` the next time a feature needs one. The
-published beta tags and PyPI uploads stay.
-
-A feature that is ready before the rest of the branch, or that needs to ship
-alone, can instead be cherry-picked (or merged from its own feature branch)
-straight into `main` in its own PR, with its own version reset. This doesn't
-require waiting on, or disturbing, the other features still on the beta
-branch.
-
-## 7. Dropping a feature
-
-If one feature on the branch is abandoned, revert its commits on the beta
-branch (or ask its author to) rather than deleting the branch — the other
-features in flight stay on it. Yank that feature's betas on PyPI if they
-should no longer be installable.
-
-If every feature on the branch is abandoned, delete the branch and yank its
-betas.
+On the beta channel, `tt self update` installs the newest pre-release; on
+stable it ignores pre-releases. `uv tool install tenstorrent --prerelease=allow`
+installs a beta and sets `channel: beta` on first run. Every beta-feature run
+prints a one-line banner with the version and a `tt report issue --feature`
+link; `tt features` lists what's in beta.
 
 ## What the workflows enforce
 
-- **Tag origin.** `release.yml` accepts a stable or `rc` tag only on a commit on
-  `main`. A beta tag (`X.Y.ZbN`) may also point at a commit on exactly one
-  `beta/*` branch. Alpha and dev versions are held to the `main` rule.
+- **Tag origin.** `release.yml` releases a tag only if its commit is on the
+  matching `rc-v<version>` branch or on `main`, and the tag matches
+  `__version__`.
 - **PyPI.** Stable releases and betas are published. `rc`, alpha and dev
   versions get a GitHub pre-release only. `publish-compat-overrides` runs for
   stable releases only.
-- **Release notes.** Every release is diffed against the latest stable tag it
-  contains, never against another pre-release, so beta notes from one beta
-  branch never pick up another's. A beta is named after its branch, e.g.
-  `v1.3.0b3 (beta: 1.3)`.
+- **Release notes** diff against the latest stable tag the commit contains,
+  never another pre-release.
 - **No beta versions on `main`.** The `no beta version on main` check in
-  `tests.yml` fails any PR into `main` whose `__version__` is an alpha or beta.
+  `tests.yml` fails any PR into `main` whose `__version__` is an alpha or beta,
+  which catches a beta `rc` branch merged back without its version reset. It
+  is a required status check under Settings → Rules.
 
-These rely on two repository settings, configured under Settings → Rules:
-
-- `beta/*` branches have the same protection as `main` (changes through
-  reviewed PRs only, no force pushes), since a beta tag on them reaches PyPI.
-- `no beta version on main` is a required status check for `main`.
+> **Status:** spec in
+> [TT CLI Beta Spec](https://docs.google.com/document/d/18Tgc6Lq5JCAJO4e5YWiRIgvwBLKMLNz5pNkNUDEFDcw/edit?tab=t.43eoobt1duoq).
+> The release-branch flow and CI rules above are live. The flag registry, `--channel`,
+> `tt features`, banners and registry-diff release notes are not built yet;
+> until they land, beta testers install a pinned version
+> (`uv tool install tenstorrent==1.5.0b2`).
