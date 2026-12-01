@@ -13,6 +13,7 @@ gitGraph
   commit id: "deepresearch (off)"
   commit id: "flag → beta"
   branch rc-v1.5.0b1
+  commit id: "hot fix"
   commit id: "bump 1.5.0b1" tag: "v1.5.0b1"
   commit id: "reset 1.4.0"
   checkout main
@@ -67,9 +68,10 @@ or is imported at startup.
 3. **Release it** through the usual
    [release-branch steps](release-branches.md): cut `rc-v1.5.0b2` from `main`,
    test, bump `__version__` to `1.5.0b2`, tag the head `v1.5.0b2`.
-4. **Reset the version, then merge back.** On the branch, set `__version__`
-   back to `main`'s stable value, then merge into `main`. Fixes reach `main`;
-   the beta version never does.
+4. **Merge back only if there were hot fixes.** Set `__version__` on the
+   branch back to `main`'s stable value, then merge into `main`; fixes reach
+   `main`, the beta version never does. With no hot fixes there is nothing
+   to merge: just delete the branch. The tag keeps its commit either way.
 
 `release.yml` creates a GitHub pre-release named
 `v1.5.0b2 (CLI beta channel)` and publishes to PyPI. A PyPI upload cannot be

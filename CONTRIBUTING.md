@@ -62,7 +62,8 @@ Releases are cut by pushing a tag; `.github/workflows/release.yml` does the rest
    must point at a commit on `rc-v1.2.3` (or `main`) and match `__version__` exactly
    (bar the `v`), or the workflow stops before building.
 4. Merge `rc-v1.2.3` back into `main` and delete it. `main` stays on the stable line,
-   so a beta branch resets `__version__` to `main`'s value before merging back.
+   so a beta branch resets `__version__` to `main`'s value before merging back, or,
+   with no hot fixes, is just deleted.
 
 Full steps: [docs/release-branches.md](docs/release-branches.md).
 

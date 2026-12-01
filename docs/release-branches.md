@@ -75,6 +75,10 @@ Features / 🐛 Bug Fixes / 🔧 Technical Improvements), drafted with the
 Open a PR from `rc-v1.2.0` into `main` to bring the hot fixes, flag changes
 and version bump over, then delete the branch. The published tag stays.
 
-`main` stays on the stable line. For a beta (`rc-v1.3.0b1`), first set
-`__version__` on the branch back to `main`'s stable value; the
-`no beta version on main` check blocks the merge until you do.
+`main` stays on the stable line, so a beta (`rc-v1.3.0b1`) is different:
+
+- **Hot fixes on the branch:** set `__version__` back to `main`'s stable
+  value, then merge. The `no beta version on main` check blocks the merge
+  until you do.
+- **No hot fixes:** nothing to merge back; just delete the branch. The tag
+  keeps its commit.
