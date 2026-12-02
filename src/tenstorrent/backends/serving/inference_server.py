@@ -10,6 +10,7 @@ confusingly halfway through."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -695,6 +696,12 @@ class InferenceServerBackend:
             if os.fstat(fd).st_size == 0 and plan.env.get("HF_TOKEN"):
                 f.write(f"HF_TOKEN={plan.env['HF_TOKEN']}\n")
         with container_readable_umask():
+            if "--host-hf-cache" in plan.argv:
+                # run.py refuses a mount source that does not exist, and the HF cache
+                # does not until `hf auth login` or a first pull creates it.
+                hf_cache = plan.argv[plan.argv.index("--host-hf-cache") + 1]
+                with contextlib.suppress(OSError):  # run.py still names the path
+                    Path(hf_cache).mkdir(parents=True, exist_ok=True)
             return self._launch(plan)
 
     def _launch(self, plan: "ServeLaunch") -> int:
