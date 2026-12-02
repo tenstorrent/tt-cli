@@ -189,13 +189,14 @@ class ModelManagerBackend:
             ui.skip_phase(boot.START_PHASE, "not waiting for the boot (--detach or --print)")
             ui.final_stepper()
             if plan.mode is LaunchMode.START_PROCESS:
-                proc = boot.start_detached(
+                boot.start_detached(
                     self.runner, plan.argv, env=self._env(), raw_log=self._raw_log(repo_id),
                     tool=TOOL,
                 )
                 self.output.status(
-                    f"Starting {repo_id} in the background on port {plan.port} (pid {proc.pid}). "
-                    f"Follow it with `tt model logs {repo_id} --follow`."
+                    f"Starting {repo_id} in the background on port {plan.port}. "
+                    f"Follow it with `tt model logs {repo_id} --follow`; "
+                    "`tt model ps` lists it once it is up."
                 )
                 return 0
             self.output.status(f"Serving {repo_id} via tt-model …")

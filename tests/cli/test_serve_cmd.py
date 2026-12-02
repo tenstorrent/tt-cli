@@ -339,7 +339,9 @@ def test_serve_falls_back_to_tt_model_for_a_bundle_id(
     our HF cache root passed through so both paths share one copy of the weights."""
     result = runner.invoke(app, ["serve", "raahemnabeel/qwen3-coder-30b-a3b"])
     assert result.exit_code == 0, result.output
-    assert "not in the model catalog" in result.output
+    assert "is in the community catalog — serving it with tt-model" in result.output
+    # The build that runs, not the golden pin: the suite points TT_TOOL_BIN_TT_MODEL at a fake.
+    assert "(from TT_TOOL_BIN_TT_MODEL)" in " ".join(result.output.split())
     record = json.loads(fake_model_manager.read_text().splitlines()[-1])
     assert record["argv"] == ["--verbose", "serve", "raahemnabeel/qwen3-coder-30b-a3b", "--detach"]
     assert record["hf_home"]  # HF_HOME exported for the child
@@ -1993,7 +1995,9 @@ def test_serve_thin_bundle_starts_in_the_background_without_docker(
     result = runner.invoke(app, ["serve", thin_bundle.repo_id, "--yes", "--detach", "--port", "20011"])
     assert result.exit_code == 0, result.output
     assert "not needed: the bundle runs from its own venv" in result.output
-    assert "tt model logs acme/thin --follow" in result.output
+    shown = " ".join(result.output.split())
+    assert "tt model logs acme/thin --follow" in shown
+    assert "(pid" not in shown  # the launcher's pid is not the server's
     record = _wait_for_record(fake_model_manager)
     # No --detach for tt-model: tt itself runs the serve in the background.
     assert record["argv"] == ["serve", "acme/thin", "--port", "20011"]
