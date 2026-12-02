@@ -2208,11 +2208,16 @@ def test_model_login_without_a_token_hands_over_the_terminal(
     assert not fake_model_manager.exists()  # exec'd, never spawned
 
 
+# Stands in for a token left in the file. Deliberately not token-shaped, so secret
+# scanners do not mistake the fixture for a credential.
+STORED_TOKEN_PLACEHOLDER = "placeholder-standing-in-for-a-stored-token"
+
+
 @pytest.mark.parametrize(
     "contents",
     [
-        "hf_s3cr3tStoredTokenValue0123456789\n",  # a bare token, no section header
-        "[work]\nhf_token = hf_ok\nhf_s3cr3tStoredTokenValue0123456789\n",  # stray line
+        f"{STORED_TOKEN_PLACEHOLDER}\n",  # a bare token, no section header
+        f"[work]\nhf_token = hf_ok\n{STORED_TOKEN_PLACEHOLDER}\n",  # stray line
     ],
 )
 def test_model_login_stops_before_a_broken_token_store_can_be_printed(
@@ -2230,7 +2235,7 @@ def test_model_login_stops_before_a_broken_token_store_can_be_printed(
     for argv in (["model", "login"], ["model", "login", "--token", "hf_abc"]):
         result = runner.invoke(app, argv)
         assert result.exit_code == ExitCode.CONFIG, result.output
-        assert "s3cr3tStoredTokenValue" not in result.output
+        assert STORED_TOKEN_PLACEHOLDER not in result.output
         assert str(store) in result.output.replace("\n", "")
     assert not execs
     assert not fake_model_manager.exists()  # neither exec'd nor spawned
