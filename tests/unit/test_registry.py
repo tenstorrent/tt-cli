@@ -166,11 +166,9 @@ def test_ensure_reinstalls_when_installed_version_is_stale(registry):
     assert registry.state.get("tt-inference-server").version == golden
 
 
-def test_concurrent_ensures_of_a_stale_tool_install_it_once(registry, monkeypatch):
-    """Two tt processes that find a tool stale at once (a pin bump, then two sessions)
-    must not both reinstall it: `uv tool install --force` into the same venv deletes
-    what the other is writing, and the tool the first one already handed over to."""
-    import threading
+def _stale_tool_with_a_slow_install(registry, monkeypatch):
+    """tt-inference-server recorded at an old pin, and an install slow enough for a
+    second caller to find it stale too."""
     import time
 
     stale = registry.paths.tool_bin_dir / "run.py"
@@ -181,23 +179,85 @@ def test_concurrent_ensures_of_a_stale_tool_install_it_once(registry, monkeypatc
     real_install = fake.install
 
     def slow_install(spec, *, offline=False):
-        time.sleep(0.3)  # long enough for the other caller to find the tool stale too
+        time.sleep(0.3)
         return real_install(spec, offline=offline)
 
     monkeypatch.setattr(fake, "install", slow_install)
-    paths: list = []
-    threads = [
-        threading.Thread(target=lambda: paths.append(registry.ensure("tt-inference-server")))
-        for _ in range(2)
-    ]
+    return fake
+
+
+def _run_at_once(*calls):
+    import threading
+
+    threads = [threading.Thread(target=call) for call in calls]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
+
+
+def test_concurrent_ensures_of_a_stale_tool_install_it_once(registry, monkeypatch):
+    """Two tt processes that find a tool stale at once (a pin bump, then two sessions)
+    must not both reinstall it: `uv tool install --force` into the same venv deletes
+    what the other is writing, and the tool the first one already handed over to."""
+    fake = _stale_tool_with_a_slow_install(registry, monkeypatch)
+    paths: list = []
+
+    def ensure():
+        paths.append(registry.ensure("tt-inference-server"))
+
+    _run_at_once(ensure, ensure)
     assert fake.calls == [("tt-inference-server", False)]  # installed once, not twice
     fresh = registry.state.get("tt-inference-server")
     assert fresh.version == registry.spec("tt-inference-server").golden_version
     assert paths == [fresh.path, fresh.path]  # the one that waited got the new install
+
+
+def test_tt_update_and_a_command_installing_a_stale_tool_at_once_install_it_once(
+    registry, monkeypatch
+):
+    """`tt update` calls install() directly, not ensure(). It takes the same lock, and
+    whichever waited reuses the fresh install instead of forcing it again from under
+    the command that is already running it."""
+    fake = _stale_tool_with_a_slow_install(registry, monkeypatch)
+    spec = registry.spec("tt-inference-server")
+    _run_at_once(
+        lambda: registry.ensure("tt-inference-server"),
+        lambda: registry.install(spec),
+    )
+    assert fake.calls == [("tt-inference-server", False)]
+    assert registry.state.get("tt-inference-server").version == spec.golden_version
+
+
+def test_a_tt_waiting_on_another_install_says_so(registry):
+    """An install can take minutes; blocking on the lock without a word looks hung."""
+    import threading
+    import time
+
+    class Notes:
+        def __init__(self):
+            self.lines: list[str] = []
+
+        def note(self, text, **_):
+            self.lines.append(text)
+
+    registry._ui = notes = Notes()
+    stale = registry.paths.tool_bin_dir / "run.py"
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text("")
+    ToolState(registry.paths).record("tt-inference-server", version="v0.0.1", path=stale)
+    with registry._install_lock("tt-inference-server"):  # another tt is installing it
+        waiter = threading.Thread(target=registry.ensure, args=("tt-inference-server",))
+        waiter.start()
+        deadline = time.monotonic() + 5
+        while not notes.lines and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert notes.lines == [
+            "Waiting for another tt command to finish installing tt-inference-server…"
+        ]
+        assert registry._fake_installer.calls == []  # waiting, not installing
+    waiter.join(timeout=5)
+    assert registry._fake_installer.calls == [("tt-inference-server", False)]
 
 
 def test_ensure_leaves_env_and_override_resolutions_alone(registry, monkeypatch, tmp_path):

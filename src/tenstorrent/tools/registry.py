@@ -13,15 +13,15 @@ Missing everywhere → TTError(TOOL_MISSING) pointing at `tt update`.
 
 from __future__ import annotations
 
-import contextlib
 import os
-from collections.abc import Iterator
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 
 from ..config.store import ConfigStore
 from ..config.paths import Paths
 from ..errors import ExitCode, TTError
+from ..ui.console import null_ui
 from .installers import (
     DockerInstaller,
     GitVenvInstaller,
@@ -38,7 +38,7 @@ from .manifest import (
     ToolSpec,
 )
 from .runner import Runner
-from .state import ToolState
+from .state import ToolState, exclusive_lock
 
 
 def env_var_for(tool_name: str) -> str:
@@ -75,6 +75,7 @@ class ToolRegistry:
         self.paths = paths
         self.config = config
         self.state = ToolState(paths)
+        self._ui = ui if ui is not None else null_ui()
         self._manifest_source = manifest_source or LocalManifestSource(paths)
         self._manifest: Manifest | None = None
         self._runner = runner or Runner(sudo_command=str(config.get("tools.sudo_command")))
@@ -145,57 +146,40 @@ class ToolRegistry:
         for tools installed on demand (script, git-venv). An unknown golden pin
         (golden.json not fetched yet) never triggers a reinstall. The installer-venv
         fallback is a resolve-time convenience only: `tt update` still installs the
-        pinned copy, which then wins at step 3.
-
-        Installs are serialised per tool across tt processes. Two that find a tool
-        stale at once (a pin bump, then two commands) would otherwise both run
-        `uv tool install --force` into the same venv, each deleting what the other is
-        writing and what the first already handed over to. The one that waited finds
-        the fresh install and returns it."""
+        pinned copy, which then wins at step 3. Two tt that find a tool stale at once
+        install it once: see install()."""
         spec = self.spec(name)
-        path = self._up_to_date(name, spec)
-        if path is not None:
-            return path
-        with self._install_lock(name):
-            path = self._up_to_date(name, spec)  # another tt may have just installed it
-            if path is not None:
-                return path
-            return self.install(spec, offline=offline).path
-
-    def _up_to_date(self, name: str, spec: ToolSpec) -> Path | None:
-        """The path ensure() may return without installing, or None to install."""
         found = self._resolve_or_none(name)
-        if found is None:
-            return None
-        path, source = found
-        if source in ("env", "override"):
-            return path
-        if source == "installer":
-            return None
-        installed = self.state.get(name)
-        if installed is None or not spec.golden_version or installed.version == spec.golden_version:
-            return path
-        return None
-
-    @contextlib.contextmanager
-    def _install_lock(self, name: str) -> Iterator[None]:
-        """Hold an exclusive per-tool lock across processes while installing `name`.
-        Degrades to unlocked where fcntl is unavailable, as the self-update check does."""
-        try:
-            import fcntl
-        except ImportError:  # pragma: no cover - non-POSIX
-            yield
-            return
-        lock_path = self.paths.tools_dir / f".{name}.install.lock"
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(lock_path, "a+") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        if found is not None:
+            path, source = found
+            if source in ("env", "override"):
+                return path
+            if source == "installer":
+                return self.install(spec, offline=offline).path
+            installed = self.state.get(name)
+            if (
+                installed is None
+                or not spec.golden_version
+                or installed.version == spec.golden_version
+            ):
+                return path
+        result = self.install(spec, offline=offline)
+        return result.path
 
     def install(self, spec: ToolSpec, *, offline: bool = False) -> InstallResult:
+        """Install `spec` at its golden version and record it.
+
+        Serialised per tool across tt processes, whichever path asks (`ensure()`,
+        `tt update`, a requested tt-installer release). Two that find a tool stale at
+        once (a pin bump, then two commands) would otherwise both run
+        `uv tool install --force` into the same venv, each deleting what the other is
+        writing and what the first already handed the terminal to. So once it holds
+        the lock, an install of this same version that another tt finished meanwhile
+        is reused, not redone.
+
+        That covers installs that overlap, not a tool already running: reinstalling
+        a tool after a pin bump still deletes the old version's files from under a
+        command using it, which only a venv per version would avoid."""
         if not spec.golden_version:
             raise TTError(
                 f"No golden version is known for {spec.name}.",
@@ -211,9 +195,23 @@ class ToolRegistry:
                 exit_code=ExitCode.CONFIG,
                 reason="tool.unknown_kind",
             )
-        result = installer.install(spec, offline=offline)
-        self.state.record(spec.name, version=result.version, path=result.path)
-        return result
+        with self._install_lock(spec.name):
+            done = self.state.get(spec.name)
+            if done is not None and done.version == spec.golden_version and done.path.exists():
+                return InstallResult(spec.name, done.version, done.path)
+            result = installer.install(spec, offline=offline)
+            self.state.record(spec.name, version=result.version, path=result.path)
+            return result
+
+    def _install_lock(self, name: str) -> AbstractContextManager[None]:
+        """The per-tool install lock. Installing Tacit takes minutes, so a tt that has
+        to wait for it says so instead of looking hung."""
+        return exclusive_lock(
+            self.paths.tools_dir / f".{name}.install.lock",
+            on_wait=lambda: self._ui.note(
+                f"Waiting for another tt command to finish installing {name}…"
+            ),
+        )
 
     # -- reporting ------------------------------------------------------------------
     def status(self) -> list[ToolStatus]:
