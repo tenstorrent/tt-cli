@@ -4,6 +4,7 @@
 import json
 import os
 import stat
+import time
 from pathlib import Path
 
 import pytest
@@ -1952,3 +1953,102 @@ def test_serve_refuses_the_whole_board_while_a_chip_is_held(
     result = runner.invoke(app, ["serve", "Llama-3.1-8B-Instruct", "--device", "p300x2"])
     assert result.exit_code == ExitCode.TOOL_FAILED, result.output
     assert "needs the whole board" in result.output
+
+
+@pytest.mark.fakes_only
+def test_serve_counts_the_chips_a_thin_bundle_server_holds(
+    runner, docker_present, fake_server, four_chips, thin_bundle, monkeypatch
+):
+    four_chips()
+    thin_bundle.serve()
+    monkeypatch.setattr(
+        "tenstorrent.backends.serving.chips.held_by_process", lambda pid: {1}
+    )
+    result = runner.invoke(app, ["serve", "Llama-3.1-8B-Instruct", "--device", "p300x2"])
+    assert result.exit_code == ExitCode.TOOL_FAILED, result.output
+    assert "chip(s) 1 are in use" in result.output
+
+
+# -- v6 thin bundles: served on the host, no container ----------------------------------
+def _wait_for_record(log: Path, timeout_s: float = 10.0) -> dict:
+    """The fake tt-model's argv record; a detached serve writes it after tt returns."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if log.exists() and log.read_text().strip():
+            return json.loads(log.read_text().splitlines()[-1])
+        time.sleep(0.05)
+    raise AssertionError("tt-model was never started")
+
+
+@pytest.mark.fakes_only
+def test_serve_thin_bundle_starts_in_the_background_without_docker(
+    runner, fake_model_manager, thin_bundle, isolated_dirs, monkeypatch
+):
+    def no_docker(self):
+        raise TTError("No container runtime found.", exit_code=ExitCode.TOOL_MISSING)
+
+    monkeypatch.setattr(
+        "tenstorrent.backends.serving.model_manager.ModelManagerBackend._docker", no_docker
+    )
+    result = runner.invoke(app, ["serve", thin_bundle.repo_id, "--yes", "--detach", "--port", "20011"])
+    assert result.exit_code == 0, result.output
+    assert "not needed: the bundle runs from its own venv" in result.output
+    assert "tt model logs acme/thin --follow" in result.output
+    record = _wait_for_record(fake_model_manager)
+    # No --detach for tt-model: tt itself runs the serve in the background.
+    assert record["argv"] == ["serve", "acme/thin", "--port", "20011"]
+    logs = (isolated_dirs / "data" / "logs").glob("serve-acme--thin-*.log")
+    assert list(logs), "the serve's output has no log file"
+
+
+@pytest.mark.fakes_only
+def test_serve_thin_bundle_follows_a_passthrough_port(
+    runner, fake_model_manager, thin_bundle
+):
+    result = runner.invoke(
+        app,
+        ["serve", thin_bundle.repo_id, "--yes", "--detach", "--port", "20011", "--", "--port", "20012"],
+    )
+    assert result.exit_code == 0, result.output
+    assert "on port 20012" in result.output
+    assert _wait_for_record(fake_model_manager)["argv"][-1] == "20012"
+
+
+@pytest.mark.fakes_only
+def test_serve_unpulled_thin_bundle_is_recognised_from_its_hub_manifest(
+    runner, fake_model_manager, monkeypatch
+):
+    monkeypatch.setattr(
+        "tenstorrent.modelhub.bundles.hub_manifest",
+        lambda repo_id: {"schema_version": "6", "deps": {"python": "3.12"}},
+    )
+    result = runner.invoke(app, ["serve", "ns/thin", "--yes", "--detach", "--port", "20013"])
+    assert result.exit_code == 0, result.output
+    assert "--detach" not in _wait_for_record(fake_model_manager)["argv"]
+
+
+def test_serve_dry_run_previews_a_thin_bundle_without_detach(runner, thin_bundle):
+    result = runner.invoke(app, ["serve", thin_bundle.repo_id, "--dry-run", "--json"])
+    assert result.exit_code == 0, result.output
+    assert "--detach" not in json.loads(result.stdout)["argv"]
+
+
+@pytest.mark.fakes_only
+def test_serve_v5_bundle_keeps_the_container_path(runner, fake_model_manager, thin_bundle):
+    """Only v6 is served on bare metal; anything else goes to tt-model as before."""
+    (thin_bundle.install / "tt_kernel_manifest.json").write_text(json.dumps({"schema_version": "5"}))
+    result = runner.invoke(app, ["serve", thin_bundle.repo_id, "--yes"])
+    assert result.exit_code == 0, result.output
+    record = json.loads(fake_model_manager.read_text().splitlines()[-1])
+    assert record["argv"] == ["--verbose", "serve", "acme/thin", "--detach"]
+
+
+@pytest.mark.fakes_only
+def test_serve_refuses_a_second_copy_of_a_running_thin_bundle(
+    runner, fake_model_manager, thin_bundle
+):
+    thin_bundle.serve(port=20014)
+    result = runner.invoke(app, ["serve", thin_bundle.repo_id, "--yes"])
+    assert result.exit_code == ExitCode.TOOL_FAILED, result.output
+    assert "already being served on port 20014" in result.output
+    assert not fake_model_manager.exists()  # tt-model was never started

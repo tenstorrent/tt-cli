@@ -42,7 +42,7 @@ from urllib.parse import urlparse
 from ...launchers import discovery
 from ...models.served import ServedModel
 from ...tools.runner import Runner
-from . import chips
+from . import bare_metal, chips
 from .inference_server import (
     CONTAINER_PREFIX,
     ServerContainer,
@@ -76,21 +76,23 @@ _FRACTION_RE = re.compile(r"\.\d+")
 
 def list_served(
     runner: Runner,
-    runtime: str,
+    runtime: str | None,
     *,
     include_stopped: bool = False,
     probe: bool = True,
     now: datetime | None = None,
 ) -> list[ServedModel]:
-    """Every model server on this machine, running rows first."""
+    """Every model server on this machine, running rows first. With no container
+    runtime, only bare-metal bundle servers are listed."""
     now = now or datetime.now(UTC)
     rows: list[ServedModel] = []
     catalog = _Catalog()
     device_ids = chips.all_ids()
-    for entry in _inspect_all(runner, runtime, include_stopped):
+    for entry in _inspect_all(runner, runtime, include_stopped) if runtime else ():
         row = _classify(entry, catalog, now, device_ids)
         if row is not None:
             rows.append(row)
+    rows += [_bundle_row(server, now) for server in bare_metal.running_servers()]
     if probe:
         rows = _probe_rows(rows, catalog)
     rows.sort(key=lambda r: (r.status != "running", r.port or 0, r.name.lower()))
@@ -204,6 +206,28 @@ def _classify(
         profile=profile,
         served_id=None,
         devices=sorted(chips.held_by(entry, device_ids)) if running else None,
+    )
+
+
+def _bundle_row(server: bare_metal.BundleServer, now: datetime) -> ServedModel:
+    """A v6 thin bundle served on the host: a process, not a container."""
+    started = datetime.fromtimestamp(server.started_at, UTC)
+    return ServedModel(
+        name=server.repo_id,
+        backend=MODEL_MANAGER,
+        container=None,
+        container_id=None,
+        image=None,
+        port=server.port,
+        base_url=f"http://127.0.0.1:{server.port}/v1" if server.port else None,
+        status="running",
+        health="unknown",
+        started_at=started.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        uptime_s=int((now - started).total_seconds()),
+        profile="default",  # a thin bundle's one launch config, as `tt model profiles` names it
+        served_id=None,
+        devices=server.devices,
+        pid=server.pid,
     )
 
 

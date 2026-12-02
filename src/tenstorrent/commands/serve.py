@@ -758,15 +758,19 @@ def _serve_with_tt_model_manager(
     origin = f" ({catalog_origin})" if appctx.output.verbose else ""
     ui.note(f"{model} is not in the model catalog{origin} — serving it as a tt-model bundle")
     ui.register_phases(PHASES)
+    thin = bundles.is_thin(model, offline=offline)
     with ui.phase("Checks"):
         with ui.step("Container runtime") as step:
-            backend.preflight()
-            step.detail("docker")
+            if thin:
+                step.detail("not needed: the bundle runs from its own venv")
+            else:
+                backend.preflight()
+                step.detail("docker")
     with ui.phase("Prepare"):
         with ui.step("Resolving tt-model") as step:
             launch = backend.prepare(
                 model, offline=offline, port=port, serve_flags=serve_flags,
-                extra_args=extra_args,
+                extra_args=extra_args, thin=thin,
             )
             pin = appctx.registry.spec("tt-model").golden_version or ""
             step.detail(pin[:7] if re.fullmatch(r"[0-9a-f]{40}", pin) else pin)

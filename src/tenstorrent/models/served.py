@@ -39,3 +39,4 @@ class ServedModel:
     profile: str | None  # tt-model profile; None for other backends
     served_id: str | None  # the id GET /v1/models reports, once healthy
     devices: list[int] | None = None  # /dev/tenstorrent ids a running container holds
+    pid: int | None = None  # a bare-metal bundle server's process; None for containers

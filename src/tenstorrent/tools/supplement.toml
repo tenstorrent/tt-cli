@@ -75,7 +75,7 @@ package = "tt-model"
 repo = "https://github.com/tenstorrent/tt-model-manager"
 # Upstream publishes no tags yet, so the pin is a commit. Bumping it reinstalls
 # via registry.ensure() (recorded state != golden pin).
-golden_version = "0ca9e4001e81e14504a12a4f398ad1858b92d137"
+golden_version = "d121c509cc703dc14cbafa7cc18ff4be56de0586"
 python = "3.10"
 health = ["--version"]
 

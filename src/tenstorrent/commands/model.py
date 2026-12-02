@@ -612,8 +612,8 @@ def _bundle_info(appctx, name: str, *, json_mode: bool) -> None:
         if manifest:
             row = bundles.BundleInfo(
                 name=name,
-                kind=manifest.get("kind") or ("container" if manifest.get("container") else None),
-                engine=manifest.get("engine") or (manifest.get("container", {}).get("kind")),
+                kind=manifest.get("kind") or bundles.kind_of(manifest),
+                engine=manifest.get("engine") or bundles.engine_of(manifest),
                 arch=[manifest["arch"]] if isinstance(manifest.get("arch"), str) else manifest.get("arch", []),
             )
         else:
@@ -1191,7 +1191,11 @@ def logs_model(
 
 
 def _logs_bundle(appctx, bundle: str, *, follow: bool, since, tail, profile) -> None:
-    """Passthrough to `tt-model logs`, which knows only --follow/--profile."""
+    """Passthrough to `tt-model logs`, which knows only --follow/--profile.
+    A v6 thin bundle has no container log: tt shows the serve's own log file."""
+    if bundles.is_thin(bundle, offline=True):
+        _logs_thin(appctx, bundle, follow=follow, since=since, tail=tail, profile=profile)
+        return
     if since is not None or tail is not None:
         raise TTError(
             "Bundle logs have no --since or --tail.",
@@ -1220,6 +1224,29 @@ def _logs_bundle(appctx, bundle: str, *, follow: bool, since, tail, profile) -> 
             f"`tt model logs {bundle} --profile <name>` picks one.",
             exit_code=ExitCode.TOOL_FAILED,
         )
+
+
+def _logs_thin(appctx, bundle: str, *, follow: bool, since, tail, profile) -> None:
+    if since is not None or profile is not None:
+        raise TTError(
+            f"{bundle} has no --since or --profile.",
+            why="It runs from its own venv, not a container: its log is the file "
+            "`tt serve` wrote, with one launch config.",
+            next_step="Drop them; --tail and --follow work.",
+            exit_code=ExitCode.USAGE,
+        )
+    path = ModelManagerBackend(
+        appctx.registry, appctx.runner, appctx.config, appctx.output
+    ).newest_serve_log(bundle)
+    if path is None:
+        raise TTError(
+            f"No logs for {bundle}.",
+            why="It has not been served with `tt serve` on this machine.",
+            next_step=f"`tt serve {bundle}`",
+            exit_code=ExitCode.ERROR,
+        )
+    appctx.output.status(f"showing {path}", soft_wrap=True)
+    _print_log_file(path, tail=tail, follow=follow)
 
 
 def _logs_catalog_model(appctx, model, *, follow: bool, since, tail, profile) -> None:
@@ -1523,6 +1550,8 @@ def _profiles_renderer(payload: dict) -> Table:
     table.caption = (
         "One image serves every profile; pick one with "
         f"`tt serve {payload['model']} --profile <name>`."
+        if len(payload["profiles"]) > 1
+        else f"One launch config; `tt serve {payload['model']}` uses it."
     )
     return table
 
@@ -1556,9 +1585,9 @@ def model_profiles(
             next_step=f"`tt model pull {bundle}`, or `tt model info {bundle}`.",
             exit_code=ExitCode.ERROR,
         )
-    if appctx.output.json_mode:
-        # tt-model prints a checklist, not JSON, so the --json contract is tt's own,
-        # read from the same manifest tt-model would.
+    if appctx.output.json_mode or bundles.is_thin(bundle, offline=True):
+        # tt-model prints a checklist, not JSON, and lists container profiles only,
+        # so --json and a thin bundle are tt's own, read from the same manifest.
         appctx.output.emit(
             {
                 "model": bundle,
@@ -1936,7 +1965,7 @@ def _ps_table(payload: dict) -> Table | str:
         table.add_row(
             row["name"],
             row["backend"],
-            row["container"] or "—",
+            row["container"] or (f"pid {row['pid']}" if row["pid"] else "—"),
             str(row["port"]) if row["port"] else "—",
             ",".join(map(str, row["devices"] or [])) or "—",
             row["health"],
@@ -1973,15 +2002,23 @@ def ps_models(
     """
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
-    runtime = InferenceServerBackend(
-        appctx.registry, appctx.runner, appctx.config, appctx.output
-    ).container_runtime()
+    missing_runtime = None
+    try:
+        runtime = InferenceServerBackend(
+            appctx.registry, appctx.runner, appctx.config, appctx.output
+        ).container_runtime()
+    except TTError as exc:
+        if exc.exit_code != ExitCode.TOOL_MISSING:
+            raise
+        runtime, missing_runtime = None, exc  # thin bundle servers need no docker
     rows = list_served(
         appctx.runner, runtime, include_stopped=all_, probe=not (no_probe or names)
     )
+    if missing_runtime is not None and not any(r.pid for r in rows):
+        raise missing_runtime
     if names and not json_mode:
-        # Only rows with a container: a server found by probing alone has nothing to stop.
-        for name in dict.fromkeys(r.name for r in rows if r.container):
+        # Only rows tt can stop: a server found by probing alone has no container or pid.
+        for name in dict.fromkeys(r.name for r in rows if r.container or r.pid):
             typer.echo(name)
         return
     appctx.output.emit(

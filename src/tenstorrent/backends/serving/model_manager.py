@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 from ...config.store import ConfigStore
@@ -29,8 +30,9 @@ from ...modelhub.hub import hf_home_dir, hf_token
 from ...output import OutputManager
 from ...tools.registry import ToolRegistry
 from ...tools.runner import Runner
-from . import boot
+from . import bare_metal, boot
 from .preparation import ModelManagerPreparation
+from .progress import WeightsProgress
 
 TOOL = "tt-model"  # the distribution, the command, and the manifest key
 # tt-model's own default. Left to itself it walks up past busy ports, so this is
@@ -53,6 +55,39 @@ def looks_like_bundle_id(name: str) -> bool:
     return len(parts) == 2 and all(parts) and not any(c.isspace() for c in name)
 
 
+def _log_name(repo_id: str) -> str:
+    """A bundle id as it appears in tt's serve log file names."""
+    return repo_id.replace("/", "--")
+
+
+class LaunchMode(Enum):
+    """How a `tt-model serve` runs, and whether tt follows it to ready."""
+
+    FOLLOW_CONTAINER = "follow-container"  # tt-model starts a container; tt follows its log
+    HANDOFF = "handoff"  # tt-model runs in the foreground: --print, or --detach for a container
+    FOLLOW_PROCESS = "follow-process"  # a v6 thin bundle in the background, followed
+    START_PROCESS = "start-process"  # the same, not waited on (--detach)
+
+    @classmethod
+    def for_serve(cls, serve_flags: list[str] | None, *, thin: bool) -> "LaunchMode":
+        """--detach and --print mean no boot follows that tt could honestly report on."""
+        flags = set(serve_flags or ())
+        if "--print" in flags:
+            return cls.HANDOFF
+        if thin:
+            return cls.START_PROCESS if "--detach" in flags else cls.FOLLOW_PROCESS
+        return cls.HANDOFF if "--detach" in flags else cls.FOLLOW_CONTAINER
+
+    @property
+    def watched(self) -> bool:
+        return self in (LaunchMode.FOLLOW_CONTAINER, LaunchMode.FOLLOW_PROCESS)
+
+    @property
+    def in_background(self) -> bool:
+        """tt runs the serve in its own session, so it outlives tt."""
+        return self in (LaunchMode.FOLLOW_PROCESS, LaunchMode.START_PROCESS)
+
+
 @dataclass(frozen=True)
 class BundleLaunch:
     """A resolved `tt-model serve`, from prepare() to launch()."""
@@ -60,7 +95,7 @@ class BundleLaunch:
     argv: list
     repo_id: str
     port: int | None
-    watched: bool
+    mode: LaunchMode
 
 
 class ModelManagerBackend:
@@ -123,51 +158,104 @@ class ModelManagerBackend:
         port: int | None = None,
         serve_flags: list[str] | None = None,
         extra_args: list[str] | None = None,
+        thin: bool = False,
     ) -> "BundleLaunch":
         """Prepare: tt-model itself and its argv. The bundle, image and weights
         are fetched during Start."""
         entry = self.registry.ensure(TOOL, offline=offline)
+        mode = LaunchMode.for_serve(serve_flags, thin=thin)
+        if mode.in_background:
+            self._refuse_a_second_copy(repo_id)
+            # tt follows the server itself, so it must know the port up front: a
+            # passthrough --port wins in the launch command, so it wins here too.
+            port = (
+                bare_metal.last_port(list(extra_args or ()))
+                or port
+                or boot.pick_free_port(DEFAULT_PORT)
+                or DEFAULT_PORT
+            )
         argv = self._argv(
             repo_id, offline=offline, port=port, serve_flags=serve_flags,
-            extra_args=extra_args, entry=Path(entry),
+            extra_args=extra_args, entry=Path(entry), mode=mode,
         )
-        return BundleLaunch(
-            argv=argv, repo_id=repo_id, port=port, watched=self._watched(serve_flags)
-        )
+        return BundleLaunch(argv=argv, repo_id=repo_id, port=port, mode=mode)
 
     def launch(self, plan: "BundleLaunch") -> int:
-        """Start: watch the boot, or skip it and hand off for --detach/--print."""
+        """Start: watch the boot, or skip it and hand off for --detach/--print. A
+        v6 thin bundle runs in the background, so it outlives tt."""
         ui = self.output.ui
-        if not plan.watched:
-            ui.skip_phase(boot.START_PHASE, "tt-model was asked not to wait for the boot")
+        repo_id = plan.repo_id
+        if not plan.mode.watched:
+            ui.skip_phase(boot.START_PHASE, "not waiting for the boot (--detach or --print)")
             ui.final_stepper()
-            self.output.status(f"Serving {plan.repo_id} via tt-model …")
+            if plan.mode is LaunchMode.START_PROCESS:
+                proc = boot.start_detached(
+                    self.runner, plan.argv, env=self._env(), raw_log=self._raw_log(repo_id),
+                    tool=TOOL,
+                )
+                self.output.status(
+                    f"Starting {repo_id} in the background on port {plan.port} (pid {proc.pid}). "
+                    f"Follow it with `tt model logs {repo_id} --follow`."
+                )
+                return 0
+            self.output.status(f"Serving {repo_id} via tt-model …")
             ui.handoff()
             return self.runner.stream(plan.argv, env=self._env(), tool=TOOL)
-        repo_id = plan.repo_id
-        raw_log = boot.raw_log_path(self.config.paths.logs_dir, repo_id.replace("/", "--"))
-        return boot.report_watched(
-            self.output,
-            name=repo_id,
-            backend="tt-model",
-            phase=boot.START_PHASE,
-            watch=lambda: boot.watch_serve(
+
+        def watch() -> boot.BootResult:
+            common = dict(
                 runner=self.runner,
                 output=self.output,
                 prepare=ModelManagerPreparation(repo_id),
                 argv=plan.argv,
                 env=self._env(watched=True),
-                cwd=None,
                 tool=TOOL,
                 model_name=repo_id,
                 engines=[self._engine(repo_id)],
                 port=plan.port or DEFAULT_PORT,
-                raw_log=raw_log,
+                raw_log=self._raw_log(repo_id),
+            )
+            token = (hf_token(self.config) or (None,))[0]
+            if plan.mode is LaunchMode.FOLLOW_PROCESS:
+                return boot.watch_detached_serve(
+                    **common,
+                    weights=WeightsProgress(hf_home_dir(self.config), token=token),
+                    weights_repo=bundles.weights_repo(repo_id),
+                )
+            return boot.watch_serve(
+                **common,
+                cwd=None,
                 weights_cache=hf_home_dir(self.config),
-                hf_token=(hf_token(self.config) or (None,))[0],
+                hf_token=token,
                 runtime=self._docker(),
-            ),
+            )
+
+        return boot.report_watched(
+            self.output, name=repo_id, backend="tt-model", phase=boot.START_PHASE, watch=watch
         )
+
+    @staticmethod
+    def _refuse_a_second_copy(repo_id: str) -> None:
+        """A thin bundle has one install and one PID file: a second serve would
+        contend for the same chips and hide the first from ps and stop."""
+        running = next(
+            (s for s in bare_metal.running_servers() if s.repo_id.lower() == repo_id.lower()),
+            None,
+        )
+        if running is not None:
+            raise TTError(
+                f"{repo_id} is already being served on port {running.port} (pid {running.pid}).",
+                why="A thin bundle runs one copy at a time.",
+                next_step=f"Use the running one, or `tt model stop {repo_id}` first.",
+                exit_code=ExitCode.TOOL_FAILED,
+            )
+
+    def _raw_log(self, repo_id: str) -> Path:
+        return boot.raw_log_path(self.config.paths.logs_dir, _log_name(repo_id))
+
+    def newest_serve_log(self, repo_id: str) -> Path | None:
+        """The log of this bundle's latest `tt serve`, or None."""
+        return boot.newest_raw_log(self.config.paths.logs_dir, _log_name(repo_id))
 
     def serve(
         self,
@@ -219,13 +307,6 @@ class ModelManagerBackend:
             )
         return found
 
-    @staticmethod
-    def _watched(serve_flags: list[str] | None) -> bool:
-        """Whether tt watches this serve to ready. Not when the user asked
-        tt-model to detach or only to print its command: either way no boot
-        follows that tt could honestly report on."""
-        return not {"--detach", "--print"} & set(serve_flags or ())
-
     def _argv(
         self,
         repo_id: str,
@@ -234,20 +315,24 @@ class ModelManagerBackend:
         port: int | None,
         extra_args: list[str] | None,
         entry: Path | None,
+        mode: LaunchMode,
         serve_flags: list[str] | None = None,
     ) -> list[str]:
         """The tt-model command line. `entry` is None for a dry run, which must not
         install the tool just to describe what it would run."""
         argv = [str(entry)] if entry else ["<tt-model>"]
-        watched = self._watched(serve_flags)
-        if watched:
+        if mode.in_background:
+            # tt runs this serve in the background itself; tt-model's --detach is
+            # for containers only.
+            serve_flags = [f for f in serve_flags or () if f != "--detach"]
+        if mode.watched:
             # --verbose before the subcommand: it is a global option, so it is
             # not swept into serve's passthrough to vLLM, and it stops tt-model
             # capturing each step's output into a buffer it then discards —
             # which is the only way its steps are visible through a pipe at all.
             argv.append("--verbose")
         argv += ["serve", repo_id]
-        if watched:
+        if mode is LaunchMode.FOLLOW_CONTAINER:
             # tt watches the boot itself, from the container's own log; tt-model
             # waiting too would mean two processes on one boot (and, on a
             # failure, two deciding to tear it down).
@@ -296,24 +381,29 @@ class ModelManagerBackend:
                 serve_flags=serve_flags,
                 extra_args=extra_args,
                 entry=Path(installed[0]) if installed else None,
+                mode=LaunchMode.for_serve(
+                    serve_flags, thin=bundles.is_thin(repo_id, offline=True)
+                ),
             ),
         }
 
     def running_ports(self) -> list[int]:
-        """Host ports tt-model's own containers are published on.
+        """Host ports tt-model's servers listen on: its containers' and its
+        thin bundles'.
 
         tt-model publishes host:container on the same port number, so `docker ps`
         alone gives it — no `inspect` call needed, unlike the tt-inference-server
         side where the container's own port is fixed and the host port varies.
         """
+        ports = {s.port for s in bare_metal.running_servers() if s.port}
         docker = shutil.which("docker")
         if docker is None:
-            return []
+            return sorted(ports)
         listed = self.runner.capture(
             [docker, "ps", "--filter", f"label={_LABEL}", "--format", "{{.Ports}}"],
             tool="docker",
         )
-        ports = {
+        ports |= {
             int(port)
             for line in listed.stdout.splitlines()
             for port in re.findall(r":(\d+)->", line)

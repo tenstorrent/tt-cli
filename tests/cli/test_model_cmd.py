@@ -748,6 +748,29 @@ def test_model_logs_bundle_forwards_follow_and_profile(
     assert record["argv"] == ["logs", "ns/bundle", "--follow", "--profile", "fast"]
 
 
+@pytest.mark.fakes_only
+def test_model_logs_thin_bundle_shows_its_serve_log(
+    runner, fake_model_manager, thin_bundle, isolated_dirs
+):
+    logs = isolated_dirs / "data" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    (logs / "serve-acme--thin-20260101-000000.log").write_text("old run\n")
+    newest = logs / "serve-acme--thin-20260301-000000.log"
+    newest.write_text("installing\nApplication startup complete.\n")
+    os.utime(newest, (2_000_000_000, 2_000_000_000))
+    result = runner.invoke(app, ["model", "logs", thin_bundle.repo_id, "--tail", "1"])
+    assert result.exit_code == 0, result.output
+    assert "Application startup complete." in result.output
+    assert "installing" not in result.output and "old run" not in result.output
+    assert not fake_model_manager.exists()  # tt-model's logs are for containers only
+
+
+@pytest.mark.fakes_only
+def test_model_logs_thin_bundle_rejects_container_only_flags(runner, thin_bundle):
+    result = runner.invoke(app, ["model", "logs", thin_bundle.repo_id, "--profile", "p150"])
+    assert result.exit_code == ExitCode.USAGE
+
+
 def _tt_model_container(repo: str, profile: str, *, running: bool = True) -> dict:
     return {
         "Id": f"{abs(hash((repo, profile))):012x}"[:12],

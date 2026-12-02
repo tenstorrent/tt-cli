@@ -4,11 +4,14 @@
 """The boot watch: a backend's preparation and the container's log, together."""
 
 import io
+import os
 import re
+import socket
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 import time
 
 from rich.console import Console
@@ -698,3 +701,141 @@ def test_a_download_inside_the_container_shows_what_has_landed(harness, monkeypa
         harness(container_body=body, logs_linger=5.0, linger=5.0, capture=capture,
                 probe_answers=(), output=output, monkeypatch=monkeypatch)
     assert "1.2 GB" in output.status_console.file.getvalue()
+
+
+# -- bare-metal (v6 thin bundle) serves ------------------------------------------------
+FAKE_BARE_METAL_SERVE = textwrap.dedent(
+    '''
+    import sys, time
+    print("installing acme/thin…", flush=True)
+    print("[vLLM self-contained: acme/thin via /bundles/acme__thin/run.sh]", flush=True)
+    if sys.argv[2] != "0":
+        print("RuntimeError: device init failed in a way the boot never recovers from")
+        sys.exit(int(sys.argv[2]))
+    if len(sys.argv) > 3:  # a download the server makes itself, before it boots
+        print(sys.argv[3], flush=True)
+        time.sleep(1.0)
+    sys.stdout.write(open(sys.argv[1]).read())
+    sys.stdout.flush()
+    time.sleep(60)
+    '''
+)
+
+
+@pytest.fixture
+def detached_serve(tmp_path, monkeypatch):
+    """A watch_detached_serve call over a scripted serve that writes its own log."""
+    script = tmp_path / "serve.py"
+    script.write_text(FAKE_BARE_METAL_SERVE)
+    body = tmp_path / "engine.log"
+    body.write_text(CONTAINER_LOG)
+    raw_log = tmp_path / "logs" / "serve-acme--thin.log"
+    started: list[subprocess.Popen] = []
+
+    def popen(argv, **kwargs):
+        proc = subprocess.Popen(argv, **kwargs)
+        started.append(proc)
+        return proc
+
+    def probe(url, timeout_s=0):
+        # Only once the engine says it is serving, as a real endpoint would.
+        return ["served"] if "Starting vLLM API server" in raw_log.read_text() else None
+
+    monkeypatch.setattr(boot, "_PROBE_INTERVAL_S", 0.0)
+    monkeypatch.setattr(boot, "_healthy", lambda url: True)
+    monkeypatch.setattr(boot.discovery, "probe", probe)
+
+    def run(*, rc=0, port=None, fetch_line=None, weights=None, output=None):
+        return boot.watch_detached_serve(
+            runner=Runner(popen=popen),
+            output=output or OutputManager(),
+            prepare=ModelManagerPreparation("acme/thin"),
+            argv=[sys.executable, str(script), str(body), str(rc), *([fetch_line] if fetch_line else [])],
+            env={"PATH": "/usr/bin:/bin", "PYTHONUNBUFFERED": "1"},
+            tool="tt-model",
+            model_name="acme/thin",
+            engines=["vLLM"],
+            port=port or boot.pick_free_port(23000),
+            raw_log=raw_log,
+            weights=weights,
+            weights_repo="acme/thin-weights" if weights else None,
+            sleep=lambda s: time.sleep(0.01),
+        )
+
+    yield SimpleNamespace(run=run, started=started, raw_log=raw_log)
+    for proc in started:
+        proc.kill()
+        proc.wait()
+
+
+def test_detached_serve_is_ready_and_outlives_the_watch(detached_serve):
+    result = detached_serve.run()
+    assert result.ready and result.container is None
+    assert result.endpoint.startswith("http://127.0.0.1:")
+    [proc] = detached_serve.started
+    assert proc.poll() is None  # still serving after tt stopped watching
+    assert os.getsid(proc.pid) == proc.pid  # its own session: tt's Ctrl-C never reaches it
+    assert "Starting vLLM API server" in detached_serve.raw_log.read_text()
+
+
+def test_detached_serve_that_exits_before_ready_fails_with_its_cause(detached_serve):
+    with pytest.raises(TTError) as err:
+        detached_serve.run(rc=1)
+    assert "stopped before the server was ready" in err.value.what
+    assert "device init failed" in (err.value.why or "")
+
+
+def test_detached_serve_refuses_a_taken_port(detached_serve):
+    with socket.socket() as taken:
+        taken.bind(("", 0))
+        taken.listen()
+        with pytest.raises(TTError, match="already taken"):
+            detached_serve.run(port=taken.getsockname()[1])
+    assert detached_serve.started == []  # nothing was started
+
+
+def test_newest_raw_log_ignores_a_longer_name_with_the_same_prefix(tmp_path):
+    old = tmp_path / "serve-acme--thin-20260101-000000.log"
+    other = tmp_path / "serve-acme--thin-2-20260202-000000.log"
+    new = tmp_path / "serve-acme--thin-20260301-000000.log"
+    for i, path in enumerate((old, new, other)):  # the look-alike is newest
+        path.write_text("x")
+        os.utime(path, (i, i))
+    assert boot.newest_raw_log(tmp_path, "acme--thin") == new
+    assert boot.newest_raw_log(tmp_path, "acme--none") is None
+
+
+def test_detached_serve_shows_its_own_weights_download_as_bytes(detached_serve, monkeypatch):
+    """The server's file-count bar is replaced by bytes landing in the host cache."""
+    class Weights:
+        tracked = None
+
+        def track(self, repo):
+            Weights.tracked = repo
+
+        def sample(self):
+            return (1_200_000_000, 2_400_000_000)
+
+    monkeypatch.setattr(boot, "_WEIGH_INTERVAL_S", 0.0)
+    output = OutputManager()
+    output.status_console = Console(file=io.StringIO(), width=120)
+    detached_serve.run(
+        fetch_line="Fetching 6 files:  50%|#####     | 3/6 [00:01<00:01,  2.00it/s]",
+        weights=Weights(),
+        output=output,
+    )
+    shown = output.status_console.file.getvalue()
+    assert Weights.tracked == "acme/thin-weights"
+    assert "weights ready  1.2 GB" in shown  # bytes, not the 3/6 file count
+    assert "3/6" not in shown
+
+
+def test_a_bare_metal_engine_asking_for_a_reset_gets_the_reset_card():
+    """qwen-tt refuses chips a tt-metal model left its fabric firmware on."""
+    class Evidence:
+        def evidence(self):
+            return ["error: chip 0 ETH channel 8 runs tt-metal fabric router (0xDCBA); reset chips first"]
+
+    err = boot._boot_error("acme/thin", Evidence(), raw_log=Path("serve.log"), exited=True, deadline_s=60)
+    assert "needs a reset" in err.what
+    assert "tt device reset" in err.next_step
