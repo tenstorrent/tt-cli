@@ -172,6 +172,22 @@ def test_cohost_template_walks_a_real_boot():
     assert details["load"] == "29.0 GiB DRAM per chip"
 
 
+def test_a_members_bar_is_not_the_cohost_groups_progress():
+    """One member's tqdm bar (a weights shard count) read as the whole row's
+    progress drew "models loaded 0/444" for a group still loading the others."""
+    tracker = PhaseTracker(COHOST_PHASES)
+    lines = COHOST_LOG.splitlines()
+    for line in lines[:5]:  # through the mesh opening: the load row is active
+        tracker.feed(line)
+    assert tracker.current.key == "load"
+    events = tracker.feed("Loading shards:   0%|          | 0/444 [00:00<?, ?it/s]")
+    events += tracker.feed("Loading shards: 100%|##########| 444/444 [00:09<00:00, 47.1it/s]")
+    assert not [e for e in events if e.kind == "progress"]
+    for line in lines[5:]:
+        tracker.feed(line)
+    assert tracker.detail_for("load") == "29.0 GiB DRAM per chip"
+
+
 def test_a_cohost_group_gets_the_cohost_template():
     """Its members start their own servers only after every trace is captured,
     so a member's uvicorn banner must not read as the group being up."""

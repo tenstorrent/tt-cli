@@ -46,6 +46,9 @@ class Phase:
     layers: bool = False
     #: drawn ahead of time as a step to come; off for one that only some boots have
     planned: bool = True
+    #: a tqdm bar in the log counts this phase itself; off where the bar may be
+    #: one of several models' (a co-host member's "0/444" is not the group's)
+    counts: bool = True
 
 
 # -- shared line parsing ---------------------------------------------------------------
@@ -337,29 +340,36 @@ def _detail_cohost_dram(line: str) -> str | None:
 #: captures each one's traces, and only then starts the members' servers; it
 #: says so in its own `cohost:` lines (captured from a speech-group boot,
 #: tests/unit/test_serve_progress.py). It names no start of compiling, so the
-#: load row stays active through the first member's warmup.
+#: load row stays active through the first member's warmup. No row reads a
+#: tqdm bar as its progress: each is one member's, never the group's (tt-model
+#: dropped them from its own cohost checklist for the same reason).
 COHOST_PHASES: tuple[Phase, ...] = (
     Phase(
         "device", "opening the Tenstorrent device", "Tenstorrent device opened",
         start=_rx(r"Opening user mode device driver", r"Starting devices in cluster"),
+        counts=False,
     ),
     Phase(
         "load", "loading the models", "models loaded",
         start=_rx(r"cohost mesh \S+ open:"),
         detail=_detail_cohost_dram,
+        counts=False,
     ),
     Phase(
         "compile", "compiling the models", "models compiled",
         start=_rx(r"cohost: \S+ warmup-compile:", r"cohost: \S+ compiled\b"),
+        counts=False,
     ),
     Phase(
         "capture", "capturing traces", "traces captured",
         start=_rx(r"cohost: \S+ warmup-capture:", r"cohost: \S+ traces captured"),
+        counts=False,
     ),
     Phase(
         "serve", "starting the members' servers", "members serving",
         start=_rx(r"cohost: \S+ ready on port \d+"),
         done=_rx(r"cohost: all members ready"),
+        counts=False,
     ),
 )
 
