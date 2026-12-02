@@ -766,6 +766,18 @@ def test_model_logs_thin_bundle_shows_its_serve_log(
 
 
 @pytest.mark.fakes_only
+def test_model_stop_takes_the_model_id_a_thin_bundle_serves(
+    runner, fake_model_manager, thin_bundle
+):
+    """`tt model check` and the API name the weights, not the bundle; either stops it."""
+    thin_bundle.serve()
+    result = runner.invoke(app, ["model", "stop", "acme/Thin-Weights"])
+    assert result.exit_code == 0, result.output
+    record = json.loads(fake_model_manager.read_text().splitlines()[-1])
+    assert record["argv"] == ["stop", "acme/thin"]
+
+
+@pytest.mark.fakes_only
 def test_model_logs_thin_bundle_rejects_container_only_flags(runner, thin_bundle):
     result = runner.invoke(app, ["model", "logs", thin_bundle.repo_id, "--profile", "p150"])
     assert result.exit_code == ExitCode.USAGE

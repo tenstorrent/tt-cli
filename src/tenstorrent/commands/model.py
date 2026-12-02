@@ -21,6 +21,7 @@ import typer
 from rich.table import Table
 
 from ..backends.device import get_device_backend
+from ..backends.serving import bare_metal
 from ..backends.serving.inference_server import (
     Artifact,
     InferenceServerBackend,
@@ -1042,7 +1043,7 @@ def stop_model(
             if bundle is not None:
                 ModelManagerBackend(
                     appctx.registry, appctx.runner, appctx.config, appctx.output
-                ).stop(bundle, profile=profile)
+                ).stop(_thin_bundle_id(bundle), profile=profile)
             elif studio_only(model) or _studio_is_serving(appctx, model):
                 # Deployed by studio, so studio stops it (and resets its chips).
                 StudioBackend(
@@ -1193,6 +1194,7 @@ def logs_model(
 def _logs_bundle(appctx, bundle: str, *, follow: bool, since, tail, profile) -> None:
     """Passthrough to `tt-model logs`, which knows only --follow/--profile.
     A v6 thin bundle has no container log: tt shows the serve's own log file."""
+    bundle = _thin_bundle_id(bundle)
     if bundles.is_thin(bundle, offline=True):
         _logs_thin(appctx, bundle, follow=follow, since=since, tail=tail, profile=profile)
         return
@@ -1224,6 +1226,13 @@ def _logs_bundle(appctx, bundle: str, *, follow: bool, since, tail, profile) -> 
             f"`tt model logs {bundle} --profile <name>` picks one.",
             exit_code=ExitCode.TOOL_FAILED,
         )
+
+
+def _thin_bundle_id(name: str) -> str:
+    """The bundle id of the running thin server `name` names (by bundle or by the
+    model id it serves), else `name` unchanged."""
+    server = bare_metal.server_for(name)
+    return server.repo_id if server else name
 
 
 def _logs_thin(appctx, bundle: str, *, follow: bool, since, tail, profile) -> None:

@@ -60,3 +60,10 @@ def test_held_by_process_reads_the_fd_table(tmp_path, monkeypatch):
         )
         assert bare_metal.chips.held_by_process(os.getpid()) == {2}
     assert bare_metal.chips.held_by_process(999999999) == set()
+
+
+def test_server_for_finds_a_server_by_bundle_or_by_the_model_id_it_serves(thin_bundle):
+    proc = thin_bundle.serve()
+    assert bare_metal.server_for("acme/thin").pid == proc.pid
+    assert bare_metal.server_for("acme/thin-weights").pid == proc.pid  # what /v1/models reports
+    assert bare_metal.server_for("acme/other") is None

@@ -339,7 +339,11 @@ def thin_bundle(isolated_dirs, tmp_path):
     install = tmp_path / "bundles" / "acme__thin"
     install.mkdir(parents=True)
     (install / "tt_kernel_manifest.json").write_text(
-        json.dumps({"schema_version": "6", "deps": {"python": "3.12"}})
+        json.dumps({
+            "schema_version": "6",
+            "deps": {"python": "3.12"},
+            "weights": {"repo_id": "acme/Thin-Weights"},
+        })
     )
     index = tmp_path / "xdg-cache" / "tt-model" / "installed.json"
     index.parent.mkdir(parents=True, exist_ok=True)

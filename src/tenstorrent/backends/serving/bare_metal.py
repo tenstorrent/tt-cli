@@ -44,6 +44,17 @@ def running_servers() -> list[BundleServer]:
     return servers
 
 
+def server_for(name: str) -> BundleServer | None:
+    """The running thin server `name` refers to: its bundle id, or the model id it
+    serves (its weights repo), which is what `tt model check` and the API show."""
+    wanted = name.lower()
+    for server in running_servers():
+        served = bundles.weights_repo(server.repo_id) or ""
+        if wanted in (server.repo_id.lower(), served.lower()):
+            return server
+    return None
+
+
 def held_chips() -> set[int]:
     """Chips held by the thin bundle servers running now."""
     return {chip for server in running_servers() for chip in server.devices or ()}
