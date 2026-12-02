@@ -605,6 +605,24 @@ source = "tt-cli validation"
 details = "The spec image does not serve this model on this board; verified working on this image."
 
 [[validated_device]]
+model = "gpt-oss-120b"
+device = "t3k"
+version = "0.12.0"
+details = """
+Verified on wh-lb-83 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.25.0-978f93b-a723030: chat answered, \
+reasoning separated by openai_gptoss, tool call parsed by openai. Needs the \
+serve_override below. The spec's own 0.12.0 image answers with empty text."""
+
+[[serve_override]]
+model = "gpt-oss-120b"
+device = "t3k"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.25.0-978f93b-a723030"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec's 0.12.0 image returns empty answers on T3K; verified working on the newest catalog image for this model."
+
+[[validated_device]]
 model = "Llama-3.1-8B"
 device = "t3k"
 version = "0.2.0"

@@ -690,6 +690,26 @@
    "min_disk_gb": 260,
    "min_ram_gb": 300.0,
    "devices": {
+    "t3k": {
+     "engines": [
+      "vLLM"
+     ],
+     "status": "EXPERIMENTAL",
+     "max_context": 16384,
+     "supported": true,
+     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.12.0-805f43d-a45c614",
+     "impl_id": "gpt_oss",
+     "version": "0.12.0",
+     "tool_call_parser": "openai",
+     "reasoning_parser": "openai_gptoss",
+     "override_tt_config": {
+      "trace_region_size": 134217728
+     },
+     "mesh_graph_desc": null,
+     "serve_overrides": {
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.25.0-978f93b-a723030"
+     }
+    },
     "p300x2": {
      "engines": [
       "vLLM"
