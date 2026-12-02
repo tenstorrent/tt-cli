@@ -287,7 +287,11 @@ def build_models(
                 (leaf["model_name"], device_type.lower())
             ) != str(leaf.get("version")):
                 continue
-            if _vllm_image_too_old(engines[0], leaf.get("version")):
+            # A validated pair ships with a newer-image serve_override, which run.py
+            # re-reads the version from, so the floor does not apply to it.
+            if _vllm_image_too_old(engines[0], leaf.get("version")) and (
+                leaf["model_name"], device_type.lower()
+            ) not in allowed:
                 continue
             device_spec = leaf.get("device_model_spec") or {}
             metadata = leaf.get("metadata") or {}

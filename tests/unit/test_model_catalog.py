@@ -79,18 +79,20 @@ def test_the_bundled_list_offers_excluded_boards_only_for_validated_models(monke
     excluded = {"n150", "n150x4", "n300", "t3k", "galaxy", "galaxy_t3k", "dual_galaxy",
                 "quad_galaxy", "blackhole_galaxy"}
     offered = {
-        (entry.name, device): entry.devices[device].version
+        (entry.name, device): entry.devices[device]
         for entry in ModelSupportSource().entries()
         for device in entry.hardware
         if device in excluded
     }
     assert ("distil-large-v3", "galaxy") in offered
     assert ("whisper-large-v3", "galaxy") in offered
-    # Only specs from tt-inference-server 0.11.0 onwards are offered on these boards.
+    # A vLLM spec older than 0.11.0 is offered only with a newer image to serve it.
     too_old = {
-        pair: version
-        for pair, version in offered.items()
-        if tuple(int(part) for part in version.split(".")) < (0, 11, 0)
+        pair: support.version
+        for pair, support in offered.items()
+        if "vLLM" in support.engines
+        and tuple(int(part) for part in support.version.split(".")) < (0, 11, 0)
+        and not (support.serve_overrides or {}).get("docker_image")
     }
     assert too_old == {}
 
