@@ -262,6 +262,10 @@ class ContainerLauncher:
             doc = json.loads(result.stdout)
         except json.JSONDecodeError:
             return "absent", {}, None
+        if isinstance(doc, list):  # podman prints an array even for one container
+            doc = doc[0] if doc else None
+        if not isinstance(doc, dict):
+            return "absent", {}, None
         env = dict(
             item.split("=", 1)
             for item in (doc.get("Config") or {}).get("Env") or []

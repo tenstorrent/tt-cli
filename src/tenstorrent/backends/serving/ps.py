@@ -33,7 +33,6 @@ backend "unknown".
 from __future__ import annotations
 
 import dataclasses
-import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -43,7 +42,13 @@ from urllib.parse import urlparse
 from ...launchers import discovery
 from ...models.served import ServedModel
 from ...tools.runner import Runner
-from .inference_server import CONTAINER_PREFIX, ServerContainer, _identity_from_inspect
+from . import chips
+from .inference_server import (
+    CONTAINER_PREFIX,
+    ServerContainer,
+    _identity_from_inspect,
+    parse_inspect_records,
+)
 
 UTC = timezone.utc
 
@@ -81,8 +86,9 @@ def list_served(
     now = now or datetime.now(UTC)
     rows: list[ServedModel] = []
     catalog = _Catalog()
+    device_ids = chips.all_ids()
     for entry in _inspect_all(runner, runtime, include_stopped):
-        row = _classify(entry, catalog, now)
+        row = _classify(entry, catalog, now, device_ids)
         if row is not None:
             rows.append(row)
     if probe:
@@ -120,24 +126,7 @@ def _inspect_all(runner: Runner, runtime: str, include_stopped: bool) -> list[di
     inspected = runner.capture(
         [runtime, "inspect", "--format", "{{json .}}", *ids], tool=runtime
     )
-    entries: list[dict] = []
-    for line in inspected.stdout.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            doc = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(doc, dict):
-            entries.append(doc)
-    if not entries and inspected.stdout.strip():
-        # podman pretty-prints `inspect` output as one multi-line JSON array.
-        with suppress(ValueError):
-            doc = json.loads(inspected.stdout)
-            if isinstance(doc, list):
-                entries = [d for d in doc if isinstance(d, dict)]
-    return entries
+    return parse_inspect_records(inspected.stdout)
 
 
 # -- classification -------------------------------------------------------------------
@@ -169,7 +158,9 @@ class _Catalog:
         return any(model.name == name for model in self.models())
 
 
-def _classify(entry: dict, catalog: _Catalog, now: datetime) -> ServedModel | None:
+def _classify(
+    entry: dict, catalog: _Catalog, now: datetime, device_ids: list[int]
+) -> ServedModel | None:
     """A ServedModel for a container one of the backends started, else None."""
     config = entry.get("Config") or {}
     name = str(entry.get("Name") or "").lstrip("/")
@@ -212,6 +203,7 @@ def _classify(entry: dict, catalog: _Catalog, now: datetime) -> ServedModel | No
         uptime_s=int((now - started).total_seconds()) if running and started else None,
         profile=profile,
         served_id=None,
+        devices=sorted(chips.held_by(entry, device_ids)) if running else None,
     )
 
 
