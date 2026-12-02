@@ -3,6 +3,7 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -105,6 +106,40 @@ def test_configures_and_hands_over(runner, served, fake_client, execed):
             "limit": {"context": 131072, "output": 32768},
         }
     }
+
+
+@pytest.mark.fakes_only
+def test_opencode_2_runs_standalone_with_the_model_in_its_environment(
+    runner, served, fake_client, monkeypatch
+):
+    """OpenCode 2 rejects --model and its background service keeps a stale config."""
+    fake_client.write_text("#!/bin/sh\necho 'opencode v2.3.2'\n")
+    handed: list[tuple[list[str], dict]] = []
+
+    def fake_execvpe(file, argv, env):
+        handed.append((list(argv), env))
+        raise SystemExit(0)
+
+    monkeypatch.setattr("tenstorrent.tools.runner.os.execvpe", fake_execvpe)
+    result = runner.invoke(app, ["launch", "opencode", "--url", served("Qwen/Qwen3-32B")])
+    assert result.exit_code == 0, result.output
+    [(argv, env)] = handed
+    assert argv == [str(fake_client), "--standalone"]
+    assert json.loads(env["OPENCODE_CONFIG_CONTENT"]) == {"model": "tenstorrent/Qwen/Qwen3-32B"}
+    # The user's own default model is left alone.
+    assert "model" not in json.loads(opencode_config().read_text())
+
+
+@pytest.mark.fakes_only
+@pytest.mark.parametrize(("version", "warned"), [("2.3.2", False), ("3.0.0", True)])
+def test_opencode_newer_than_tested_warns_before_hand_off(
+    runner, served, fake_client, execed, version, warned
+):
+    """Once OpenCode has the terminal tt cannot explain a failure, so it says so first."""
+    fake_client.write_text(f"#!/bin/sh\necho 'opencode v{version}'\n")
+    result = runner.invoke(app, ["launch", "opencode", "--url", served("Qwen/Qwen3-32B")])
+    assert result.exit_code == 0, result.output
+    assert (f"OpenCode {version} is newer than tt supports" in result.output) is warned
 
 
 @pytest.mark.fakes_only
@@ -630,7 +665,7 @@ def test_hermes_passes_the_endpoint_in_the_environment(
     result = runner.invoke(app, ["launch", "hermes", "--url", base])
     assert result.exit_code == 0, result.output
     assert passed["argv"] == [
-        str(exe), "chat", "--provider", "openai", "--model", "Qwen/Qwen3-32B"
+        str(exe), "chat", "--provider", "tenstorrent", "--model", "Qwen/Qwen3-32B"
     ]
     assert passed["env"]["OPENAI_BASE_URL"] == base
     assert passed["env"]["OPENAI_API_KEY"] == "tt-local"
@@ -656,7 +691,7 @@ def test_hermes_web_starts_the_dashboard_on_the_same_endpoint(
     assert result.exit_code == 0, result.output
     assert passed["argv"] == [str(exe), "dashboard", "--port", "9200"]
     assert passed["env"]["OPENAI_BASE_URL"] == base
-    assert passed["env"]["HERMES_TUI_PROVIDER"] == "openai"
+    assert passed["env"]["HERMES_TUI_PROVIDER"] == "tenstorrent"
     assert passed["env"]["HERMES_MODEL"] == "Qwen/Qwen3-32B"
 
 
@@ -751,39 +786,133 @@ def test_stop_is_a_usage_error_for_a_terminal_client(runner, fake_client_named):
     assert "not something tt runs" in result.output
 
 
-def _fake_hermes(monkeypatch, tmp_path, status: str):
-    log = tmp_path / "hermes.jsonl"
+def _fake_hermes(monkeypatch, tmp_path, status: str = "", config: dict | None = None):
+    """A `hermes` that logs its argv and keeps `config get/set` in a JSON file. Its
+    active profile lives below the Hermes home, as after `hermes profile use coder`."""
+    fake = SimpleNamespace(
+        log=tmp_path / "hermes.jsonl",
+        config=tmp_path / "hermes-config.json",
+        home=tmp_path / ".hermes" / "profiles" / "coder",
+    )
+    fake.config.write_text(json.dumps(config or {}))
     exe = tmp_path / "hermes"
     exe.write_text(
         "#!/usr/bin/env python3\n"
         "import json, os, sys\n"
-        "open(os.environ['FAKE_HERMES_LOG'], 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
-        "if '--status' in sys.argv:\n"
+        "args = sys.argv[1:]\n"
+        "open(os.environ['FAKE_HERMES_LOG'], 'a').write(json.dumps(args) + '\\n')\n"
+        "state = os.environ['FAKE_HERMES_CONFIG']\n"
+        "config = json.load(open(state))\n"
+        "if '--status' in args:\n"
         f"    print({status!r})\n"
+        "elif args[:2] == ['config', 'path']:\n"
+        "    print(os.path.join(os.environ['FAKE_HERMES_HOME'], 'config.yaml'))\n"
+        "elif args[:2] == ['config', 'get']:\n"
+        "    if args[2] not in config:\n"
+        "        sys.exit(1)\n"
+        "    print(config[args[2]])\n"
+        "elif args[:2] == ['config', 'set']:\n"
+        "    config[args[2]] = args[3]\n"
+        "    json.dump(config, open(state, 'w'))\n"
+        "elif args[:2] == ['config', 'unset']:\n"
+        "    config = {k: v for k, v in config.items() if k.split('.')[:2] != args[2].split('.')}\n"
+        "    json.dump(config, open(state, 'w'))\n"
         "sys.exit(0)\n"
     )
     exe.chmod(0o755)
     monkeypatch.setenv("TT_TOOL_BIN_HERMES", str(exe))
-    monkeypatch.setenv("FAKE_HERMES_LOG", str(log))
-    return log
+    monkeypatch.setenv("FAKE_HERMES_LOG", str(fake.log))
+    monkeypatch.setenv("FAKE_HERMES_CONFIG", str(fake.config))
+    monkeypatch.setenv("FAKE_HERMES_HOME", str(fake.home))
+    return fake
+
+
+def _hermes_calls(fake) -> list[list[str]]:
+    return [json.loads(line) for line in fake.log.read_text().splitlines()]
+
+
+@pytest.mark.fakes_only
+def test_hermes_saves_the_endpoint_as_a_provider(runner, served, monkeypatch, tmp_path, execed):
+    fake = _fake_hermes(monkeypatch, tmp_path)
+    base = served("Qwen/Qwen3-32B")
+    result = runner.invoke(app, ["launch", "hermes", "--url", base])
+    assert result.exit_code == 0, result.output
+    assert json.loads(fake.config.read_text())["providers.tenstorrent.base_url"] == base
+    assert execed[0][1:] == ["chat", "--provider", "tenstorrent", "--model", "Qwen/Qwen3-32B"]
+
+
+@pytest.mark.fakes_only
+def test_hermes_leaves_an_unchanged_provider_alone(runner, served, monkeypatch, tmp_path):
+    base = served("Qwen/Qwen3-32B")
+    fake = _fake_hermes(monkeypatch, tmp_path, config={"providers.tenstorrent.base_url": base})
+    monkeypatch.setattr(
+        "tenstorrent.commands.launch.confirm", lambda _: pytest.fail("asked without a change")
+    )
+    result = runner.invoke(app, ["launch", "hermes", "--url", base])
+    assert result.exit_code == 0, result.output
+    sets = [c for c in _hermes_calls(fake) if c[:2] == ["config", "set"]]
+    assert ["config", "set", "providers.tenstorrent.base_url", base] not in sets
+
+
+@pytest.mark.fakes_only
+def test_hermes_switches_a_default_profile_to_the_tenstorrent_look(
+    runner, served, monkeypatch, tmp_path
+):
+    fake = _fake_hermes(monkeypatch, tmp_path, config={"display.skin": "default"})
+    result = runner.invoke(app, ["launch", "hermes", "--url", served("Qwen/Qwen3-32B"), "--web"])
+    assert result.exit_code == 0, result.output
+    assert (fake.home / "skins" / "tenstorrent.yaml").is_file()
+    assert (fake.home / "dashboard-themes" / "tenstorrent.yaml").is_file()
+    config = json.loads(fake.config.read_text())
+    assert config["display.skin"] == "tenstorrent"
+    assert config["dashboard.theme"] == "tenstorrent"
+    assert "Tenstorrent theme" in result.output
+
+
+@pytest.mark.fakes_only
+def test_hermes_leaves_a_skin_the_user_chose(runner, served, monkeypatch, tmp_path):
+    fake = _fake_hermes(monkeypatch, tmp_path, config={"display.skin": "ares"})
+    result = runner.invoke(app, ["launch", "hermes", "--url", served("Qwen/Qwen3-32B")])
+    assert result.exit_code == 0, result.output
+    assert (fake.home / "skins" / "tenstorrent.yaml").is_file()
+    assert not (fake.home / "dashboard-themes").exists()
+    assert json.loads(fake.config.read_text())["display.skin"] == "ares"
+    assert ["config", "set", "display.skin", "tenstorrent"] not in _hermes_calls(fake)
+    assert "Tenstorrent theme" not in result.output
+
+
+@pytest.mark.fakes_only
+def test_disconnect_hermes_removes_the_provider_and_keeps_the_look(
+    runner, monkeypatch, tmp_path
+):
+    fake = _fake_hermes(
+        monkeypatch,
+        tmp_path,
+        config={
+            "providers.tenstorrent.base_url": "http://127.0.0.1:8000/v1",
+            "display.skin": "tenstorrent",
+        },
+    )
+    result = runner.invoke(app, ["launch", "disconnect", "hermes"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(fake.config.read_text()) == {"display.skin": "tenstorrent"}
 
 
 @pytest.mark.fakes_only
 def test_stop_stops_a_running_hermes_dashboard(runner, monkeypatch, tmp_path):
-    log = _fake_hermes(monkeypatch, tmp_path, "dashboard pid 4242 on port 9119")
+    fake = _fake_hermes(monkeypatch, tmp_path, "dashboard pid 4242 on port 9119")
     result = runner.invoke(app, ["launch", "stop", "hermes"])
     assert result.exit_code == 0, result.output
-    calls = [json.loads(line) for line in log.read_text().splitlines()]
-    assert ["dashboard", "--stop"] in calls
+    assert ["dashboard", "--stop"] in _hermes_calls(fake)
 
 
 @pytest.mark.fakes_only
 def test_stop_leaves_hermes_alone_when_no_dashboard_runs(runner, monkeypatch, tmp_path):
-    log = _fake_hermes(monkeypatch, tmp_path, "No hermes dashboard or serve processes running.")
+    fake = _fake_hermes(monkeypatch, tmp_path, "No hermes dashboard or serve processes running.")
     result = runner.invoke(app, ["launch", "stop", "hermes"])
     assert result.exit_code == 0, result.output
     assert "not running" in result.output
-    assert ["dashboard", "--stop"] not in [json.loads(l) for l in log.read_text().splitlines()]
+    assert ["dashboard", "--stop"] not in _hermes_calls(fake)
 
 
 @pytest.mark.fakes_only

@@ -90,8 +90,8 @@ def test_an_already_running_container_does_not_check_the_port(monkeypatch):
 class _Existing:
     """An inspect record for a container created with -p 3080:<port>."""
 
-    def __init__(self, launcher, *, running: bool):
-        self.launcher, self.running = launcher, running
+    def __init__(self, launcher, *, running: bool, podman: bool = False):
+        self.launcher, self.running, self.podman = launcher, running, podman
 
     def capture(self, argv, **kwargs):
         doc = {
@@ -103,11 +103,14 @@ class _Existing:
                 }
             },
         }
-        return CaptureResult(returncode=0, stdout=json.dumps(doc), stderr="")
+        # podman ignores the format and pretty-prints a one-element array
+        stdout = json.dumps([doc], indent=4) if self.podman else json.dumps(doc)
+        return CaptureResult(returncode=0, stdout=stdout, stderr="")
 
 
+@pytest.mark.parametrize("podman", [False, True])
 @pytest.mark.parametrize("running", [True, False])
-def test_an_existing_container_reports_the_port_it_actually_publishes(running):
+def test_an_existing_container_reports_the_port_it_actually_publishes(running, podman):
     """--web-port cannot move a container's published port: it was fixed at create
     time. Reporting the requested one would print a URL that answers nothing."""
     launcher = LAUNCHERS["openwebui"]
@@ -115,7 +118,7 @@ def test_an_existing_container_reports_the_port_it_actually_publishes(running):
         RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1"),
         LaunchOptions(web_port=9999),
         executable="/usr/bin/docker",
-        runner=_Existing(launcher, running=running),
+        runner=_Existing(launcher, running=running, podman=podman),
     )
     assert prep.url == "http://localhost:3080"
 
@@ -711,20 +714,21 @@ def loopback():
         server.shutdown()
 
 
-def test_hermes_configures_by_environment_and_writes_nothing(tmp_path, monkeypatch):
+def test_hermes_plans_a_provider_and_writes_nothing_until_applied(tmp_path, monkeypatch):
     home = tmp_path / "hermes-home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     launcher = LAUNCHERS["hermes"]
     model = RunningModel(served_id="Qwen/Qwen3-32B", base_url="http://127.0.0.1:8000/v1")
     prep = launcher.plan(model, LaunchOptions(), executable=None, runner=None)
-    assert prep.config is None
+    assert prep.consent == "Add providers.tenstorrent in Hermes's config.yaml"
+    assert prep.rows["config_block"] == {"base_url": "http://127.0.0.1:8000/v1"}
     assert prep.env == {
         "OPENAI_BASE_URL": "http://127.0.0.1:8000/v1",
         "OPENAI_API_KEY": "tt-local",
     }
     assert prep.steps == [
-        ["hermes", "chat", "--provider", "openai", "--model", "Qwen/Qwen3-32B"]
+        ["hermes", "chat", "--provider", "tenstorrent", "--model", "Qwen/Qwen3-32B"]
     ]
     assert launcher.disconnect_plan(None, None) is None
     assert list(home.iterdir()) == []
@@ -737,7 +741,7 @@ def test_hermes_web_plans_the_dashboard_and_pins_the_model_by_environment():
     assert prep.steps == [["hermes", "dashboard", "--port", "9200"]]
     assert prep.url == "http://localhost:9200"
     assert prep.env["OPENAI_BASE_URL"] == "http://127.0.0.1:8000/v1"
-    assert prep.env["HERMES_TUI_PROVIDER"] == "openai"
+    assert prep.env["HERMES_TUI_PROVIDER"] == "tenstorrent"
     assert prep.env["HERMES_INFERENCE_MODEL"] == "Qwen/Qwen3-32B"
 
 
