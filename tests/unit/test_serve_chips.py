@@ -63,3 +63,17 @@ def _model(model_type, *devices, mesh=None):
 )
 def test_the_device_follows_tt_studio(model, board, chosen):
     assert choose_device(model, board) == chosen
+
+
+def test_galaxy_t3k_gets_the_first_tray_with_every_chip_free(monkeypatch):
+    from types import SimpleNamespace
+
+    from tenstorrent.backends.serving.inference_server import InferenceServerBackend
+
+    monkeypatch.setattr(chips, "all_ids", lambda: list(range(32)))
+    monkeypatch.setattr(chips, "claimed", lambda runner, runtime, ids: {3})
+    output = SimpleNamespace(ui=SimpleNamespace(note=lambda _: None))
+    backend = InferenceServerBackend(None, None, None, output)
+    monkeypatch.setattr(backend, "container_runtime", lambda: "docker")
+    placed = backend._place(_model("chat", "galaxy_t3k"), None, "galaxy_t3k")
+    assert placed == list(range(8, 16))
