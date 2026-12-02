@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import configparser
 import contextlib
 import os
 from pathlib import Path
@@ -81,6 +82,40 @@ def hf_token(config: ConfigStore | None) -> tuple[str, str] | None:
             continue
         if stored:
             return stored, "hf-login"
+    return None
+
+
+def hf_stored_tokens_path(config: ConfigStore) -> Path:
+    """Where huggingface_hub keeps its named tokens: `stored_tokens`, next to the
+    active token file (HF_TOKEN_PATH, else <hf_home>/token)."""
+    token_path = os.environ.get("HF_TOKEN_PATH", "").strip()
+    if token_path:
+        return Path(token_path).expanduser().parent / "stored_tokens"
+    return hf_home_dir(config) / "stored_tokens"
+
+
+def unparseable_stored_tokens(config: ConfigStore) -> Path | None:
+    """The stored-tokens file when it exists and huggingface_hub cannot parse it,
+    else None.
+
+    huggingface_hub reads the file with configparser on every login and logs the
+    parser's error when that fails. configparser quotes the offending lines in the
+    message, so a file that is not an INI document (a bare token copied over it, a
+    truncated write) has its contents printed to the terminal, token included.
+    Callers check here first and stop before handing the terminal to a login.
+
+    The exception is deliberately discarded: its text is the leak.
+    """
+    path = hf_stored_tokens_path(config)
+    try:
+        text = path.read_text()
+    except (OSError, UnicodeDecodeError) as exc:
+        # Missing or unreadable is the tool's to report; undecodable is not INI.
+        return path if isinstance(exc, UnicodeDecodeError) else None
+    try:
+        configparser.ConfigParser().read_string(text)
+    except configparser.Error:
+        return path
     return None
 
 

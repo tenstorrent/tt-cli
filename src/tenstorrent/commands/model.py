@@ -1767,6 +1767,17 @@ def model_login(
             next_step="Drop --offline.",
             exit_code=ExitCode.OFFLINE,
         )
+    broken_store = hub.unparseable_stored_tokens(appctx.config)
+    if broken_store is not None:
+        raise TTError(
+            f"The Hugging Face token store at {broken_store} is not in the format "
+            "Hugging Face expects.",
+            why="Logging in would print the file's contents in an error message, and "
+            "the file may hold a token, so tt stopped before starting the login.",
+            next_step=f"Move it aside (`mv {broken_store} {broken_store}.bak`), run "
+            "`tt model login` again, then delete the copy.",
+            exit_code=ExitCode.CONFIG,
+        )
     backend = ModelManagerBackend(
         appctx.registry, appctx.runner, appctx.config, appctx.output
     )
