@@ -410,6 +410,26 @@ class ModelManagerBackend:
         }
         return sorted(ports)
 
+    def bundle_serving(self, name: str) -> str | None:
+        """The bundle id of the running server `name` names, by its bundle id or by
+        the model id it serves (its weights repo, which is what the API reports):
+        a thin bundle's server or a container. None when nothing running matches."""
+        server = bare_metal.server_for(name)
+        if server is not None:
+            return server.repo_id
+        docker = shutil.which("docker")
+        if docker is None:
+            return None
+        listed = self.runner.capture(
+            [
+                docker, "ps",
+                "--filter", f"label={_LABEL}.weights={name}",
+                "--format", f'{{{{.Label "{_LABEL}.repo"}}}}',
+            ],
+            tool="docker", check=False,
+        )
+        return next((line.strip() for line in listed.stdout.splitlines() if line.strip()), None)
+
     def running_profiles(self, repo_id: str) -> list[str]:
         """Profiles of `repo_id`'s containers that are running right now.
 

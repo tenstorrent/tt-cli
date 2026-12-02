@@ -778,6 +778,22 @@ def test_model_stop_takes_the_model_id_a_thin_bundle_serves(
 
 
 @pytest.mark.fakes_only
+def test_model_logs_does_not_pass_off_an_old_log_for_a_server_tt_did_not_start(
+    runner, thin_bundle, isolated_dirs
+):
+    logs = isolated_dirs / "data" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    old = logs / "serve-acme--thin-20260101-000000.log"
+    old.write_text("an earlier run\n")
+    os.utime(old, (1_000_000_000, 1_000_000_000))
+    thin_bundle.serve()  # started outside tt serve, after that log was written
+    result = runner.invoke(app, ["model", "logs", thin_bundle.repo_id])
+    assert result.exit_code == ExitCode.ERROR, result.output
+    assert "not from `tt serve`" in result.output
+    assert "an earlier run" not in result.output
+
+
+@pytest.mark.fakes_only
 def test_model_logs_thin_bundle_rejects_container_only_flags(runner, thin_bundle):
     result = runner.invoke(app, ["model", "logs", thin_bundle.repo_id, "--profile", "p150"])
     assert result.exit_code == ExitCode.USAGE
@@ -792,9 +808,26 @@ def _tt_model_container(repo: str, profile: str, *, running: bool = True) -> dic
             "org.tenstorrent.tt-model": repo.split("/")[-1],
             "org.tenstorrent.tt-model.repo": repo,
             "org.tenstorrent.tt-model.profile": profile,
+            "org.tenstorrent.tt-model.weights": f"{repo}-weights",
         },
         "State": {"Running": running},
     }
+
+
+@pytest.mark.fakes_only
+def test_model_stop_and_logs_take_the_model_id_a_container_serves(
+    runner, fake_model_manager, fake_docker, isolated_dirs
+):
+    """A container reports its weights repo as the model id; either name reaches it."""
+    set_containers, _ = fake_docker
+    set_containers([_tt_model_container("ns/bundle", "p150x2")])
+    for argv, expected in (
+        (["model", "stop", "ns/bundle-weights"], ["stop", "ns/bundle"]),
+        (["model", "logs", "ns/bundle-weights"], ["logs", "ns/bundle", "--profile", "p150x2"]),
+    ):
+        result = runner.invoke(app, argv)
+        assert result.exit_code == 0, result.output
+        assert json.loads(fake_model_manager.read_text().splitlines()[-1])["argv"] == expected
 
 
 @pytest.mark.fakes_only

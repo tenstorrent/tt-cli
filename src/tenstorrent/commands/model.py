@@ -1043,7 +1043,7 @@ def stop_model(
             if bundle is not None:
                 ModelManagerBackend(
                     appctx.registry, appctx.runner, appctx.config, appctx.output
-                ).stop(_thin_bundle_id(bundle), profile=profile)
+                ).stop(_running_bundle_id(appctx, bundle), profile=profile)
             elif studio_only(model) or _studio_is_serving(appctx, model):
                 # Deployed by studio, so studio stops it (and resets its chips).
                 StudioBackend(
@@ -1194,7 +1194,7 @@ def logs_model(
 def _logs_bundle(appctx, bundle: str, *, follow: bool, since, tail, profile) -> None:
     """Passthrough to `tt-model logs`, which knows only --follow/--profile.
     A v6 thin bundle has no container log: tt shows the serve's own log file."""
-    bundle = _thin_bundle_id(bundle)
+    bundle = _running_bundle_id(appctx, bundle)
     if bundles.is_thin(bundle, offline=True):
         _logs_thin(appctx, bundle, follow=follow, since=since, tail=tail, profile=profile)
         return
@@ -1228,11 +1228,11 @@ def _logs_bundle(appctx, bundle: str, *, follow: bool, since, tail, profile) -> 
         )
 
 
-def _thin_bundle_id(name: str) -> str:
-    """The bundle id of the running thin server `name` names (by bundle or by the
-    model id it serves), else `name` unchanged."""
-    server = bare_metal.server_for(name)
-    return server.repo_id if server else name
+def _running_bundle_id(appctx, name: str) -> str:
+    """The bundle id of the running server `name` names, by bundle id or by the
+    model id it serves (what `tt model check` and /v1/models show); else `name`."""
+    backend = ModelManagerBackend(appctx.registry, appctx.runner, appctx.config, appctx.output)
+    return backend.bundle_serving(name) or name
 
 
 def _logs_thin(appctx, bundle: str, *, follow: bool, since, tail, profile) -> None:
@@ -1247,6 +1247,14 @@ def _logs_thin(appctx, bundle: str, *, follow: bool, since, tail, profile) -> No
     path = ModelManagerBackend(
         appctx.registry, appctx.runner, appctx.config, appctx.output
     ).newest_serve_log(bundle)
+    server = bare_metal.server_for(bundle)
+    if server is not None and (path is None or path.stat().st_mtime < server.started_at):
+        raise TTError(
+            f"{bundle} is running, but not from `tt serve`, so tt has no log of it.",
+            why="Its output goes to the terminal that started it (`tt-model serve`).",
+            next_step=f"Serve it with `tt serve {bundle}` to keep its log.",
+            exit_code=ExitCode.ERROR,
+        )
     if path is None:
         raise TTError(
             f"No logs for {bundle}.",
