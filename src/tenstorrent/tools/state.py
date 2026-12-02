@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import contextlib
+import os
+import tempfile
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -54,6 +56,7 @@ def exclusive_lock(path: Path, *, on_wait: Callable[[], None] | None = None) -> 
 class ToolState:
     def __init__(self, paths: Paths) -> None:
         self._file = paths.state_file
+        self._lock = self._file.with_name(f".{self._file.name}.lock")
 
     def _load(self) -> dict:
         if not self._file.exists():
@@ -75,22 +78,36 @@ class ToolState:
         return {name: self.get(name) for name in self._load()}  # type: ignore[misc]
 
     def record(self, name: str, *, version: str, path: Path) -> InstalledTool:
-        tools = self._load()
-        tools[name] = {
-            "version": version,
-            "path": str(path),
-            "installed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        }
-        doc = tomlkit.document()
-        doc["tools"] = tools
-        self._file.parent.mkdir(parents=True, exist_ok=True)
-        self._file.write_text(tomlkit.dumps(doc))
+        with exclusive_lock(self._lock):
+            tools = self._load()
+            tools[name] = {
+                "version": version,
+                "path": str(path),
+                "installed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+            self._write(tools)
         return self.get(name)  # type: ignore[return-value]
 
     def forget(self, name: str) -> None:
-        tools = self._load()
-        tools.pop(name, None)
+        with exclusive_lock(self._lock):
+            tools = self._load()
+            tools.pop(name, None)
+            self._write(tools)
+
+    def _write(self, tools: dict) -> None:
+        """Replace the file in one rename. Writing it in place let another tt read it
+        truncated, see no tools at all, and write that back with only its own entry;
+        and two tt recording different tools at once each wrote back what they read,
+        dropping the other's entry, hence the lock around every read-change-write."""
         doc = tomlkit.document()
         doc["tools"] = tools
         self._file.parent.mkdir(parents=True, exist_ok=True)
-        self._file.write_text(tomlkit.dumps(doc))
+        fd, tmp = tempfile.mkstemp(dir=self._file.parent, prefix=f".{self._file.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as handle:
+                handle.write(tomlkit.dumps(doc))
+            os.replace(tmp, self._file)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise

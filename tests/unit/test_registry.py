@@ -260,6 +260,30 @@ def test_a_tt_waiting_on_another_install_says_so(registry):
     assert registry._fake_installer.calls == [("tt-inference-server", False)]
 
 
+def test_tool_state_keeps_both_entries_when_two_tt_record_at_once(registry, monkeypatch):
+    """Each record() reads the file, adds its tool and writes it all back; two at once
+    without a lock each wrote back what they read and dropped the other's tool."""
+    import time
+
+    state = ToolState(registry.paths)
+    real_load = ToolState._load
+
+    def slow_load(self):
+        tools = real_load(self)
+        time.sleep(0.2)  # both read before either writes, unless they are serialised
+        return tools
+
+    monkeypatch.setattr(ToolState, "_load", slow_load)
+    path = registry.paths.tool_bin_dir / "x"
+    _run_at_once(
+        lambda: state.record("tacit", version="1", path=path),
+        lambda: state.record("tt-model", version="2", path=path),
+    )
+    monkeypatch.setattr(ToolState, "_load", real_load)
+    assert set(state.all()) == {"tacit", "tt-model"}
+    assert not list(registry.paths.state_file.parent.glob("*.tmp"))  # no temp file left
+
+
 def test_ensure_leaves_env_and_override_resolutions_alone(registry, monkeypatch, tmp_path):
     custom = tmp_path / "my-run.py"
     custom.write_text("")
