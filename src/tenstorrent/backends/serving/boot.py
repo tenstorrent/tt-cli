@@ -78,14 +78,15 @@ class BootResult:
     follow the boot at all — a failure raises instead."""
 
     ready: bool
-    endpoint: str
+    #: the OpenAI /v1 base; None for a co-host group with no vLLM member
+    endpoint: str | None
     container: str | None
     raw_log: Path
     elapsed: float
     #: how readiness was judged, when not by /v1/models (readiness.py)
     check: readiness.ReadyCheck | None = None
-    #: a co-host group's members and the host port each listens on
-    members: dict[str, int | None] = field(default_factory=dict)
+    #: a co-host group's members, as its status endpoint reports them
+    members: dict[str, readiness.CohostMember] = field(default_factory=dict)
 
 
 def report_watched(
@@ -133,8 +134,12 @@ def report_watched(
         payload |= {
             "ready_by": check.how,
             "members": [
-                {"name": member, "url": f"http://127.0.0.1:{port}" if port else None}
-                for member, port in result.members.items()
+                {
+                    "name": member,
+                    "kind": info.kind,
+                    "url": f"http://127.0.0.1:{info.port}" if info.port else None,
+                }
+                for member, info in result.members.items()
             ],
             "status": check.url,
         }
@@ -146,13 +151,16 @@ def report_watched(
 
 def _ready_card(data: dict):
     """The end-of-serve card: where the server is, and what to do with it next.
-    A co-host group lists its members and status endpoint, and a server without
-    the OpenAI API its health URL, instead of the OpenAI client rows."""
+    A co-host group lists its members and status endpoint (and `tt launch` when
+    a member speaks the OpenAI API), and a server without the OpenAI API its
+    health URL, instead of the OpenAI client rows."""
     name = data["model"]
     ready_by = data.get("ready_by")
     if ready_by == readiness.COHOST:
         rows = [(m["name"], m["url"] or "—") for m in data["members"]]
         rows.append(("status", f"curl {data['status']}"))
+        if data["endpoint"]:
+            rows.append(("chat", "tt launch"))
     elif ready_by == readiness.HEALTH:
         rows = [
             ("endpoint", data["health"].removesuffix("/health")),
@@ -281,6 +289,12 @@ def watch_serve(
             )
 
     check, members = _ready_detail(runner, runtime, str(prepare.container))
+    if check is not None and check.how == readiness.COHOST:
+        # The lowest port a group publishes is its first member's, often a plain
+        # HTTP app; the OpenAI endpoint is a vLLM member's, and an app-only group
+        # has none.
+        chat = next((m.port for m in members.values() if m.chat), None)
+        base_url = f"http://127.0.0.1:{chat}/v1" if chat else None
     return BootResult(
         True, base_url, prepare.container, raw_log, time.monotonic() - started,
         check=check, members=members,
@@ -587,17 +601,16 @@ def _answering(
 
 def _ready_detail(
     runner: Runner, runtime: str, container: str
-) -> tuple[readiness.ReadyCheck | None, dict[str, int | None]]:
+) -> tuple[readiness.ReadyCheck | None, dict[str, readiness.CohostMember]]:
     """For a ready server judged other than by /v1/models: its check and, for a
-    co-host group, each member's port (from its status endpoint), for the card."""
+    co-host group, its members (from its status endpoint), for the card."""
     labels = _labels(runner, runtime, container)
     if readiness.how(labels) == readiness.OPENAI:
         return None, {}
     check = readiness.ready_check(labels, _inspect_ports(runner, runtime, container)[1])
     if check is None or check.how != readiness.COHOST:
         return check, {}
-    found = readiness.cohost_members(check.url, timeout_s=_PROBE_TIMEOUT_S) or {}
-    return check, {member: info.port for member, info in found.items()}
+    return check, readiness.cohost_members(check.url, timeout_s=_PROBE_TIMEOUT_S) or {}
 
 
 def _labels(runner: Runner, runtime: str, container: str) -> dict:

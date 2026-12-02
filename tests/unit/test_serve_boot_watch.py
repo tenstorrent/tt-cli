@@ -743,9 +743,28 @@ def test_a_cohost_group_is_ready_when_its_status_reports_every_member(
         logs_linger=5.0, probe_answers=(),
     )
     assert result.ready
-    assert result.endpoint == f"http://127.0.0.1:{status - 3}/v1"
+    assert result.endpoint is None  # every member is an app: no OpenAI endpoint
     assert result.check.how == "cohost"
-    assert result.members == {"whisper": 21010, "s2pro": 21011, "music3": 21012}
+    assert {name: m.port for name, m in result.members.items()} == {
+        "whisper": 21010, "s2pro": 21011, "music3": 21012,
+    }
+
+
+def test_a_cohost_groups_endpoint_is_its_vllm_member_not_its_lowest_port(
+    harness, monkeypatch, answering
+):
+    """The lowest port a group publishes is its first member's; an app there
+    serves no /v1, so the endpoint `tt launch` and --json report is the vLLM one."""
+    status = answering({"members": {
+        "asr": {"kind": "app", "port": 21010, "ready": True},
+        "chat": {"kind": "vllm", "port": 21011, "ready": True},
+    }})
+    result = _tt_model_serve(
+        harness, monkeypatch, labels=COHOST, ports=range(status - 2, status + 1),
+        logs_linger=5.0, probe_answers=(),
+    )
+    assert result.ready
+    assert result.endpoint == "http://127.0.0.1:21011/v1"
 
 
 def test_one_member_answering_v1_models_does_not_make_a_cohost_group_ready(

@@ -158,20 +158,35 @@ def _card_text(data):
 def test_the_ready_card_lists_a_cohost_groups_members_and_its_status():
     text = _card_text({
         "model": "jashansinghTT/cohost-speech-blackhole",
-        "endpoint": "http://127.0.0.1:21010/v1",
+        "endpoint": None,
         "ready_by": "cohost",
         "members": [
-            {"name": "whisper", "url": "http://127.0.0.1:21010"},
-            {"name": "s2pro", "url": "http://127.0.0.1:21011"},
-            {"name": "music3", "url": "http://127.0.0.1:21012"},
+            {"name": "whisper", "kind": "app", "url": "http://127.0.0.1:21010"},
+            {"name": "s2pro", "kind": "app", "url": "http://127.0.0.1:21011"},
+            {"name": "music3", "kind": "app", "url": "http://127.0.0.1:21012"},
         ],
         "status": "http://127.0.0.1:21013/",
     })
     for name, port in (("whisper", 21010), ("s2pro", 21011), ("music3", 21012)):
         assert re.search(rf"{name}\s+http://127\.0\.0\.1:{port}", text), text
     assert "curl http://127.0.0.1:21013/" in text
-    # an OpenAI client is not the way into a group of mixed servers
+    # no member speaks the OpenAI API, so there is nothing for a chat client
     assert "tt launch" not in text and "/models" not in text
+
+
+def test_the_ready_card_offers_tt_launch_for_a_cohost_group_with_a_chat_member():
+    text = _card_text({
+        "model": "ns/cohost-assistant",
+        "endpoint": "http://127.0.0.1:21011/v1",
+        "ready_by": "cohost",
+        "members": [
+            {"name": "asr", "kind": "app", "url": "http://127.0.0.1:21010"},
+            {"name": "chat", "kind": "vllm", "url": "http://127.0.0.1:21011"},
+        ],
+        "status": "http://127.0.0.1:21012/",
+    })
+    assert re.search(r"chat\s+http://127\.0\.0\.1:21011", text), text
+    assert re.search(r"chat\s+tt launch", text), text
 
 
 def test_the_ready_card_for_a_server_without_the_openai_api_points_at_its_health():
