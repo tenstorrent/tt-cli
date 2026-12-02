@@ -29,7 +29,7 @@ from ...modelhub.hub import hf_home_dir, hf_token
 from ...output import OutputManager
 from ...tools.registry import ToolRegistry
 from ...tools.runner import Runner
-from . import boot
+from . import boot, readiness
 from .preparation import ModelManagerPreparation
 
 TOOL = "tt-model"  # the distribution, the command, and the manifest key
@@ -40,6 +40,12 @@ DEFAULT_PORT = 20000
 # tt-model-manager's own container label (container.py: LABEL); every container
 # it starts carries it, and always under docker, never podman.
 _LABEL = "org.tenstorrent.tt-model"
+# A co-host group's status endpoint is local and answers at once when it is up;
+# this runs on every `tt launch` / `tt model check` without --port.
+_STATUS_TIMEOUT_S = 1.5
+# One published host port in `docker ps`'s Ports column, or a run of them: docker
+# collapses consecutive ports, `0.0.0.0:21010-21013->21010-21013/tcp`.
+_PUBLISHED_RE = re.compile(r":(\d+)(?:-(\d+))?->")
 
 
 def looks_like_bundle_id(name: str) -> bool:
@@ -308,24 +314,42 @@ class ModelManagerBackend:
         }
 
     def running_ports(self) -> list[int]:
-        """Host ports tt-model's own containers are published on.
+        """Host ports of tt-model's own containers an OpenAI client can use.
 
         tt-model publishes host:container on the same port number, so `docker ps`
         alone gives it — no `inspect` call needed, unlike the tt-inference-server
         side where the container's own port is fixed and the host port varies.
+        A container publishing consecutive ports shows them as one range there.
+
+        A co-host group publishes one port per member plus a status port, and
+        only its vLLM members speak the OpenAI API: its status endpoint says
+        which those are, and only they are offered. A group whose status endpoint
+        does not answer yet offers nothing — no member is serving then either.
         """
         docker = shutil.which("docker")
         if docker is None:
             return []
         listed = self.runner.capture(
-            [docker, "ps", "--filter", f"label={_LABEL}", "--format", "{{.Ports}}"],
+            [
+                docker, "ps", "--filter", f"label={_LABEL}",
+                "--format", f'{{{{.Label "{readiness.KIND_LABEL}"}}}}\t{{{{.Ports}}}}',
+            ],
             tool="docker",
         )
-        ports = {
-            int(port)
-            for line in listed.stdout.splitlines()
-            for port in re.findall(r":(\d+)->", line)
-        }
+        ports: set[int] = set()
+        for line in listed.stdout.splitlines():
+            kind, _, published = line.rpartition("\t")
+            found = {
+                port
+                for first, last in _PUBLISHED_RE.findall(published)
+                for port in range(int(first), int(last or first) + 1)
+            }
+            check = readiness.ready_check({readiness.KIND_LABEL: kind}, found)
+            if check is None or check.how != readiness.COHOST:
+                ports |= found
+                continue
+            members = readiness.cohost_members(check.url, timeout_s=_STATUS_TIMEOUT_S) or {}
+            ports |= {m.port for m in members.values() if m.chat and m.port in found}
         return sorted(ports)
 
     def running_profiles(self, repo_id: str) -> list[str]:

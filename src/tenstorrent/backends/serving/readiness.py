@@ -11,9 +11,10 @@ forever and a watched `tt serve` waited out its whole timeout:
 
 * `cohost`: several models in one container, one port each, then a status port
   (the highest one the container publishes) whose GET / reports every member,
-  `{"members": {"<name>": {"ready": true, ...}, ...}, ...}`. The group is ready
-  when every member is. Its members mix OpenAI and plain HTTP servers, so the
-  group's openai_compatible label says nothing about readiness.
+  `{"members": {"<name>": {"kind": "vllm", "port": 21010, "ready": true}, ...}, ...}`.
+  The group is ready when every member is. Its members mix OpenAI (`vllm`) and
+  plain HTTP (`app`) servers, so the group's openai_compatible label says nothing
+  about readiness, nor about which of its ports an OpenAI client can use.
 * any other kind labelled `openai_compatible=false` (a diffusion pipeline, a robot
   policy server): GET /health answering 200 is ready.
 
@@ -35,6 +36,10 @@ OPENAI = "openai"
 COHOST = "cohost"
 HEALTH = "health"
 
+#: The co-host member kind that serves the OpenAI API (tt-model's
+#: CohostLauncher.serves_openai); every other kind is a plain HTTP app.
+CHAT_MEMBER = "vllm"
+
 
 @dataclass(frozen=True)
 class ReadyCheck:
@@ -54,6 +59,12 @@ class CohostMember:
 
     ready: bool
     port: int | None
+    kind: str | None = None
+
+    @property
+    def chat(self) -> bool:
+        """Whether an OpenAI client can talk to this member."""
+        return self.kind == CHAT_MEMBER and self.port is not None
 
 
 def how(labels: Mapping[str, str] | None) -> str:
@@ -97,6 +108,7 @@ def cohost_members(status_url: str, *, timeout_s: float) -> dict[str, CohostMemb
             ready=isinstance(info, dict) and info.get("ready") is True,
             port=info.get("port") if isinstance(info, dict) and isinstance(info.get("port"), int)
             else None,
+            kind=str(info["kind"]) if isinstance(info, dict) and info.get("kind") else None,
         )
         for name, info in members.items()
     }

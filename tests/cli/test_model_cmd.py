@@ -2196,6 +2196,37 @@ def test_model_check_with_several_servers_asks_for_a_port(
 
 
 @pytest.mark.fakes_only
+def test_only_a_cohost_groups_vllm_ports_are_offered_to_clients(
+    runner, fake_model_manager, fake_docker, isolated_dirs, monkeypatch, answering
+):
+    """A co-host group publishes a port per member plus its status port, and only
+    a vLLM member speaks the OpenAI API: `tt model check` (and `tt launch`) must
+    find that one server, not refuse with "Several model servers are running"."""
+    monkeypatch.setattr(
+        "tenstorrent.backends.serving.model_manager.shutil.which",
+        lambda name: str(Path(__file__).parent.parent / "fakes" / "bin" / "docker")
+        if name == "docker" else None,
+    )
+    members: dict = {}
+    status = answering({"members": members})  # read on each request
+    chat, asr = status - 2, status - 1  # the status port is the group's highest
+    members["asr"] = {"kind": "app", "port": asr, "ready": True}
+    members["chat"] = {"kind": "vllm", "port": chat, "ready": True}
+    set_containers, _ = fake_docker
+    set_containers([{
+        "Id": "dddddddddddd",
+        "Name": "/tt-model-assistant-p150",
+        "Labels": {"org.tenstorrent.tt-model": "assistant", "tt.model.kind": "cohost"},
+        # docker collapses consecutive ports into one range
+        "Ports": f"0.0.0.0:{chat}-{status}->{chat}-{status}/tcp, "
+                 f"[::]:{chat}-{status}->{chat}-{status}/tcp",
+    }])
+    result = runner.invoke(app, ["model", "check"])
+    assert result.exit_code == 0, result.output
+    assert _last_argv(fake_model_manager) == ["check", "--base-url", f"http://127.0.0.1:{chat}"]
+
+
+@pytest.mark.fakes_only
 def test_model_check_url_strips_a_v1_suffix(runner, fake_model_manager, isolated_dirs):
     assert runner.invoke(
         app, ["model", "check", "--url", "http://box:9000/v1/"]

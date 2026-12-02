@@ -147,14 +147,17 @@ def test_ready_check_without_a_published_port_is_none():
 
 def test_cohost_members_reads_every_members_ready_flag_and_port(answering):
     port = answering({"members": {
-        "a": {"ready": True, "port": 21010}, "b": {"ready": False, "port": 21011}, "c": {},
+        "a": {"kind": "vllm", "ready": True, "port": 21010},
+        "b": {"kind": "app", "ready": False, "port": 21011},
+        "c": {},
     }})
     members = readiness.cohost_members(f"http://127.0.0.1:{port}/", timeout_s=2)
     assert members == {
-        "a": readiness.CohostMember(True, 21010),
-        "b": readiness.CohostMember(False, 21011),
+        "a": readiness.CohostMember(True, 21010, "vllm"),
+        "b": readiness.CohostMember(False, 21011, "app"),
         "c": readiness.CohostMember(False, None),
     }
+    assert [name for name, m in members.items() if m.chat] == ["a"]
 
 
 @pytest.mark.parametrize("body", [{}, {"members": {}}, {"members": []}, ["x"], {"ok": True}])
