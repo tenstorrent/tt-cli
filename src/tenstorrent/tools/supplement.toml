@@ -110,8 +110,10 @@ bin = "tt-bio"
 # flags (commands/bio.py, `_CHIP_FLAG`) as well as on what it prints.
 # 0.49.0 computes with ttnn 0.68.0 (its `tenstorrent` extra pins it exactly), and
 # that wheel's kernels build only with the SFPI compiler it was made with, 7.35.3
-# (ttnn/tt_metal/sfpi-version in the wheel). When this pin moves, read that file in
-# the new wheel: if the version changed, the compiler tt-bio needs changed with it.
+# (ttnn/tt_metal/sfpi-version in the wheel). That is not the SFPI the golden manifest
+# installs system-wide, so tt keeps a copy for tt-bio and links it into this tool's
+# environment (backends/bio/compiler.py). It reads the version, the download and its
+# hash from the wheel, so nothing here changes when a new pin needs another compiler.
 golden_version = "0.49.0"
 # tt-bio requires >=3.10,<3.13 and excludes 3.11 entirely; 3.12 is what upstream
 # tests on (Ubuntu 24.04). Pinned because the uv tool venv is ours to provision.

@@ -133,7 +133,7 @@ access." Air-gapped machines can point `TT_GOLDEN_PATH` at a local `golden.json`
 | Endpoint | Used by |
 |---|---|
 | **PyPI** | Installing `tt`; `uv tool install` of tt-smi/tt-flash/TT-Studio; the daily "newer tt available?" check (one request, 10 s timeout; off with `tt config set update.check false`, `TT_NO_UPDATE_CHECK=1`, or `--offline`) |
-| **GitHub** (`github.com`, release assets) | `golden.json`, `install.sh`, and `git clone` of tt-inference-server and tt-model-manager |
+| **GitHub** (`github.com`, release assets) | `golden.json`, `install.sh`, and `git clone` of tt-inference-server and tt-model-manager; the SFPI compiler release `tt bio` keeps for tt-bio (about 80 MB, once per release; `TT_BIO_SFPI_ARCHIVE=<file>` supplies it on a machine with no route to GitHub) |
 | **Tenstorrent package repositories** | install.sh adds them for tt-kmd, tenstorrent-tools and firmware |
 | **Hugging Face Hub** | `tt model search` / `pull` / `info` (for uninstalled bundles) / `login` / `publish` / `unpublish` / `push`; weights and tokenizers for every serve |
 | **ghcr.io / Docker Hub** | Model images pulled by tt-inference-server, tt-model and TT-Studio; `ghcr.io/open-webui/open-webui:main` and `mintplexlabs/anythingllm:latest` for `tt launch` |
@@ -168,6 +168,7 @@ if you serve several models.
 | Model container images | several GB each; the release spec shares 41 images across 67 models |
 | Model weights | from ~12 GB (Whisper distil-large-v3) to 50 GB and more for a large LLM; cached under `HF_HOME` (default `~/.cache/huggingface`) or `paths.hf_model_cache_directory` |
 | `tt launch` web clients | "a few GB" per container image |
+| tt-bio (`tt bio`) | ~7 GB for its environment, installed on first use; ~490 MB for the SFPI compiler `tt` keeps for it under `~/.local/share/tenstorrent/compilers/` (twice that for a moment while a copy is replaced); weights from about 1 GB to tens of GB per model, under `~/.boltz` and the Hugging Face cache |
 
 A cold first serve also JIT-compiles kernels (around ten minutes); the kernel cache is
 bind-mounted to the host so that cost is paid once per model.

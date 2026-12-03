@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from tenstorrent.backends.bio import compiler
 from tenstorrent.cli import app
 from tenstorrent.commands.bio import GRANT_ENV
 from tenstorrent.commands.bio_notebook import (
@@ -110,6 +111,67 @@ def test_the_notebook_server_inherits_the_chip_grant(
     result = runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb")])
     assert result.exit_code == 0
     assert bio_handoff["env"][GRANT_ENV] == "2,3"
+
+
+def test_the_compiler_is_in_place_before_the_notebook_opens(
+    runner, bio_handoff, bio_docker, bio_chips, bio_env, monkeypatch, tmp_path
+):
+    """The fold cell opens a card, and a notebook cell is the worst place to meet a
+    compiler error: tt settles it before the server starts."""
+    env = bio_env()
+    jupyter = env.venv / "bin" / "jupyter"
+    jupyter.write_text("#!/bin/sh\nexit 0\n")
+    jupyter.chmod(0o755)
+    monkeypatch.setenv(compiler.ARCHIVE_ENV, str(env.archive))
+    bio_chips(4)
+
+    result = runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb")])
+
+    assert result.exit_code == 0
+    assert env.link.is_symlink()
+    assert (env.link / "compiler" / "bin" / "riscv-tt-elf-g++").exists()
+    assert bio_handoff["argv"][0] == str(jupyter)
+
+
+def test_a_notebook_opens_with_the_compiler_still_to_fix_and_says_so(
+    runner, bio_handoff, bio_docker, bio_chips, bio_env, tmp_path
+):
+    """Like a box with no chip free: the notebook is worth opening anyway, to read
+    it or look at an earlier result, and the fold cell is what has to wait."""
+    env = bio_env()
+    jupyter = env.venv / "bin" / "jupyter"
+    jupyter.write_text("#!/bin/sh\nexit 0\n")
+    jupyter.chmod(0o755)
+    bio_chips(4)
+
+    result = runner.invoke(app, ["--offline", "bio", "notebook", "--dir", str(tmp_path / "nb")])
+
+    assert result.exit_code == 0
+    assert bio_handoff["argv"][0] == str(jupyter)
+    text = " ".join(result.output.split())
+    assert "SFPI 7.35.3" in text and "tt bio install-deps" in text
+    assert "--offline forbids downloading it." in text, "the reason, not only the remedy"
+    assert "a fold from the notebook will not get past the compiler" in text
+
+
+def test_notebook_json_reports_and_exits_even_with_the_compiler_still_to_fix(
+    runner, bio_handoff, bio_docker, bio_chips, bio_env, tmp_path
+):
+    import json
+
+    env = bio_env()
+    jupyter = env.venv / "bin" / "jupyter"
+    jupyter.write_text("#!/bin/sh\nexit 0\n")
+    jupyter.chmod(0o755)
+    bio_chips(4)
+
+    result = runner.invoke(
+        app, ["--offline", "bio", "notebook", "--json", "--dir", str(tmp_path / "nb")]
+    )
+
+    assert result.exit_code == 0
+    assert json.loads(result.stdout)["chips"] == [0, 1, 2, 3]
+    assert "argv" not in bio_handoff
 
 
 def test_a_busy_box_still_opens_the_notebook_with_a_warning(

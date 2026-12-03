@@ -15,6 +15,7 @@ import sys
 
 import pytest
 
+from tenstorrent.backends.bio import compiler
 from tenstorrent.cli import app
 from tenstorrent.commands.bio import _CHIP_FLAG, _RFD4_LOCAL_ONLY, GRANT_ENV
 from tenstorrent.errors import ExitCode
@@ -1164,6 +1165,620 @@ def test_status_counts_a_live_tt_bio_lease_as_held(
     payload = json.loads(runner.invoke(app, ["bio", "status", "--json"]).output)
     assert payload["chips"]["held"] == [2]
     assert payload["chips"]["free"] == [0, 1, 3]
+
+
+def test_status_says_nothing_of_a_compiler_before_tt_bio_is_installed(
+    runner, bio_docker, monkeypatch, tmp_path
+):
+    """Which compiler tt-bio needs is written in its ttnn wheel; before the install
+    there is nothing to compare, and a guess would be worse than silence."""
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
+    result = runner.invoke(app, ["bio", "status", "--json"])
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert payload["tool"]["installed"] is False
+    assert payload["compiler"] is None
+    assert "compiler" not in runner.invoke(app, ["bio", "status"]).output
+
+
+@pytest.mark.fakes_only  # a real tt-bio is an environment tt can read
+def test_status_does_not_claim_to_have_checked_a_tt_bio_it_cannot_read(
+    runner, bio_bin, bio_docker
+):
+    payload = json.loads(runner.invoke(app, ["bio", "status", "--json"]).output)
+    assert payload["compiler"]["source"] == "unknown"
+    assert payload["compiler"]["ok"] is None
+    assert "no ttnn package" in payload["compiler"]["why"]
+    assert "not checked" in runner.invoke(app, ["bio", "status"]).output
+
+
+def test_status_names_the_mismatch_and_what_tt_will_do_about_it(
+    runner, bio_env, bio_docker, sfpi_tree, tmp_path
+):
+    """The state a stock QuietBox 2 is in before its first fold."""
+    bio_env()
+    sfpi_tree(tmp_path / "opt-tenstorrent-sfpi", "7.71.0")
+    payload = json.loads(runner.invoke(app, ["bio", "status", "--json"]).output)
+    assert payload["compiler"]["source"] == "system"
+    assert payload["compiler"]["required"] == "7.35.3"
+    assert payload["compiler"]["version"] == "7.71.0"
+    assert payload["compiler"]["ok"] is False
+    assert "tt bio install-deps" in payload["compiler"]["next_step"]
+    text = " ".join(runner.invoke(app, ["bio", "status"]).output.split())
+    assert "system has SFPI 7.71.0, tt-bio needs SFPI 7.35.3" in text
+    assert "before the next run that opens a card, or now with `tt bio install-deps`." in text
+
+
+def _status(runner) -> tuple[dict, str]:
+    payload = json.loads(runner.invoke(app, ["bio", "status", "--json"]).output)
+    return payload["compiler"], _plain(runner.invoke(app, ["bio", "status"]).output)
+
+
+def test_status_words_every_place_the_compiler_can_be(
+    runner, bio_env, bio_docker, sfpi_tree, tmp_path, monkeypatch
+):
+    """One row and at most one sentence of advice, whatever the state."""
+    env = bio_env()
+    system = tmp_path / "opt-tenstorrent-sfpi"
+
+    found, text = _status(runner)
+    assert found["source"] == "missing" and found["safe"] is False
+    assert "none found, tt-bio needs SFPI 7.35.3" in text
+
+    sfpi_tree(system, "7.35.3")
+    found, text = _status(runner)
+    assert (found["source"], found["ok"], found["safe"]) == ("system", True, False)
+    assert "SFPI 7.35.3 (system package)" in text
+    assert "The system package matches today, and `tt update` changes it." in text
+
+    (system / "README.md").unlink()
+    found, text = _status(runner)
+    assert "system compiler, version not stated" in text
+    assert "tt-bio needs SFPI 7.35.3. tt puts its own copy" in text
+    assert "None" not in text
+
+    theirs = sfpi_tree(tmp_path / "theirs", "7.71.0")
+    env.link.symlink_to(theirs)
+    found, text = _status(runner)
+    assert found["source"] == "linked"
+    assert "linked to SFPI 7.71.0, tt-bio needs SFPI 7.35.3" in text
+
+    (theirs / "README.md").unlink()
+    found, text = _status(runner)
+    assert "linked, not tt's copy, version not stated" in text
+    assert "tt-bio needs SFPI 7.35.3. `tt bio install-deps` replaces the link" in text
+
+    env.link.unlink()
+    env.link.symlink_to(sfpi_tree(tmp_path / "right", "7.35.3"))
+    found, text = _status(runner)
+    assert (found["source"], found["safe"], found["next_step"]) == ("linked", True, None)
+    assert "SFPI 7.35.3 (linked, not tt's copy)" in text
+
+    env.link.unlink()
+    sfpi_tree(env.link, "7.71.0")
+    found, text = _status(runner)
+    assert found["source"] == "bundled"
+    assert "SFPI 7.71.0 inside tt-bio's environment, tt-bio needs SFPI 7.35.3" in text
+    # The path is longer than the terminal is wide, and where it folds is layout.
+    assert f"Remove{env.link},thenrun`ttbioinstall-deps`." in text.replace(" ", "")
+
+    (env.link / "README.md").unlink()
+    found, text = _status(runner)
+    assert (found["source"], found["next_step"]) == ("bundled", None)
+    assert "inside tt-bio's environment, version not stated" in text
+
+    monkeypatch.setenv(compiler.RUNTIME_ROOT_ENV, str(tmp_path / "my-tt-metal"))
+    found, text = _status(runner)
+    assert found["source"] == "unknown" and found["ok"] is None
+    assert "not checked (TT_METAL_RUNTIME_ROOT is set" in text
+
+
+def test_status_for_a_tt_bio_tt_did_not_install_says_who_changes_it(
+    runner, bio_env, bio_docker, sfpi_tree, tmp_path
+):
+    bio_env(managed=False)
+    sfpi_tree(tmp_path / "opt-tenstorrent-sfpi", "7.71.0")
+    found, text = _status(runner)
+    assert "system has SFPI 7.71.0, tt-bio needs SFPI 7.35.3" in text
+    assert "`tt bio install-deps` links tt's own copy of SFPI 7.35.3 into this environment" in text
+    assert "before the next run" not in text, "tt does not change it on its own"
+
+
+def test_status_shows_tts_own_copy_once_it_is_in_place(
+    runner, bio_env, bio_docker, monkeypatch
+):
+    env = bio_env()
+    monkeypatch.setenv(compiler.ARCHIVE_ENV, str(env.archive))
+    assert runner.invoke(app, ["bio", "install-deps"]).exit_code == 0
+    payload = json.loads(runner.invoke(app, ["bio", "status", "--json"]).output)
+    assert payload["compiler"]["source"] == "private"
+    assert payload["compiler"]["ok"] is True
+    assert payload["compiler"]["path"] == str(env.link.resolve())
+    assert payload["compiler"]["next_step"] is None
+    text = " ".join(runner.invoke(app, ["bio", "status"]).output.split())
+    assert "SFPI 7.35.3 (tt's own copy)" in text
+    assert "install-deps" not in text
+
+
+def test_status_says_when_tts_own_copy_is_not_the_one_needed(
+    runner, bio_env, bio_docker, sfpi_archive, monkeypatch
+):
+    env = bio_env()
+    monkeypatch.setenv(compiler.ARCHIVE_ENV, str(env.archive))
+    assert runner.invoke(app, ["bio", "install-deps"]).exit_code == 0
+    marker = env.link.resolve().parent / ".verified"
+    kept = marker.read_text()
+
+    marker.unlink()  # an unpack that never finished
+    found, text = _status(runner)
+    assert (found["source"], found["version"], found["ok"]) == ("private", None, False)
+    assert "tt's copy is incomplete, tt-bio needs SFPI 7.35.3" in text
+    assert "before the next run that opens a card" in text
+
+    marker.write_text(kept)
+    _archive, digest = sfpi_archive("7.40.0")
+    env.needs("7.40.0", digest)  # the pin moved to a ttnn built with another release
+    found, text = _status(runner)
+    assert "tt's copy is SFPI 7.35.3, tt-bio needs SFPI 7.40.0" in text
+
+
+# -- the compiler ------------------------------------------------------------------------
+def _compilers(tmp_path):
+    return tmp_path / "data" / "compilers"
+
+
+def test_a_fold_puts_its_compiler_in_place_before_handing_over(
+    runner, bio_env, bio_handoff, bio_docker, bio_chips, monkeypatch, tmp_path
+):
+    """What makes the first fold on a stock QuietBox 2 work: tt-bio's ttnn needs a
+    compiler the system does not have, and tt links its own copy in first."""
+    env = bio_env()
+    monkeypatch.setenv(compiler.ARCHIVE_ENV, str(env.archive))
+    bio_chips(4)
+
+    result = runner.invoke(app, ["bio", "predict", "prot.yaml"])
+
+    assert result.exit_code == 0
+    assert "Compiler for tt-bio's kernels in place (SFPI 7.35.3" in result.output
+    assert env.link.resolve() == (_compilers(tmp_path) / "sfpi-7.35.3" / "sfpi").resolve()
+    assert bio_handoff["argv"][:3] == [str(env.binary), "predict", "prot.yaml"]
+    assert bio_handoff["argv"][-2:] == ["--devices", "0,1,2,3"]
+
+
+def test_the_second_fold_says_nothing_about_the_compiler(
+    runner, bio_env, bio_handoff, bio_docker, bio_chips, monkeypatch
+):
+    env = bio_env()
+    monkeypatch.setenv(compiler.ARCHIVE_ENV, str(env.archive))
+    bio_chips(4)
+    runner.invoke(app, ["bio", "predict", "prot.yaml"])
+    monkeypatch.delenv(compiler.ARCHIVE_ENV)
+
+    result = runner.invoke(app, ["bio", "predict", "prot.yaml"])
+
+    assert result.exit_code == 0
+    assert "ompiler" not in result.output
+
+
+def test_a_fold_that_cannot_get_its_compiler_stops_with_the_fix(
+    runner, bio_env, bio_handoff, bio_docker, bio_chips, sfpi_tree, tmp_path
+):
+    """Short, and before tt-bio starts: the alternative is its ~80-line traceback
+    from inside the kernel build, which names neither the cause nor the fix."""
+    bio_env()
+    sfpi_tree(tmp_path / "opt-tenstorrent-sfpi", "7.71.0")
+    bio_chips(4)
+
+    result = runner.invoke(app, ["--offline", "bio", "predict", "prot.yaml"])
+
+    assert result.exit_code == ExitCode.OFFLINE
+    assert "argv" not in bio_handoff, "tt-bio must not be started"
+    assert "SFPI 7.35.3" in result.output
+    assert "tt bio install-deps" in " ".join(result.output.split())
+    assert "Traceback" not in result.output
+
+
+def test_a_system_compiler_that_matches_is_never_a_reason_to_stop_a_fold(
+    runner, bio_env, bio_handoff, bio_docker, bio_chips, sfpi_tree, tmp_path
+):
+    """The box of someone who ran `tt-bio install-deps`, offline: the fold works
+    today, so it runs, and tt says what is not protected."""
+    bio_env()
+    sfpi_tree(tmp_path / "opt-tenstorrent-sfpi", "7.35.3")
+    bio_chips(4)
+
+    result = runner.invoke(app, ["--offline", "bio", "predict", "prot.yaml"])
+
+    assert result.exit_code == 0
+    assert "argv" in bio_handoff
+    text = " ".join(result.output.split())
+    assert "Using the system SFPI 7.35.3 for this run" in text
+    assert "`tt update` can change the system one" in text
+
+
+def test_a_fold_with_a_tt_bio_tt_did_not_install_is_stopped_not_repaired(
+    runner, bio_env, bio_handoff, bio_docker, bio_chips, sfpi_tree, monkeypatch, tmp_path
+):
+    env = bio_env(managed=False)
+    monkeypatch.setenv(compiler.ARCHIVE_ENV, str(env.archive))
+    sfpi_tree(tmp_path / "opt-tenstorrent-sfpi", "7.71.0")
+    bio_chips(4)
+
+    result = runner.invoke(app, ["bio", "predict", "prot.yaml"])
+
+    assert result.exit_code == ExitCode.TOOL_FAILED
+    assert "argv" not in bio_handoff
+    text = _plain(result.output)
+    assert "a run would use SFPI 7.71.0" in text
+    assert "`tt bio install-deps` links tt's own copy of SFPI 7.35.3 into that environment" in text
+    assert not env.link.is_symlink() and not _compilers(tmp_path).exists()
+
+    assert runner.invoke(app, ["bio", "install-deps"]).exit_code == 0
+    assert env.link.is_symlink()
+    assert runner.invoke(app, ["bio", "predict", "prot.yaml"]).exit_code == 0
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["weights"],
+        ["preflight", "boltz2"],
+        ["score", "fold.cif"],
+        ["predict", "prot.yaml", "--accelerator", "cpu"],
+        ["predict", "prot.yaml", "--controller", "http://qb2:8000"],
+        ["run", "train", "--model", "rfd4", "--dry-run"],
+    ],
+)
+def test_a_run_that_opens_no_card_is_not_made_to_wait_for_a_compiler(
+    runner, bio_env, bio_handoff, bio_docker, bio_chips, tmp_path, argv
+):
+    bio_env()
+    bio_chips(4)
+    result = runner.invoke(app, ["--offline", "bio", *argv])
+    assert result.exit_code == 0
+    assert "argv" in bio_handoff
+    assert not _compilers(tmp_path).exists()
+
+
+def test_a_box_with_no_cards_is_not_made_to_download_a_compiler(
+    runner, bio_env, bio_handoff, bio_docker, tmp_path
+):
+    """Nothing will be compiled, so tt-bio's own "no devices" is the error to see."""
+    bio_env()
+    result = runner.invoke(app, ["--offline", "bio", "predict", "prot.yaml"])
+    assert result.exit_code == 0
+    assert "argv" in bio_handoff
+    assert not _compilers(tmp_path).exists()
+
+
+def test_run_checks_the_compiler_for_a_device_command_too(
+    runner, bio_env, bio_handoff, bio_docker, bio_chips, monkeypatch
+):
+    env = bio_env()
+    monkeypatch.setenv(compiler.ARCHIVE_ENV, str(env.archive))
+    bio_chips(2)
+    result = runner.invoke(app, ["bio", "run", "warmup", "--model", "boltz2"])
+    assert result.exit_code == 0
+    assert env.link.is_symlink()
+    assert bio_handoff["argv"][1:] == ["warmup", "--model", "boltz2"]
+
+
+def test_preflight_says_what_the_first_run_will_do_about_the_compiler(
+    runner, bio_env, bio_handoff, bio_docker, bio_chips, sfpi_tree, tmp_path
+):
+    """tt-bio's preflight cannot know the compiler is tt's to keep, so tt adds the
+    one line it is missing, and a check stays a check: nothing is fetched."""
+    bio_env()
+    sfpi_tree(tmp_path / "opt-tenstorrent-sfpi", "7.71.0")
+    bio_chips(4)
+
+    result = runner.invoke(app, ["bio", "preflight", "boltz2"])
+
+    assert result.exit_code == 0
+    text = " ".join(result.output.split())
+    assert "Compiler: system has SFPI 7.71.0, tt-bio needs SFPI 7.35.3." in text
+    assert "tt bio install-deps" in text
+    assert bio_handoff["argv"][1:] == ["preflight", "boltz2"]
+    assert not _compilers(tmp_path).exists()
+
+
+def test_preflight_download_fetches_the_compiler_with_the_weights(
+    runner, bio_env, bio_handoff, bio_docker, bio_chips, monkeypatch
+):
+    """`--download` is how a machine is made ready ahead of time (before going
+    offline, say), and a fold needs the compiler as much as the weights."""
+    env = bio_env()
+    monkeypatch.setenv(compiler.ARCHIVE_ENV, str(env.archive))
+    bio_chips(4)
+
+    result = runner.invoke(app, ["bio", "preflight", "boltz2", "--download"])
+
+    assert result.exit_code == 0
+    assert env.link.is_symlink()
+    assert bio_handoff["argv"][1:] == ["preflight", "boltz2", "--download"]
+
+    again = runner.invoke(app, ["bio", "preflight", "boltz2"])
+    assert "Compiler" not in again.output, "nothing to say once it is in place"
+
+
+def test_weights_download_fetches_the_compiler_too(
+    runner, bio_env, bio_handoff, bio_docker, bio_chips, monkeypatch, tmp_path
+):
+    """The other spelling tt-bio has for getting a machine ready. Listing the
+    weights is only a look, and fetches nothing."""
+    env = bio_env()
+    monkeypatch.setenv(compiler.ARCHIVE_ENV, str(env.archive))
+    bio_chips(4)
+
+    assert runner.invoke(app, ["bio", "weights"]).exit_code == 0
+    assert not _compilers(tmp_path).exists()
+
+    result = runner.invoke(app, ["bio", "weights", "--download", "boltz2"])
+
+    assert result.exit_code == 0
+    assert env.link.is_symlink()
+    assert bio_handoff["argv"][1:] == ["weights", "--download", "boltz2"]
+    assert bio_handoff["env"].get("TT_BIO_LEASE_CARDS") is None, "it opens no card"
+
+
+@pytest.mark.parametrize("command", ["preflight", "weights"])
+@pytest.mark.parametrize("managed", [True, False], ids=["tt's own tt-bio", "someone's tt-bio"])
+def test_a_download_is_never_stopped_by_a_compiler_tt_cannot_set_up(
+    runner, bio_env, bio_handoff, bio_docker, bio_chips, sfpi_tree, tmp_path, command, managed
+):
+    """It opens no card, so the compiler is no reason to keep the weights from being
+    fetched. tt says what is wrong with the compiler and hands over."""
+    bio_env(managed=managed)
+    sfpi_tree(tmp_path / "opt-tenstorrent-sfpi", "7.71.0")
+    bio_chips(4)
+
+    result = runner.invoke(app, ["--offline", "bio", command, "boltz2", "--download"])
+
+    assert result.exit_code == 0, result.output
+    assert bio_handoff["argv"][1:] == [command, "boltz2", "--download"]
+    text = _plain(result.output)
+    assert "warning:" in text and "SFPI 7.35.3" in text and "tt bio install-deps" in text
+    if managed:
+        assert "--offline forbids downloading it." in text
+    else:
+        assert "a run would use SFPI 7.71.0" in text
+    assert "Until then folds use the system compiler" not in text, "this one would not work"
+
+
+def test_a_failed_download_step_says_when_folds_work_meanwhile(
+    runner, bio_env, bio_handoff, bio_docker, bio_chips, sfpi_tree, tmp_path
+):
+    bio_env()
+    sfpi_tree(tmp_path / "opt-tenstorrent-sfpi", "7.35.3")
+    bio_chips(4)
+    result = runner.invoke(app, ["--offline", "bio", "preflight", "boltz2", "--download"])
+    assert result.exit_code == 0
+    text = _plain(result.output)
+    assert "Until then folds use the system compiler, which `tt update` can change." in text
+    assert "for this run" not in text, "there is no run"
+
+
+@pytest.mark.parametrize(
+    ("argv", "forwarded"),
+    [
+        (["predict"], ["predict"]),
+        (["design"], ["design"]),
+        (["embed"], ["embed"]),
+        (["affinity"], ["affinity"]),
+        (["dock"], ["dock"]),
+        (["saprot"], ["saprot"]),
+        (["run", "predict"], ["predict"]),
+        # Past `--`, where tt's own parser leaves an option for tt-bio to read.
+        (["predict", "--", "--help"], ["predict", "--help"]),
+        (["run", "gen", "run", "--", "-h"], ["gen", "run", "-h"]),
+    ],
+    ids=lambda value: " ".join(value),
+)
+def test_a_command_that_only_prints_gets_tt_bios_own_words_first(
+    runner, bio_env, bio_handoff, bio_docker, bio_chips, bio_container_on, tmp_path, argv,
+    forwarded,
+):
+    """Typed bare, these are a usage error in tt-bio, and `--help` is help: neither
+    opens a card. The first thing a new user types must not cost a download, nor
+    be answered with a busy chip or a compiler error in place of the usage text."""
+    bio_env()
+    bio_chips(2)
+    bio_docker(bio_container_on(0), bio_container_on(1))  # nothing free, and no compiler
+
+    result = runner.invoke(app, ["--offline", "bio", *argv])
+
+    assert result.exit_code == 0, result.output
+    assert bio_handoff["argv"][1:] == forwarded
+    assert bio_handoff["env"].get("TT_BIO_LEASE_CARDS") is None
+    assert not _compilers(tmp_path).exists()
+    assert "ompiler" not in result.output and "in use" not in result.output
+
+
+# -- install-deps ------------------------------------------------------------------------
+def test_install_deps_sets_the_compiler_up_and_says_what_it_did(
+    runner, bio_env, bio_handoff, bio_docker, monkeypatch, tmp_path
+):
+    env = bio_env()
+    monkeypatch.setenv(compiler.ARCHIVE_ENV, str(env.archive))
+
+    result = runner.invoke(app, ["bio", "install-deps"])
+
+    assert result.exit_code == 0
+    assert "argv" not in bio_handoff, "this is tt's own work, not a hand-off"
+    assert env.link.resolve() == (_compilers(tmp_path) / "sfpi-7.35.3" / "sfpi").resolve()
+    text = " ".join(result.output.split())
+    assert "SFPI 7.35.3" in text and "Nothing system-wide was changed" in text
+
+    again = runner.invoke(app, ["bio", "install-deps", "--json"])
+    assert again.exit_code == 0
+    payload = json.loads(again.output)
+    assert payload["compiler"]["source"] == "private"
+    assert payload["compiler"]["ok"] is True
+    assert payload["tool"]["path"] == str(env.binary)
+
+
+def test_install_deps_keeps_stdout_for_json_while_it_fetches(
+    runner, bio_env, bio_docker, monkeypatch
+):
+    """The first call is the one that downloads and unpacks; a script reading its
+    stdout must still get one JSON document and nothing else."""
+    env = bio_env()
+    monkeypatch.setenv(compiler.ARCHIVE_ENV, str(env.archive))
+    result = runner.invoke(app, ["bio", "install-deps", "--json"])
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert payload["compiler"]["source"] == "private" and payload["compiler"]["safe"] is True
+    assert env.link.is_symlink()
+
+
+def test_install_deps_force_fetches_the_compiler_again(runner, bio_env, bio_docker, monkeypatch):
+    env = bio_env()
+    monkeypatch.setenv(compiler.ARCHIVE_ENV, str(env.archive))
+    assert runner.invoke(app, ["bio", "install-deps"]).exit_code == 0
+    marker = env.link.resolve().parent / ".verified"
+    first = marker.stat().st_ino
+
+    quiet = runner.invoke(app, ["bio", "install-deps"])
+    assert "in place" in quiet.output and marker.stat().st_ino == first
+
+    for argv in (["bio", "install-deps", "--force"], ["bio", "run", "install-deps", "--force"]):
+        before = marker.stat().st_ino
+        assert runner.invoke(app, argv).exit_code == 0
+        assert marker.stat().st_ino != before, argv
+
+
+def test_run_install_deps_refuses_tt_bios_options_instead_of_dropping_them(
+    runner, bio_env, bio_handoff, bio_docker
+):
+    bio_env()
+    result = runner.invoke(app, ["bio", "run", "install-deps", "--yes"])
+    assert result.exit_code == ExitCode.USAGE
+    assert "argv" not in bio_handoff
+    text = " ".join(result.output.split())
+    assert "does not take --yes" in text and "tt bio install-deps --help" in text
+
+
+def test_run_install_deps_takes_what_install_deps_takes(
+    runner, bio_env, bio_handoff, bio_docker, monkeypatch
+):
+    """It points at `tt bio install-deps --help`, so what that lists has to work."""
+    env = bio_env()
+    monkeypatch.setenv(compiler.ARCHIVE_ENV, str(env.archive))
+
+    result = runner.invoke(app, ["bio", "run", "install-deps", "--json"])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["compiler"]["source"] == "private" and payload["replaced_link_to"] is None
+
+    for flag in ("--quiet", "-q"):
+        quiet = runner.invoke(app, ["bio", "run", "install-deps", flag])
+        assert quiet.exit_code == 0 and quiet.stdout.strip() == "", flag
+    for flag in ("--verbose", "-v", "--no-color"):
+        said = runner.invoke(app, ["bio", "run", "install-deps", flag, "--force"])
+        assert said.exit_code == 0 and "in place" in said.output, flag
+    assert "argv" not in bio_handoff
+
+
+def test_install_deps_says_so_when_tt_bio_carries_its_own_compiler(
+    runner, bio_env, bio_docker, sfpi_tree
+):
+    env = bio_env()
+    sfpi_tree(env.link, "7.35.3")
+    result = runner.invoke(app, ["bio", "install-deps"])
+    assert result.exit_code == 0
+    text = " ".join(result.output.split())
+    assert "tt-bio's environment has a compiler of its own" in text
+    assert "ttnn uses that one whatever tt links, so tt left it as it is." in text
+
+    forced = " ".join(runner.invoke(app, ["bio", "install-deps", "--force"]).output.split())
+    assert "tt left it as it is and fetched nothing." in forced
+
+
+def test_install_deps_leaves_a_link_to_the_right_compiler_and_says_how_to_replace_it(
+    runner, bio_env, bio_docker, sfpi_tree, monkeypatch, tmp_path
+):
+    env = bio_env()
+    monkeypatch.setenv(compiler.ARCHIVE_ENV, str(env.archive))
+    theirs = sfpi_tree(tmp_path / "my-sfpi", "7.35.3")
+    env.link.symlink_to(theirs)
+
+    left = _plain(runner.invoke(app, ["bio", "install-deps"]).output)
+    assert "linked to a compiler tt does not keep" in left
+    assert "tt left it as it is; `--force` replaces the link with tt's own copy." in left
+    assert env.link.resolve() == theirs
+
+    result = runner.invoke(app, ["bio", "install-deps", "--force", "--json"])
+    payload = json.loads(result.stdout)
+    assert payload["compiler"]["source"] == "private"
+    assert payload["replaced_link_to"] == str(theirs)
+    env.link.unlink()
+    env.link.symlink_to(theirs)
+    replaced = runner.invoke(app, ["bio", "install-deps", "--force"]).output
+    assert "takes the place of a link to" in _plain(replaced)
+    assert (theirs / "README.md").exists(), "and what it pointed at is untouched"
+
+
+def test_run_install_deps_is_tts_version_and_never_tt_bios_sudo_installer(
+    runner, bio_env, bio_handoff, bio_docker, monkeypatch
+):
+    """tt-bio's `install-deps` downgrades the system SFPI package with sudo, which is
+    the package `tt update` manages. The spelling people already know must not do
+    that through tt."""
+    env = bio_env()
+    monkeypatch.setenv(compiler.ARCHIVE_ENV, str(env.archive))
+
+    result = runner.invoke(app, ["bio", "run", "install-deps"])
+
+    assert result.exit_code == 0
+    assert "argv" not in bio_handoff
+    assert env.link.is_symlink()
+    assert "Nothing system-wide was changed" in " ".join(result.output.split())
+
+
+def test_install_deps_for_a_tt_bio_tt_cannot_read_says_so_and_changes_nothing(
+    runner, bio_bin, bio_handoff, bio_docker, tmp_path
+):
+    result = runner.invoke(app, ["bio", "install-deps"])
+    assert result.exit_code == ExitCode.UNSUPPORTED
+    assert "argv" not in bio_handoff
+    text = _plain(result.output)
+    assert "tt did not set up a compiler for this tt-bio" in text
+    # Not tt-bio's own installer: that is the system-wide change this command replaces.
+    assert "sudo" not in text and "tt-bio install-deps" not in text
+    assert not _compilers(tmp_path).exists()
+
+
+def test_install_deps_says_what_stands_in_its_way_and_how_to_move_it(
+    runner, bio_env, bio_docker, monkeypatch, tmp_path
+):
+    """Each reason tt checks nothing has its own way on."""
+    env = bio_env()
+    monkeypatch.setenv(compiler.ARCHIVE_ENV, str(env.archive))
+    monkeypatch.setenv(compiler.RUNTIME_ROOT_ENV, str(tmp_path / "my-tt-metal"))
+
+    result = runner.invoke(app, ["bio", "install-deps", "--json"])
+
+    assert result.exit_code == ExitCode.UNSUPPORTED
+    error = json.loads(result.output)["error"]
+    assert error["reason"] == "bio.compiler.not_checked"
+    assert "TT_METAL_RUNTIME_ROOT is set" in error["why"]
+    assert error["next_step"].startswith("Unset TT_METAL_RUNTIME_ROOT")
+    assert not env.link.is_symlink()
+
+    monkeypatch.delenv(compiler.RUNTIME_ROOT_ENV)
+    monkeypatch.setenv(compiler.CHECK_ENV, "off")
+    switched_off = runner.invoke(app, ["bio", "install-deps", "--json"])
+    assert "Unset TT_BIO_SFPI_CHECK" in json.loads(switched_off.output)["error"]["next_step"]
+
+
+def test_install_deps_offline_with_nothing_fetched_is_an_offline_error(
+    runner, bio_env, bio_docker
+):
+    bio_env()
+    result = runner.invoke(app, ["--offline", "bio", "install-deps"])
+    assert result.exit_code == ExitCode.OFFLINE
+    assert "TT_BIO_SFPI_ARCHIVE" in " ".join(result.output.split())
 
 
 def test_bio_is_listed_in_help(runner):

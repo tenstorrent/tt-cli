@@ -177,6 +177,7 @@ tt bio embed proteins.fasta --model esmc-600m   # protein embeddings
 tt bio affinity ligands/                        # binding affinity for a folder of ligands
 tt bio dock receptor.pdb --ligand CCO           # dock a small molecule and rank the poses
 tt bio run evaluate --help                      # any other tt-bio command, forwarded as-is
+tt bio install-deps                             # the compiler its kernels need (no sudo)
 ```
 
 If you have not used tt-bio before, start with the notebook rather than the flags:
@@ -223,6 +224,32 @@ leaves nothing behind that blocks a chip.
 
 If `tt` cannot reach a container runtime it grants nothing and tt-bio behaves exactly as it does
 standalone — a chip that could not be checked is never handed out.
+
+**The compiler.** tt-bio compiles the code that runs on a chip when it opens one, and that code
+builds only with the exact SFPI release its `ttnn` was made with, which is not the one
+`tt update` installs system-wide. So `tt` keeps its own copy for tt-bio: before the first run
+that opens a chip it downloads the release that tt-bio's `ttnn` wheel names, checks it against
+the hash in the wheel, and unpacks it under `~/.local/share/tenstorrent/compilers/` (about
+80 MB to download, 490 MB on disk, a few seconds). No sudo, and the system SFPI package is
+never touched, so `tt update` and `tt bio` cannot undo each other. `tt bio status` shows which
+compiler a fold would use, and `tt bio install-deps` sets it up ahead of time or repairs it
+(it counts the files and bytes of tt's copy and fetches it again if any are gone; `--force`
+fetches it again regardless). `tt bio preflight <model> --download` and
+`tt bio weights --download` fetch it along with the weights, and `tt update` does the same for
+the tt-bio it installed. `tt bio run install-deps` is `tt bio install-deps`: tt-bio's own
+`install-deps` downgrades the system package with sudo, and `tt` does not run it. On a machine
+with no route to GitHub, download the archive the error names on another machine and run
+`TT_BIO_SFPI_ARCHIVE=<file> tt bio install-deps`.
+
+Three limits on what `tt` does unasked. A compiler that already works never stops a run or
+holds one up: if the system package happens to be the right release and `tt` cannot make its
+own copy (offline, say), the run uses the system one and says so, and `tt` leaves it a few
+hours before trying again. Only a run that opens a chip is ever stopped over the compiler: a
+download, a check or a command typed with nothing after it goes to tt-bio as it is. And `tt`
+changes only the tt-bio it installed: with a tt-bio of your own (`TT_TOOL_BIN_TT_BIO`, or a
+`tools.override`) a run is checked and, if its compiler is wrong, stopped with the reason, and
+`tt bio install-deps` is what links `tt`'s copy into it. `TT_BIO_SFPI_CHECK=off` turns the
+check off, for trying another compiler on purpose.
 
 ## Configuration
 

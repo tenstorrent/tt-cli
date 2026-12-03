@@ -425,6 +425,50 @@ class InstallerBackend:
         ran = self.apply_system(offline=offline, version=version, force=force)
         return dataclasses.replace(result, installer_ran=ran)
 
+    def _after_install(self, name: str, *, offline: bool) -> None:
+        """What a tool needs beyond its environment before it can run.
+
+        Only tt-bio has anything: its kernels build with the SFPI release its ttnn
+        wheel names, and a pin that moved to another ttnn may name another one.
+        Fetching it here is what lets the first fold after an update run without
+        the network. It runs for a tt-bio that was already at the pin as well: the
+        update is about to converge the system SFPI package, which such a tt-bio
+        may have been compiling with until now, and this is the last moment tt is
+        known to have a network.
+
+        A failure is a warning, never a failed update: `tt bio` tries again before
+        the next run and says what is wrong if it still cannot.
+        """
+        if name != "tt-bio":
+            return
+        from rich.markup import escape
+
+        from .bio import compiler
+        from .serving import chips
+
+        if not chips.all_ids():
+            return  # no card on this machine, so nothing will be compiled
+        try:
+            binary = self.registry.resolve(name)
+            if not compiler.managed(self.paths, binary):
+                return  # someone's own tt-bio: theirs to set up, or to ask tt to
+            compiler.ensure(self.paths, binary, ui=self.output.ui, offline=offline, ahead=True)
+        except TTError as err:
+            # The step's own words: it knows whether trying again can help.
+            self.output.warn(
+                escape(
+                    "tt-bio is installed, but tt's own copy of its compiler is not set "
+                    f"up. {compiler.in_a_line(err)} `tt bio` tries again before the next run."
+                )
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.output.warn(
+                escape(
+                    "tt-bio is installed, but tt could not look at its compiler "
+                    f"({exc}). `tt bio status` shows what a run would use."
+                )
+            )
+
     def apply_tools(self, plan: UpdatePlan, *, offline: bool = False) -> UpdateResult:
         """Install or upgrade the managed tools, one step per plan item.
 
@@ -458,6 +502,7 @@ class InstallerBackend:
                 # Routine: the phase line is the confirmation. `-v` unfolds it.
                 if ui.show_detail():
                     ui.note(f"{item.name} {item.current} is up to date", marker="✓")
+                self._after_install(item.name, offline=offline)
                 continue
             spec = self.registry.spec(item.name)
             # The error is carried out of the block rather than handled inside it:
@@ -477,6 +522,7 @@ class InstallerBackend:
                 self.output.warn(f"{item.name} was not updated: {error.what}")
                 continue
             updated.append(item.name)
+            self._after_install(item.name, offline=offline)
         return UpdateResult(
             updated=updated,
             up_to_date=up_to_date,

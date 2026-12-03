@@ -38,6 +38,13 @@ carry. The two agree where the kernel numbered the nodes in PCI order, as on the
 QuietBox 2 this was written on. tt-bio's own notes record machines where they do not
 (a Galaxy, and one four-card box), and there tt would withhold the wrong chip: nothing
 here maps one numbering onto the other.
+
+The other thing tt owns is the compiler. tt-bio's kernels build only with the exact
+SFPI release its ttnn wheel was made with, and the system-wide SFPI is the one
+`tt update` moves. So before a run that opens a card tt makes sure its own copy of
+that release is linked into tt-bio's environment (`backends/bio/compiler.py`), and
+`tt bio install-deps` does the same on request, in place of tt-bio's installer that
+changes the system package with sudo.
 """
 
 from __future__ import annotations
@@ -47,6 +54,7 @@ from pathlib import Path
 
 import typer
 
+from ..backends.bio import compiler
 from ..backends.serving import chips
 from ..cli import NoColorFlag, QuietFlag, VerboseFlag, handle_tt_errors
 from ..context import AppContext, get_app_context
@@ -119,6 +127,9 @@ _RFD4_LOCAL_ONLY = frozenset(
 )
 # `tt-bio train` spellings that answer and exit without opening a device.
 _TRAIN_NO_DEVICE = frozenset({"--dry-run", "--help-all", "--show-recipe", "--list-objectives"})
+# The commands tt-bio refuses when nothing follows them: each needs an input. Typed
+# bare, one of these should get tt-bio's usage text, not a chip grant and a compiler.
+_NEEDS_INPUT = frozenset({"predict", "design", "embed", "affinity", "dock", "saprot"})
 # The steps of BoltzGen's CLI (`gen`) that open a card; configure, download, check and
 # merge do not.
 _GEN_DEVICE_STEPS = ("run", "execute")
@@ -259,11 +270,17 @@ def _opens_a_card(command: str, args: list[str]) -> bool:
     (which is the process holding the chips, so "every chip is busy" is the normal
     state, not a reason to refuse), a CPU or GPU run, a controller with no workers of
     its own, a dock that only writes the seed conformer, the training flags that
-    answer and exit, and the BoltzGen steps that only prepare or check.
+    answer and exit, and the BoltzGen steps that only prepare or check. Nor does a
+    request for help, or a command typed with nothing after it that needs an input
+    (a usage error in tt-bio): those print and exit.
     """
     if command not in _DEVICE_COMMANDS:
         return False
     if command == "gen" and (not args or args[0] not in _GEN_DEVICE_STEPS):
+        return False
+    if command in _NEEDS_INPUT and not args:
+        return False
+    if "--help" in args or (command == "gen" and "-h" in args):
         return False
     # tt-bio tests the value for truth, so `--controller ""` (an unset variable in a
     # script) is a local run that opens cards, not a submission. BoltzGen's `execute`
@@ -663,6 +680,200 @@ def _grant(
     return [*args, *spelled], {GRANT_ENV: _listed(chosen)}
 
 
+def _ready_compiler(appctx: AppContext, binary: Path, *, session: bool = False) -> None:
+    """Before a run that opens a card: the compiler its kernels are built with.
+
+    Usually a no-op. The first time (and after tt-bio is reinstalled, or the pin
+    moves to a ttnn built with another release) it fetches or re-links tt's copy;
+    when the run would die inside the compiler, it stops here with the reason,
+    instead of ~80 lines of traceback from inside the kernel build a few seconds in.
+
+    `session` is the notebook: worth opening with the compiler still to fix, as it
+    is with no chip free, so the problem is said and the notebook opens.
+    """
+    if not chips.all_ids():
+        # No card, so nothing will be compiled: tt-bio's own "no devices" is the
+        # error to show, not a download in front of it.
+        return
+    try:
+        compiler.ensure(appctx.paths, binary, ui=appctx.output.ui, offline=appctx.offline)
+    except TTError as err:
+        if not session:
+            raise
+        appctx.output.warn(
+            _plain(compiler.in_a_line(err))
+            + " Until that is fixed, a fold from the notebook will not get past the compiler."
+        )
+
+
+def _plain(text: str) -> str:
+    """`text` for `output.warn`, which reads markup: a path is not markup."""
+    from rich.markup import escape
+
+    return escape(text)
+
+
+def _preflight_compiler(appctx: AppContext, binary: Path, args: list[str]) -> None:
+    """`preflight` asks "can this machine run it right now?", and tt-bio cannot answer
+    for the compiler, because keeping it is tt's job. So tt answers that part:
+    `--download` means "fetch what is missing", which includes the compiler (the
+    same word on `weights` gets the same); a plain check says what the first run
+    will do, and changes nothing.
+
+    None of these opens a card, so nothing here stops one: a compiler tt cannot
+    set up is said, and tt-bio's own check or download goes ahead.
+    """
+    if not chips.all_ids():
+        return
+    if "--download" in args:
+        try:
+            compiler.ensure(
+                appctx.paths, binary, ui=appctx.output.ui, offline=appctx.offline, ahead=True
+            )
+        except TTError as err:
+            state = compiler.inspect(appctx.paths, binary)
+            appctx.output.warn(_plain(compiler.in_a_line(err, state)))
+        return
+    state = compiler.inspect(appctx.paths, binary)
+    summary, advice = _compiler_summary(state, compiler.managed(appctx.paths, binary))
+    if advice:
+        appctx.output.ui.note(f"Compiler: {summary}. {advice}")
+
+
+def _compiler_summary(state: compiler.State, managed: bool = True) -> tuple[str, str | None]:
+    """What a fold would compile with, in a few words, and the one thing to know or
+    do when that is not a safe copy of the release tt-bio needs (else None).
+
+    `managed` is whether tt installed this tt-bio: tt repairs its own before a run,
+    and changes someone else's only when asked.
+    """
+    if not state.known:
+        return f"not checked ({state.why or 'tt cannot read this tt-bio'})", None
+    need = f"SFPI {state.required}"
+    needs = f"tt-bio needs {need}"
+    have = f"SFPI {state.version}" if state.version else None
+    fetch = (
+        f"tt puts its own copy of {need} in place before the next run that opens a card, "
+        f"or now with `{compiler.REPAIR_COMMAND}`."
+        if managed
+        else f"`{compiler.REPAIR_COMMAND}` links tt's own copy of {need} into this "
+        "environment; tt does not change a tt-bio it did not install unless asked."
+    )
+    if state.source == "private":
+        if state.ok:
+            return f"{need} (tt's own copy)", None
+        return f"tt's copy is {have or 'incomplete'}, {needs}", fetch
+    if state.source == "bundled":
+        if state.ok:
+            return f"{need} (inside tt-bio's environment)", None
+        if state.unverified:
+            return "inside tt-bio's environment, version not stated", None
+        return (
+            f"{have} inside tt-bio's environment, {needs}",
+            f"Remove {state.path}, then run `{compiler.REPAIR_COMMAND}`.",
+        )
+    if state.source == "linked":
+        # A link to a compiler tt does not keep: made by hand, by tt-bio's own
+        # installer, or by a tt with another data directory.
+        if state.ok:
+            return f"{need} (linked, not tt's copy)", None
+        if state.unverified:
+            # Short, because it is a table cell; the sentence under the table has the rest.
+            return (
+                "linked, not tt's copy, version not stated",
+                f"{needs}. `{compiler.REPAIR_COMMAND}` replaces the link with tt's own copy.",
+            )
+        return f"linked to {have}, {needs}", fetch
+    if state.source == "system":
+        if state.ok:
+            return (
+                f"{need} (system package)",
+                f"The system package matches today, and `tt update` changes it. {fetch}",
+            )
+        if state.unverified:
+            # tt cannot call it wrong, so a run is not stopped over it.
+            return "system compiler, version not stated", f"{needs}. {fetch}"
+        return f"system has {have}, {needs}", fetch
+    return f"none found, {needs}", fetch
+
+
+# The options of `tt bio install-deps`, for the spelling that goes through `tt bio run`.
+_INSTALL_DEPS_FLAGS = {
+    "--force": "force",
+    "--json": "json",
+    "--quiet": "quiet",
+    "-q": "quiet",
+    "--verbose": "verbose",
+    "-v": "verbose",
+    "--no-color": "no_color",
+}
+
+
+def _install_deps(appctx: AppContext, *, force: bool = False) -> None:
+    """What `tt bio install-deps` and `tt bio run install-deps` both do."""
+    from rich.text import Text
+
+    binary = appctx.registry.ensure(TOOL, offline=appctx.offline)
+    before = compiler.inspect(appctx.paths, binary)
+    state = compiler.ensure(
+        appctx.paths,
+        binary,
+        ui=appctx.output.ui,
+        offline=appctx.offline,
+        explicit=True,
+        force=force,
+    )
+    if not state.known:
+        # Nothing tt can check, so nothing it set up. The way on depends on why.
+        why = state.why or "tt cannot read this tt-bio's environment"
+        raise TTError(
+            "tt did not set up a compiler for this tt-bio.",
+            why=f"{binary}: {why}.",
+            next_step=state.fix or "`tt bio status` shows which tt-bio tt runs.",
+            exit_code=ExitCode.UNSUPPORTED,
+            reason="bio.compiler.not_checked",
+            details={"tool": TOOL, "path": str(binary), "required": state.required},
+        )
+    summary, _advice = _compiler_summary(state, compiler.managed(appctx.paths, binary))
+    # A link to someone's compiler that `--force` replaced with tt's copy.
+    replaced = before.source == "linked" and state.source == "private" and before.path
+    payload = {
+        "tool": {"name": TOOL, "path": str(binary)},
+        "compiler": {**state.to_dict(), "summary": summary},
+        "replaced_link_to": str(replaced) if replaced else None,
+    }
+
+    def render(data: dict) -> Text:
+        found = data["compiler"]
+        if found["source"] == "private":
+            said = f"The compiler tt-bio needs is in place: {found['summary']}, at {found['path']}."
+            if data["replaced_link_to"]:
+                said += (
+                    f" It takes the place of a link to {data['replaced_link_to']}, "
+                    "which is untouched."
+                )
+        else:
+            have = f"SFPI {found['version']}" if found["version"] else "version not stated"
+            if found["source"] == "bundled":
+                # A compiler in a real directory inside the ttnn package: ttnn uses
+                # that one whatever tt links, so there was nothing for tt to set up.
+                said = (
+                    f"tt-bio's environment has a compiler of its own ({have}), at "
+                    f"{found['path']}. ttnn uses that one whatever tt links, so tt left it "
+                    "as it is" + (" and fetched nothing." if force else ".")
+                )
+            else:
+                said = (
+                    f"tt-bio's environment is linked to a compiler tt does not keep ({have}), "
+                    f"at {found['path']}. tt left it as it is; `--force` replaces the link "
+                    "with tt's own copy."
+                )
+        # Text, not a str: a path is not markup, and must not be folded as if it were.
+        return Text(f"{said} Nothing system-wide was changed.")
+
+    appctx.output.emit(payload, renderer=render)
+
+
 def _jupyter_beside(appctx: AppContext, binary: Path) -> Path | None:
     """Where the notebook server is, given where tt-bio is. None if it is not there.
 
@@ -679,15 +890,22 @@ def _jupyter_beside(appctx: AppContext, binary: Path) -> Path | None:
     return next((c for c in candidates if c.exists()), None)
 
 
-def _hand_off(ctx: typer.Context, command: str, extra: list[str] | None = None) -> None:
+def _forward(appctx: AppContext, command: str, args: list[str]) -> None:
     """Resolve tt-bio (installing it at the pin on first use) and replace this process."""
-    appctx = get_app_context(ctx)
-    args = [*(extra or []), *ctx.args]
     env: dict[str, str] = {}
-    if _opens_a_card(command, args):
+    opens = _opens_a_card(command, args)
+    if opens:
         args, env = _grant(appctx, args, command=command)
     binary = appctx.registry.ensure(TOOL, offline=appctx.offline)
+    if opens:
+        _ready_compiler(appctx, binary)
+    elif command == "preflight" or (command == "weights" and "--download" in args):
+        _preflight_compiler(appctx, binary, args)
     appctx.runner.exec_tty([str(binary), command, *args], env=env)
+
+
+def _hand_off(ctx: typer.Context, command: str, extra: list[str] | None = None) -> None:
+    _forward(get_app_context(ctx), command, [*(extra or []), *ctx.args])
 
 
 def _passthrough(name: str, summary: str):
@@ -735,11 +953,31 @@ def run(ctx: typer.Context) -> None:
     # so ctx.args is never empty here (same contract as the other leaf commands).
     appctx = get_app_context(ctx)
     command, *rest = ctx.args
-    args, env = (rest, {})
-    if _opens_a_card(command, rest):
-        args, env = _grant(appctx, rest, command=command)
-    binary = appctx.registry.ensure(TOOL, offline=appctx.offline)
-    appctx.runner.exec_tty([str(binary), command, *args], env=env)
+    if command == "install-deps":
+        # tt-bio's own installer puts its compiler in the system package with sudo,
+        # the package `tt update` manages. tt keeps that compiler itself, so the
+        # familiar spelling does tt's version of the job rather than undo it.
+        # It takes what `tt bio install-deps` takes, since that is what it is.
+        unknown = [arg for arg in rest if arg not in _INSTALL_DEPS_FLAGS]
+        if unknown:
+            raise TTError(
+                f"`tt bio install-deps` does not take {unknown[0]}.",
+                why="tt sets the compiler up itself (no sudo, nothing system-wide), so "
+                "tt-bio's installer and its options are not what runs here.",
+                next_step="`tt bio install-deps --help` shows what it accepts.",
+                exit_code=ExitCode.USAGE,
+                reason="bio.install_deps.unknown_option",
+            )
+        given = {_INSTALL_DEPS_FLAGS[arg] for arg in rest}
+        appctx.output.apply_flags(
+            json_mode="json" in given,
+            quiet="quiet" in given,
+            verbose="verbose" in given,
+            no_color="no_color" in given,
+        )
+        _install_deps(appctx, force="force" in given)
+        return
+    _forward(appctx, command, rest)
 
 
 @bio_app.command("notebook")
@@ -810,6 +1048,9 @@ def notebook(
             details={"tool": TOOL},
         )
 
+    # The fold cell opens a card, so the compiler should be in place before it runs.
+    _ready_compiler(appctx, binary, session=True)
+
     starter = workdir / STARTER_NAME
     created = write_starter(starter, chips)
 
@@ -851,8 +1092,10 @@ def status(
     verbose: VerboseFlag = False,
     no_color: NoColorFlag = False,
 ) -> None:
-    """Which chips a tt-bio run would get, and whether tt-bio is installed."""
+    """Which chips a run would get, and whether tt-bio and its compiler are in place."""
+    from rich.console import Group, RenderableType
     from rich.table import Table
+    from rich.text import Text
 
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
@@ -865,6 +1108,13 @@ def status(
 
     ids = chips.all_ids()
     free_now = _free_chips(appctx, ids)
+    # None until tt-bio is installed: which compiler it needs is written in its ttnn
+    # wheel, so there is nothing to compare against before that.
+    compiler_info = None
+    if installed:
+        found = compiler.inspect(appctx.paths, installed)
+        summary, next_step = _compiler_summary(found, compiler.managed(appctx.paths, installed))
+        compiler_info = {**found.to_dict(), "summary": summary, "next_step": next_step}
     payload = {
         "tool": {
             "name": TOOL,
@@ -872,6 +1122,7 @@ def status(
             "path": installed,
             "installed": installed is not None,
         },
+        "compiler": compiler_info,
         "chips": {
             "present": ids,
             "free": free_now,
@@ -880,12 +1131,14 @@ def status(
         "grant_env": GRANT_ENV,
     }
 
-    def render(data: dict) -> Table:
+    def render(data: dict) -> RenderableType:
         table = Table(title="tt bio")
         table.add_column("")
         table.add_column("")
         tool = data["tool"]
         table.add_row("tt-bio", tool["path"] or f"not installed (pinned {tool['pinned_version']})")
+        if data["compiler"] is not None:
+            table.add_row("compiler", data["compiler"]["summary"])
         chip = data["chips"]
         table.add_row("chips present", ", ".join(map(str, chip["present"])) or "none")
         if chip["free"] is None:
@@ -893,6 +1146,41 @@ def status(
         else:
             table.add_row("chips free", ", ".join(map(str, chip["free"])) or "none")
             table.add_row("chips held", ", ".join(map(str, chip["held"])) or "none")
+        advice = (data["compiler"] or {}).get("next_step")
+        if advice:
+            # Under the table, not in it: a sentence in a cell wraps into a column.
+            return Group(table, Text(advice))
         return table
 
     appctx.output.emit(payload, renderer=render)
+
+
+@bio_app.command("install-deps")
+@handle_tt_errors
+def install_deps(
+    ctx: typer.Context,
+    force: bool = typer.Option(
+        False, "--force", help="Fetch the compiler again, even if tt's copy looks whole."
+    ),
+    json_mode: bool = typer.Option(False, "--json", help="Emit machine-readable JSON."),
+    quiet: QuietFlag = False,
+    verbose: VerboseFlag = False,
+    no_color: NoColorFlag = False,
+) -> None:
+    """Set up the compiler tt-bio's kernels need. No sudo, nothing system-wide.
+
+    A fold does this by itself the first time, so this is for doing it ahead
+    of time (before going offline, say) or repairing it: here tt counts the
+    files and bytes of its copy, and fetches it again if any of it is gone.
+    tt downloads the SFPI release that tt-bio's ttnn wheel names, checks it
+    against the hash in the wheel, and keeps it under tt's own data
+    directory, so `tt update` and tt-bio never fight over the system SFPI
+    package.
+
+    It is also the one command that links tt's copy into a tt-bio tt did
+    not install (one reached through TT_TOOL_BIN_TT_BIO or a config
+    override).
+    """
+    appctx = get_app_context(ctx)
+    appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
+    _install_deps(appctx, force=force)
