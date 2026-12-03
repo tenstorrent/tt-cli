@@ -12,11 +12,14 @@ It recognises the failures that have a known cause and a known fix:
 
 * the kernels did not build (the wrong compiler: an 80-line "device open failed"),
 * a chip did not open, or never answered and tt-bio gave up on it,
-* a chip was taken by another run between tt's check and tt-bio's open.
+* a chip was taken by another run between tt's check and tt-bio's open,
+* weights could not be downloaded.
 
-Anything else that ended in a traceback is reported with its last error line and
-the log. A failure tt-bio explained itself (a usage error, a target it could not
-fold, any run that reached its own "Done:" line) gets nothing added: `explain`
+Anything else that ended in a traceback is reported with the error that ended it
+and the log. Python prints a chained failure in parts ("During handling of the
+above exception ..."), and the part that ended the run is the last. A failure
+tt-bio explained itself (a usage error, a target it could not fold, any run that
+reached its own "Done:" line) gets nothing added: `explain`
 returns None, and tt-bio's own words and exit status stand.
 
 Recognition is by the text tt-bio prints, checked against tt-bio 0.49.0. That
@@ -82,6 +85,49 @@ _CHAINED = re.compile(
     re.MULTILINE,
 )
 
+_WEIGHTS = re.compile(r"(?P<what>\S+) weights are missing and no source would serve them")
+_WEIGHTS_MODEL = re.compile(r"tt-bio preflight (?P<model>[\w.-]+)")
+_ARRIVED = re.compile(
+    r"Not one byte arrived[^\n]*|\d+ byte\(s\) arrived and then the transfer died\."
+)
+_TRIED = re.compile(r"^\s*-> (?P<said>[^\n]+)", re.MULTILINE)
+# Hugging Face saying no, as opposed to the network failing.
+_REFUSED = re.compile(
+    r"GatedRepoError|RepositoryNotFoundError|401 Client Error|403 Client Error"
+    r"|Access to model \S+ is restricted|Invalid (?:username or password|user token)"
+)
+# ...and the sentence of its answer that says why, most useful first.
+_REFUSALS = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"Access to model \S+ is restricted[^\n]*",
+        r"Invalid (?:username or password|user token)[^\n]*",
+        r"Cannot access gated repo[^\n]*",
+        r"Repository Not Found for url[^\n]*",
+    )
+)
+# The network failing somewhere inside a Hugging Face download.
+_NETWORK = re.compile(
+    r"\b(?:LocalEntryNotFoundError|ConnectionError|ConnectError|ConnectTimeout"
+    r"|ReadTimeout|ReadTimeoutError|MaxRetryError|NameResolutionError"
+    r"|IncompleteRead|ChunkedEncodingError|ProtocolError)\b"
+)
+
+# What a command folds with when the user names no model (tt-bio 0.49.0). Only the
+# commands that have a `--model` with a default; a name missing from here costs the
+# advice its model, never a wrong one.
+_DEFAULT_MODEL = {
+    "affinity": "nesso1",
+    "design": "boltzgen",
+    "dock": "diffdock",
+    "embed": "esmc-600m",
+    "evaluate": "rfd4",
+    # The deprecated alias for `design --model boltzgen`, still in 0.49.0.
+    "gen": "boltzgen",
+    "predict": "boltz2",
+    "saprot": "saprot-650m",
+}
+
 _WHY_LIMIT = 400
 
 
@@ -93,6 +139,7 @@ def explain(
     named: Collection[str],
     compiler: Callable[[], object] | None = None,
     holders: Callable[[], str | None] | None = None,
+    hf: str = "hf",
 ) -> TTError | None:
     """The error to show for a failed run, or None when tt-bio's own output said it.
 
@@ -100,6 +147,8 @@ def explain(
     `backends/bio/compiler.inspect` reports (what tt-bio needs, what it would use).
     `holders` is called only for a chip that never opened, and returns what tt can
     see of who holds the chips now, as advice (None when it sees nothing to act on).
+    `hf` is the Hugging Face CLI as this user can run it, for a download that was
+    refused: it is installed beside tt-bio, which is not on their PATH.
     """
     if outcome.returncode == 0 or outcome.stopped_by is not None:
         return None
@@ -157,6 +206,56 @@ def explain(
     if built:
         what, fix = _compiler_words(text, compiler, logged=logged)
         return error(what, why=built[0], next_step=fix, reason="bio.run.compiler")
+
+    weights = _WEIGHTS.search(text)
+    # A download outside tt-bio's own fetcher: the hub client, called for a model's
+    # weights before the workers start, with a network error in its traceback.
+    from_hub = "huggingface_hub" in text.partition(_MARKER)[2]
+    if weights or from_hub and (_REFUSED.search(text) or _NETWORK.search(text)):
+        model = _model(command, args, text)
+        # A bare `tt bio preflight --download` is every model there is, which is not
+        # advice. With no model to name, the user is pointed at the list instead.
+        download = f"`tt bio preflight {model} --download`" if model else None
+        if _REFUSED.search(text):
+            refusal = next(filter(None, (said.search(text) for said in _REFUSALS)), None)
+            return error(
+                f"Hugging Face refused the download of the {model} weights."
+                if model
+                else "Hugging Face refused the download of the weights.",
+                why=refusal[0] if refusal else _cause(text),
+                next_step=f"Log in with `{hf} auth login`, or set HF_TOKEN. A gated model also "
+                "asks you to accept its terms on its Hugging Face page. Then "
+                + (f"{download}." if download else "run it again."),
+                reason="bio.run.weights_refused",
+            )
+        arrived = _ARRIVED.search(text)
+        tried = _TRIED.search(text)
+        named = weights["what"] if weights else model
+        kept = "Files that already arrived are kept; one that was cut off starts again. "
+        # A weight a host will not serve can be copied in by hand, and where it goes
+        # is in the log -- when there is one.
+        by_hand = ", and the log says where to put a file copied by hand" if logged else ""
+        if download:
+            how = (
+                f"{download} fetches them without starting a run. " + kept
+                + f"`tt bio preflight {model}` shows which hosts this machine can reach"
+                + by_hand + "."
+            )
+        else:
+            how = (
+                "`tt bio preflight` says what each model is missing and which hosts this "
+                "machine can reach; `--download` after a model's name fetches it without "
+                "starting a run. " + kept
+                + ("The log says where to put a file copied by hand." if logged else "")
+            ).strip()
+        return error(
+            f"The {named} weights could not be downloaded."
+            if named
+            else "The weights could not be downloaded.",
+            why=(arrived and arrived[0]) or (tried and tried["said"]) or _cause(text),
+            next_step=how,
+            reason="bio.run.weights",
+        )
 
     gave_up = _GAVE_UP.search(text)
     if gave_up and _IN_THE_OPEN.search(text, gave_up.end()):
@@ -329,6 +428,25 @@ def _cause(text: str) -> str | None:
         if info:
             return info["said"]
     return cause
+
+
+def _model(command: str, args: Sequence[str], text: str) -> str | None:
+    """The model whose weights are missing: tt-bio names it in its own advice, the
+    user may have named it, and otherwise it is whichever the command defaults to.
+
+    None when none of the three answers, which is a command tt-bio has grown since.
+    The advice then names no model at all: `<model>` in a line meant to be pasted
+    is a redirection, and a guess is worse than a pointer to the list.
+    """
+    named_by_tt_bio = _WEIGHTS_MODEL.search(text)
+    if named_by_tt_bio:
+        return named_by_tt_bio["model"]
+    for index, arg in enumerate(args):
+        if arg == "--model" and index + 1 < len(args):
+            return args[index + 1]
+        if arg.startswith("--model="):
+            return arg.split("=", 1)[1]
+    return _DEFAULT_MODEL.get(command)
 
 
 def _clip(text: str) -> str:

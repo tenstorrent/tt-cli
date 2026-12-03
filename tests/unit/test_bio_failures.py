@@ -40,6 +40,7 @@ def said(name: str) -> str:
 def explain(
     text: str,
     *,
+    command: str = "predict",
     returncode: int = 1,
     args: tuple[str, ...] = ("prot.yaml",),
     reported: bool = False,
@@ -53,7 +54,7 @@ def explain(
         log_path=log_path,
         reported=reported,
     )
-    return failures.explain("predict", list(args), outcome, named=NAMED, **more)
+    return failures.explain(command, list(args), outcome, named=NAMED, **more)
 
 
 def needs(required: str, found: str):
@@ -110,6 +111,100 @@ def test_tt_bios_exit_status_for_contention_is_enough():
 
     assert err.reason == "bio.device.in_use"
     assert err.why is None
+
+
+def test_weights_that_would_not_download_point_at_the_command_that_fetches_them():
+    err = explain(said("weights-unreachable.txt"))
+
+    assert err.what == "The boltz2-conf weights could not be downloaded."
+    assert err.why == (
+        "Not one byte arrived, so this is the network on this machine, not a corrupt file."
+    )
+    # The model is the one tt-bio's own advice names, not the artifact that failed.
+    assert err.next_step.startswith("`tt bio preflight boltz2 --download` fetches them")
+    assert "Files that already arrived are kept" in err.next_step
+    assert err.reason == "bio.run.weights"
+
+
+def test_a_download_hugging_face_refused_is_a_login_problem_not_a_network_one():
+    err = explain(said("weights-refused.txt"), hf="/home/user/tools/tt-bio/bin/hf")
+
+    assert err.what == "Hugging Face refused the download of the boltz2 weights."
+    assert err.why.startswith("Access to model moritztng/boltz-2 is restricted")
+    # A command this user can run: tt-bio's own `hf` is not on their PATH.
+    assert "`/home/user/tools/tt-bio/bin/hf auth login`" in err.next_step
+    assert "HF_TOKEN" in err.next_step
+    assert err.next_step.endswith("Then `tt bio preflight boltz2 --download`.")
+    assert err.reason == "bio.run.weights_refused"
+
+
+def test_a_download_that_fails_inside_the_hub_client_names_the_model_asked_for():
+    """Weights tt-bio fetches through the hub client, before any worker starts, fail
+    with no tt-bio message around them: a network error with `huggingface_hub` in the
+    traceback and nothing else to go on."""
+    text = (
+        TRACEBACK
+        + '  File "/opt/tt-bio/lib/python3.12/site-packages/huggingface_hub/file_download.py",'
+        " line 1010, in hf_hub_download\n"
+        "    return _download(...)\n"
+        "httpx.ReadTimeout: The read operation timed out\n"
+    )
+
+    err = explain(text, args=("prot.yaml", "--model", "esmfold2-fast"))
+
+    assert err.what == "The esmfold2-fast weights could not be downloaded."
+    assert err.why == "httpx.ReadTimeout: The read operation timed out"
+    assert "`tt bio preflight esmfold2-fast --download`" in err.next_step
+
+
+@pytest.mark.parametrize(
+    ("args", "model"),
+    [
+        (("x.yaml", "--model=boltz2"), "boltz2"),
+        (("x.yaml", "--model", "esmfold2"), "esmfold2"),
+        # Nothing names it, so it is what `tt bio predict` folds with by default.
+        (("x.yaml",), "boltz2"),
+    ],
+)
+def test_the_model_to_fetch_is_the_one_the_user_named(args, model):
+    text = TRACEBACK + "huggingface_hub.errors.LocalEntryNotFoundError: no connection\n"
+
+    err = explain(text, args=args)
+
+    assert f"`tt bio preflight {model} --download`" in err.next_step
+
+
+def test_advice_for_a_command_tt_does_not_know_the_default_of_names_no_model():
+    """A command tt-bio grew since. `<model>` in a line meant to be pasted is a
+    redirection, and `tt bio preflight --download` with no model is every model
+    there is, so the user is sent to the list instead."""
+    text = TRACEBACK + "huggingface_hub.errors.LocalEntryNotFoundError: no connection\n"
+
+    err = explain(text, command="fold-everything", args=("x.yaml",))
+
+    assert err.what == "The weights could not be downloaded."
+    assert "<model>" not in err.next_step
+    assert err.next_step.startswith("`tt bio preflight` says what each model is missing")
+    assert "`--download` after a model's name fetches it" in err.next_step
+    assert "Files that already arrived are kept" in err.next_step
+
+
+def test_the_weights_advice_does_not_send_anyone_to_a_log_that_was_not_written():
+    err = explain(said("weights-unreachable.txt"), log_path=None)
+
+    assert err.next_step.endswith("shows which hosts this machine can reach.")
+    assert "log" not in err.next_step
+
+
+def test_a_refusal_with_no_model_to_name_still_says_how_to_log_in():
+    text = TRACEBACK + "huggingface_hub.errors.GatedRepoError: 403 Client Error\n"
+
+    err = explain(text, command="fold-everything", args=("x.yaml",), hf="/opt/tt-bio/bin/hf")
+
+    assert err.what == "Hugging Face refused the download of the weights."
+    assert "`/opt/tt-bio/bin/hf auth login`" in err.next_step
+    assert err.next_step.endswith("Then run it again.")
+    assert "<model>" not in err.next_step
 
 
 def test_a_chip_that_would_not_open_says_which_and_what_to_look_at():

@@ -97,6 +97,24 @@ def test_the_error_is_there_for_a_script_too(
     assert Path(error["details"]["log_path"]).read_text() == the_log(tmp_path)
 
 
+def test_a_failed_download_ends_with_the_command_that_fetches_the_weights(
+    runner, bio_bin, bio_docker, bio_chips, tt_bio_says
+):
+    bio_chips(4)
+    tt_bio_says("weights-unreachable.txt")
+
+    result = runner.invoke(app, ["bio", "predict", "prot.yaml", "--model", "boltz2"])
+
+    assert result.exit_code == ExitCode.TOOL_FAILED
+    said = flat(result.output)
+    assert "The boltz2-conf weights could not be downloaded." in said
+    assert "`tt bio preflight boltz2 --download` fetches them without starting a run." in said
+    # What tt-bio printed before the traceback is still there...
+    assert "Downloading .boltz2_conf.ckpt.part from moritztng/boltz-2" in result.output
+    # ...and its own advice, which names a `tt-bio` the user cannot type, is not.
+    assert "tt-bio preflight" not in result.output
+
+
 def test_a_chip_that_never_opened_is_not_reported_as_just_an_error(
     runner, bio_bin, bio_docker, bio_chips, tt_bio_says, tmp_path
 ):
@@ -345,3 +363,23 @@ def test_a_run_that_said_how_it_went_is_not_spoken_for(
     assert result.exit_code == 2
     assert "error [" not in result.output
     assert "held by another tt-bio run" not in flat(result.output)
+
+
+def test_the_login_command_for_a_refused_download_is_one_this_user_has(
+    runner, bio_env, bio_handoff, bio_docker, bio_chips, monkeypatch
+):
+    """`hf` is installed beside tt-bio, in an environment that is not on PATH."""
+    env = bio_env()
+    monkeypatch.setenv(compiler.ARCHIVE_ENV, str(env.archive))
+    hf = env.venv / "bin" / "hf"
+    hf.write_text("#!/bin/sh\n")
+    bio_chips(4)
+    bio_handoff["outcome"] = Outcome(
+        returncode=1, text=(SAID / "weights-refused.txt").read_text(), hidden=True
+    )
+
+    result = runner.invoke(app, ["--json", "bio", "predict", "prot.yaml"])
+
+    error = json.loads(result.stdout)["error"]
+    assert error["reason"] == "bio.run.weights_refused"
+    assert f"`{hf} auth login`" in error["next_step"]

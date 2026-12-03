@@ -4,7 +4,8 @@ Output of real `tt-bio` 0.49.0 runs that failed, for the tests of how `tt bio`
 reports a failure (`tests/unit/test_bio_failures.py`, `test_bio_screen.py`,
 `tests/cli/test_bio_failures_cmd.py`). Each file is stderr as tt-bio wrote it
 with its output piped, captured on a QuietBox 2. The user name, host name and
-directories were replaced; nothing else was edited.
+directories were replaced; nothing else was edited, with the one exception
+noted under the table.
 
 | File | The run |
 | --- | --- |
@@ -18,6 +19,11 @@ directories were replaced; nothing else was edited.
 `open-stuck.txt` was run through `tt bio` on a terminal, and is the end of the log
 tt saved: the last two frames of tt-bio's live display, as plain text, and all
 that followed them. The ten minutes of frames before those were left out.
+
+One file is not a capture. `weights-refused.txt` is `weights-unreachable.txt`
+with the network error replaced by the message `huggingface_hub` 1.33.0 raises
+for a gated repository (`utils/_http.py`), because a real one needs an account
+that has been refused.
 
 When tt's pin of tt-bio moves, run the failures again and replace these: the
 tests are only as good as the match between these files and what the pinned

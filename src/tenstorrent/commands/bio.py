@@ -1274,6 +1274,16 @@ def _holders_now(appctx: AppContext) -> str | None:
     )
 
 
+def _beside(binary: Path, name: str) -> str:
+    """A program installed with tt-bio, as this user can run it. tt-bio's environment
+    is not on their PATH, so the bare name would be a command that does not exist."""
+    try:
+        there = Path(binary).resolve().parent / name
+        return str(there) if there.is_file() else name
+    except OSError:
+        return name
+
+
 def _run(appctx: AppContext, binary: Path, command: str, args: list[str], env: dict) -> None:
     """Run tt-bio to the end, and speak for it when it could not finish.
 
@@ -1300,6 +1310,7 @@ def _run(appctx: AppContext, binary: Path, command: str, args: list[str], env: d
         named=_NAMED,
         compiler=lambda: compiler.inspect(appctx.paths, binary),
         holders=lambda: _holders_now(appctx),
+        hf=_beside(binary, "hf"),
     )
     if explained is not None:
         raise explained

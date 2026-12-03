@@ -247,14 +247,36 @@ name reads `tt bio run <command>`. And a crash, which tt-bio reports as a Python
 (often two), is replaced by what went wrong and what to do next.
 
 `tt` knows the failures that have a known cause and a known fix: kernels that did not build
-(the wrong compiler), a chip that did not open or never answered, and a chip another run took
-first. Anything else that ends in a traceback is reported with its last error line. Nothing is
-thrown away: all of tt-bio's output is in the log the error names, and `tt -v bio ...` leaves
-the traceback on screen as it happens. A failure tt-bio explained itself (a mistyped option, a
-target it could not fold) keeps tt-bio's own words and tt-bio's own exit status. When `tt` does
-the explaining the status is 5, and tt-bio's is in the details of the `--json` error.
-`TT_BIO_EXEC=1` hands the terminal to tt-bio outright, as `tt bio` did before it stayed on:
-nothing is relayed, respelled or explained.
+(the wrong compiler), a chip that did not open or never answered, a chip another run took
+first, and weights that would not download. Anything else that ends in a traceback is reported
+with the error that ended it: the one a worker raised, not the one the run wrapped it in.
+Nothing is thrown away: all of tt-bio's output is in the log the
+error names, and `tt -v bio ...` leaves the traceback on screen as it happens. A failure tt-bio
+explained itself (a mistyped option, a target it could not fold) keeps tt-bio's own words and
+tt-bio's own exit status. When `tt` does the explaining the status is 5, and tt-bio's is in the
+details of the `--json` error. `TT_BIO_EXEC=1` hands the terminal to tt-bio outright, as
+`tt bio` did before it stayed on: nothing is relayed, respelled or explained.
+
+A download is the failure a first run is most likely to meet: the weights are gigabytes, and
+Hugging Face does time out. The error names the command that fetches them without starting a
+run:
+
+```console
+$ tt bio predict prot.yaml --model boltz2
+  Downloading .boltz2_conf.ckpt.part from moritztng/boltz-2 ...
+    hf: ValueError: Force download failed due to the above error.
+The boltz2-conf weights could not be downloaded.
+Not one byte arrived, so this is the network on this machine, not a corrupt file.
+→ `tt bio preflight boltz2 --download` fetches them without starting a run. Files that already
+  arrived are kept; one that was cut off starts again. `tt bio preflight boltz2` shows which
+  hosts this machine can reach, and the log says where to put a file copied by hand.
+Full output: ~/.local/share/tenstorrent/logs/20261203-052058-tt-bio.log
+```
+
+Every file that arrived whole is kept, so the retry fetches only what is missing. A file from
+Hugging Face that was cut off part-way starts again from its first byte with tt-bio 0.49.0,
+whichever command fetches it. A download Hugging Face refused (a gated model, a login that has
+expired) is reported as that, with the login command.
 
 **The compiler.** tt-bio compiles the code that runs on a chip when it opens one, and that code
 builds only with the exact SFPI release its `ttnn` was made with, which is not the one
