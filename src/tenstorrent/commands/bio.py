@@ -32,6 +32,9 @@ both ways:
 
 A chip tt could not check is never handed out: when the container runtime cannot be
 reached the grant is simply not set and tt-bio behaves exactly as it does standalone.
+When that is because the runtime refused the question (a user outside the `docker`
+group) tt says so, before the run and in `tt bio status`: the protection the user
+is counting on is off, and "no container runtime" would send them the wrong way.
 
 One assumption is worth knowing. A chip id here is the number of its node under
 ``/dev/tenstorrent``, which is what a container mounts. tt-bio numbers the cards in
@@ -55,6 +58,7 @@ import os
 import re
 import shutil
 import textwrap
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -210,20 +214,88 @@ def _runtime() -> str | None:
     return shutil.which("docker") or shutil.which("podman")
 
 
-def _free_chips(appctx: AppContext, ids: list[int] | None = None) -> list[int] | None:
-    """Chips no running container or tt-bio run holds. None means 'could not determine'.
+@dataclass(frozen=True)
+class _Check:
+    """What tt could find out about who holds the chips.
+
+    `free` is None when that could not be determined, and `problem` then says why:
+    "no_chips", "no_runtime", or what `chips.unreadable_because` reports ("denied",
+    "unreachable", "failed") with the runtime's own words in `said`.
 
     None and [] are different answers and the callers treat them differently: None
     leaves tt-bio unconstrained (we have nothing trustworthy to say), [] is a
     definite 'every chip is busy' and stops the run.
     """
+
+    free: list[int] | None
+    problem: str | None = None
+    runtime: str | None = None
+    said: str | None = None
+
+    def to_dict(self) -> dict:
+        return {"runtime": self.runtime, "problem": self.problem, "said": self.said}
+
+
+def _check_chips(appctx: AppContext, ids: list[int] | None = None) -> _Check:
     ids = chips.all_ids() if ids is None else ids
     if not ids:
-        return None
+        return _Check(None, "no_chips")
     runtime = _runtime()
     if runtime is None:
-        return None
-    return chips.free(appctx.runner, runtime, ids)
+        return _Check(None, "no_runtime")
+    free_now = chips.free(appctx.runner, runtime, ids)
+    if free_now is not None:
+        return _Check(free_now, runtime=runtime)
+    problem, said = chips.unreadable_because(appctx.runner, runtime)
+    return _Check(None, problem, runtime, said or None)
+
+
+# What a run on a chip a served model holds does with tt-bio 0.49.0: the open waits on
+# tt-metal's lock, which the container shares with the host, and tt-bio's watchdog ends
+# the wait at ten minutes. Measured on a QuietBox 2; the served model was not disturbed.
+_COLLISION = (
+    "A run that lands on a held chip can sit at 0% for ten minutes before tt-bio gives "
+    "up on the chip."
+)
+
+
+def _unguarded_words(check: _Check) -> tuple[str, str | None]:
+    """When the chips could not be checked: the few words for `tt bio status`, and
+    the sentences that say what it costs and how to fix it (None when there is
+    nothing to fix: a machine with no container runtime has no served model either).
+    """
+    name = Path(check.runtime).name if check.runtime else "docker"
+    cost = (
+        "tt cannot see which chips a served model holds, so `tt bio` does not keep a "
+        f"run off them. {_COLLISION}"
+    )
+    if check.problem == "denied":
+        fix = (
+            " Add yourself to the `docker` group (`sudo usermod -aG docker $USER`), "
+            "then log out and in again."
+            if name == "docker"
+            else f" `{name} ps` has to work for this user."
+        )
+        return f"unknown: {name} refused the query (permission denied)", cost + fix
+    if check.problem == "unreachable":
+        # A rootless Docker is a user service, and Podman has no daemon of its own:
+        # what is not answering there is the socket its user service listens on.
+        start = {
+            "docker": "`sudo systemctl start docker` starts it, or `systemctl --user "
+            "start docker` for a rootless install;",
+            "podman": "`systemctl --user start podman.socket` starts the socket it "
+            "talks to;",
+        }.get(name, f"Starting the service behind `{name}` fixes it;")
+        return (
+            f"unknown: the {name} service is not answering",
+            f"{cost} {start} `{name} ps` shows whether it answers now.",
+        )
+    if check.problem == "failed":
+        said = f" It said: {check.said}" if check.said else ""
+        return f"unknown: the {name} query failed", f"{cost}{said}"
+    if check.problem == "no_chips":
+        return "unknown (no Tenstorrent chip to ask about)", None
+    return "unknown (no container runtime to ask)", None
 
 
 def _flag_value(args: list[str], *flags: str) -> str | None:
@@ -656,8 +728,14 @@ def _grant(
     session rather than a single run (the notebook): the grant alone, no flag.
     """
     present = chips.all_ids()
-    free_now = _free_chips(appctx, present)
+    check = _check_chips(appctx, present)
+    free_now = check.free
     if free_now is None:
+        _cell, cost = _unguarded_words(check)
+        if cost and check.problem != "no_runtime":
+            # Said before the run, not only in `tt bio status`: this is the moment
+            # a fold can land on a chip a model is using.
+            appctx.output.warn(_plain(cost))
         return args, {}
     held_now = [chip for chip in present if chip not in free_now]
 
@@ -1395,7 +1473,9 @@ def status(
         installed = None
 
     ids = chips.all_ids()
-    free_now = _free_chips(appctx, ids)
+    check = _check_chips(appctx, ids)
+    free_now = check.free
+    unknown, unguarded = _unguarded_words(check) if free_now is None else (None, None)
     # None until tt-bio is installed: which compiler it needs is written in its ttnn
     # wheel, so there is nothing to compare against before that.
     compiler_info = None
@@ -1415,6 +1495,8 @@ def status(
             "present": ids,
             "free": free_now,
             "held": None if free_now is None else [c for c in ids if c not in free_now],
+            # Why `free` is null, when it is: the container runtime's side of it.
+            "check": {**check.to_dict(), "summary": unknown, "next_step": unguarded},
         },
         "grant_env": GRANT_ENV,
     }
@@ -1430,14 +1512,17 @@ def status(
         chip = data["chips"]
         table.add_row("chips present", ", ".join(map(str, chip["present"])) or "none")
         if chip["free"] is None:
-            table.add_row("chips free", "unknown (no container runtime to ask)")
+            table.add_row("chips free", chip["check"]["summary"])
         else:
             table.add_row("chips free", ", ".join(map(str, chip["free"])) or "none")
             table.add_row("chips held", ", ".join(map(str, chip["held"])) or "none")
-        advice = (data["compiler"] or {}).get("next_step")
-        if advice:
+        advice = [
+            (data["compiler"] or {}).get("next_step"),
+            chip["check"]["next_step"] if chip["present"] else None,
+        ]
+        if any(advice):
             # Under the table, not in it: a sentence in a cell wraps into a column.
-            return Group(table, Text(advice))
+            return Group(table, *(Text(line) for line in advice if line))
         return table
 
     appctx.output.emit(payload, renderer=render)

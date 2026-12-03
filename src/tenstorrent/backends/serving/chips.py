@@ -60,6 +60,61 @@ def claimed(runner: Runner, runtime: str, ids: list[int]) -> set[int] | None:
     return taken | leased(ids)
 
 
+# How the runtimes say "not you" and "nobody home". Docker 29: "permission denied
+# while trying to connect to the docker API at unix:///var/run/docker.sock" and
+# "failed to connect to the docker API at ...; check if the path is correct and if
+# the daemon is running"; older releases: "... the Docker daemon socket ..." and
+# "Cannot connect to the Docker daemon at ... Is the docker daemon running?".
+_DENIED = ("permission denied",)
+_UNREACHABLE = (
+    "cannot connect to",
+    "failed to connect to",
+    "daemon running",
+    "daemon is running",
+    "connection refused",
+)
+
+
+def _last_line(result) -> str:
+    """The last thing a query said, which is where a runtime puts its error."""
+    lines = (result.stderr or result.stdout).strip().splitlines()
+    return lines[-1].strip() if lines else ""
+
+
+def unreadable_because(runner: Runner, runtime: str) -> tuple[str, str]:
+    """Why the container side cannot be read, for telling the user.
+
+    Returns one of "denied" (the runtime refused this user), "unreachable" (no
+    daemon answered) or "failed", with the runtime's own last line. Asked only
+    after `claimed` or `free` came back None: they stay cheap and say nothing, and
+    this asks again to hear what the runtime has to say.
+
+    Both steps are asked, because either can be the one that failed. When `ps`
+    works, its output is a list of container ids, and quoting that as the reason
+    would be nonsense: the message then has to come from `inspect`.
+    """
+    try:
+        ps = runner.capture([runtime, "ps", "-q"], tool=runtime, check=False)
+        said = _last_line(ps)
+        if ps.returncode == 0:
+            running = ps.stdout.split()
+            if not running:
+                # Nothing is running now. Whatever went wrong a moment ago is over
+                # (a container that exited between the two queries), and there is
+                # no message to pass on.
+                return "failed", ""
+            inspected = runner.capture([runtime, "inspect", *running], tool=runtime, check=False)
+            return "failed", _last_line(inspected) if inspected.returncode != 0 else ""
+    except Exception as exc:  # the runtime could not even be started
+        return "failed", str(exc)
+    lowered = said.lower()
+    if any(mark in lowered for mark in _DENIED):
+        return "denied", said
+    if any(mark in lowered for mark in _UNREACHABLE):
+        return "unreachable", said
+    return "failed", said
+
+
 def _container_claims(runner: Runner, runtime: str, ids: list[int]) -> set[int] | None:
     ps = runner.capture([runtime, "ps", "-q"], tool=runtime, check=False)
     if ps.returncode != 0:

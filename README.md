@@ -229,8 +229,14 @@ It works the other way too: `tt serve` reads tt-bio's lease files and will not p
 chip a tt-bio run is folding on. A lease only counts while its holder is alive, so a crashed run
 leaves nothing behind that blocks a chip.
 
-If `tt` cannot reach a container runtime it grants nothing and tt-bio behaves exactly as it does
-standalone — a chip that could not be checked is never handed out.
+A chip that could not be checked is never handed out. A machine with no container runtime has
+no served model to collide with, so there `tt` grants nothing and tt-bio behaves exactly as it
+does standalone. A runtime that is there but does not answer is different: when `docker ps` is
+refused (a user outside the `docker` group) or the daemon is down, `tt` cannot see which chips
+a served model holds, and it says so before the run and in `tt bio status`, with the fix. That
+matters because of what a collision looks like with tt-bio 0.49.0. The run does not fail: it
+sits at 0% while the open waits for the chip, and tt-bio gives up after ten minutes. The served
+model is not disturbed.
 
 **The compiler.** tt-bio compiles the code that runs on a chip when it opens one, and that code
 builds only with the exact SFPI release its `ttnn` was made with, which is not the one
