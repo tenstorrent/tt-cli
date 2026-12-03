@@ -7,6 +7,7 @@ deployments all see each other."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -29,6 +30,21 @@ def all_ids() -> list[int]:
         return []
 
 
+def held_by_process(pid: int) -> set[int]:
+    """Chips a host process has open, from its /proc fd table."""
+    taken: set[int] = set()
+    try:
+        with os.scandir(f"/proc/{pid}/fd") as fds:
+            for fd in fds:
+                with contextlib.suppress(OSError):
+                    match = _NODE_RE.match(os.readlink(fd.path))
+                    if match:
+                        taken.add(int(match.group(1)))
+    except OSError:
+        pass
+    return taken
+
+
 def claimed(runner: Runner, runtime: str, ids: list[int]) -> set[int] | None:
     ps = runner.capture([runtime, "ps", "-q"], tool=runtime, check=False)
     if ps.returncode != 0:
@@ -46,11 +62,11 @@ def claimed(runner: Runner, runtime: str, ids: list[int]) -> set[int] | None:
     taken: set[int] = set()
     for info in infos if isinstance(infos, list) else []:
         if isinstance(info, dict):
-            taken |= _claims(info, ids)
+            taken |= held_by(info, ids)
     return taken
 
 
-def _claims(info: dict, ids: list[int]) -> set[int]:
+def held_by(info: dict, ids: list[int]) -> set[int]:
     labels = (info.get("Config") or {}).get("Labels") or {}
     taken = {int(x) for x in str(labels.get(_DEVICES_LABEL) or "").split(",") if x.strip().isdigit()}
     host = info.get("HostConfig") or {}

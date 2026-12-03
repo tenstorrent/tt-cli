@@ -25,6 +25,7 @@ from tenstorrent.modelhub.bundles import (
     hardware_for,
     hardware_from_hub_manifest,
     hardware_satisfies,
+    hub_manifest,
     is_hardware_tag,
     search_community,
 )
@@ -180,23 +181,31 @@ def test_drop_superseded_hardware_leaves_tags_outside_the_board_grammar_alone():
     assert kept == ["galaxy", "p150"]
 
 
-def test_hardware_from_hub_manifest_reads_the_fetched_file(tmp_path, monkeypatch):
+def test_hub_manifest_reads_the_fetched_file(tmp_path, monkeypatch):
+    manifest = {"container": {"serve": {"hardware": "P150"}}}
     manifest_path = tmp_path / MANIFEST_NAME
-    manifest_path.write_text(json.dumps({"container": {"serve": {"hardware": "P150"}}}))
+    manifest_path.write_text(json.dumps(manifest))
 
     def fake_download(repo_id, filename):
         assert (repo_id, filename) == ("ns/untagged", MANIFEST_NAME)
         return str(manifest_path)
 
     monkeypatch.setattr("huggingface_hub.hf_hub_download", fake_download)
-    assert hardware_from_hub_manifest("ns/untagged") == ["p150"]
+    assert hub_manifest("ns/untagged") == manifest
 
 
-def test_hardware_from_hub_manifest_is_empty_on_any_failure(monkeypatch):
+def test_hub_manifest_is_none_on_any_failure(monkeypatch):
     def boom(repo_id, filename):
         raise OSError("404")
 
     monkeypatch.setattr("huggingface_hub.hf_hub_download", boom)
+    assert hub_manifest("ns/gone") is None
+
+
+def test_hardware_from_hub_manifest_reads_the_hub_manifest(monkeypatch):
+    monkeypatch.setattr(bundles, "hub_manifest", lambda repo_id: {"container": {"serve": {"hardware": "P150"}}})
+    assert hardware_from_hub_manifest("ns/untagged") == ["p150"]
+    monkeypatch.setattr(bundles, "hub_manifest", lambda repo_id: None)
     assert hardware_from_hub_manifest("ns/gone") == []
 
 
@@ -487,3 +496,28 @@ def test_describe_finds_a_tenstorrent_copy(curated_catalog, monkeypatch):
     monkeypatch.setattr(bundles, "search_verified_copies", copies)
     found = bundles.describe("tenstorrent/x")
     assert (found.name, found.copy_of, asked) == ("Tenstorrent/X", "ns/x", ["x"])
+
+
+# -- v6 thin bundles ---------------------------------------------------------------------
+def test_is_thin_reads_the_installed_manifest(thin_bundle):
+    assert bundles.is_thin(thin_bundle.repo_id)
+    assert bundles.is_thin(thin_bundle.repo_id.upper())  # the index is case-blind
+
+
+def test_is_thin_is_false_for_an_installed_v5_bundle(thin_bundle):
+    (thin_bundle.install / MANIFEST_NAME).write_text(json.dumps({"schema_version": "5"}))
+    assert not bundles.is_thin(thin_bundle.repo_id)
+
+
+def test_is_thin_asks_the_hub_only_for_an_unpulled_bundle(isolated_dirs, monkeypatch):
+    manifests = {
+        "ns/thin": {"schema_version": "6", "deps": {"python": "3.12"}},
+        "ns/fat": {"schema_version": "5"},
+        "ns/box": {"schema_version": "5.1", "container": {"kind": "vllm-plugin"}},
+    }
+    monkeypatch.setattr(bundles, "hub_manifest", manifests.get)
+    assert bundles.is_thin("ns/thin")
+    assert not bundles.is_thin("ns/fat")
+    assert not bundles.is_thin("ns/box")
+    assert not bundles.is_thin("ns/unknown")  # unknown keeps the container path
+    assert not bundles.is_thin("ns/thin", offline=True)
