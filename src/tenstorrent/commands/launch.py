@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import shlex
 import sys
+from pathlib import Path
 
 import typer
 from rich.console import Group
@@ -31,7 +33,8 @@ from ..backends.serving.model_manager import ModelManagerBackend
 from ..cli import JsonFlag, NoColorFlag, QuietFlag, VerboseFlag, handle_tt_errors
 from ..context import get_app_context
 from ..errors import ExitCode, TTError
-from ..launchers import LAUNCHERS, Launcher
+from ..launchers import LAUNCHERS, Launcher, notebook
+from ..launchers.apps.jupyter import TOOL as TOOL_JUPYTER
 from ..launchers.base import (
     DEFAULT_WEB_PORT,
     LaunchEnv,
@@ -304,10 +307,118 @@ def _connect(
 
 
 for _name, _launcher_obj in LAUNCHERS.items():
+    # An adapter that needs no served model is not connecting anything, so it is
+    # not this command: it brings its own (`jupyter`, below).
+    if not getattr(_launcher_obj, "needs_model", True):
+        continue
     launch_app.command(
         _name,
         help=f"Connect {_name} ({'terminal client' if _launcher_obj.hands_over_terminal else 'web service'}).",
     )(handle_tt_errors(_connect))
+
+
+# -- jupyter -----------------------------------------------------------------------
+@launch_app.command("jupyter")
+@handle_tt_errors
+def jupyter(
+    ctx: typer.Context,
+    directory: str = typer.Option(
+        None, "--dir", "-d", help="Where the notebooks are (default: ~/tt-notebooks)."
+    ),
+    port: int = typer.Option(
+        notebook.DEFAULT_PORT,
+        "--port",
+        min=1,
+        max=65535,
+        help=f"Port for the notebook server (default {notebook.DEFAULT_PORT}).",
+    ),
+    no_browser: bool = typer.Option(
+        False, "--no-browser", help="Never open a browser, even with a display."
+    ),
+    model: str = typer.Option(
+        None, "--model", help="Which served model the notebook should point at."
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Show what would be done, and change nothing."
+    ),
+    json_mode: JsonFlag = False,
+    quiet: QuietFlag = False,
+    verbose: VerboseFlag = False,
+    no_color: NoColorFlag = False,
+) -> None:
+    """Open JupyterLab on this machine (installs it the first time).
+
+    Unlike the other clients here it needs nothing served: a notebook is worth
+    having on its own. When a model is being served, the notebook is told where it
+    is, in `TT_MODEL_URL` and `OPENAI_BASE_URL`.
+
+    tt's tool directory is on the notebook's PATH, so a cell can call `tt`,
+    `tt-bio` and the rest by name. For a notebook that folds — one that has to
+    `import tt_bio` and open a chip — use `tt bio notebook`, which is this with
+    tt-bio's own interpreter and a reservation of the chips.
+    """
+    appctx = get_app_context(ctx)
+    appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
+    launcher = _launcher("jupyter")
+
+    workdir = Path(directory).expanduser() if directory else Path.home() / "tt-notebooks"
+    # Pointed at a model only if one is already being served: nothing here starts
+    # one, and a notebook with nothing behind it is the ordinary case. Asking for a
+    # particular model and finding none is still an error — that was a request.
+    try:
+        served = _discover_local(appctx)
+    except TTError:
+        if model:
+            raise
+        served = []
+    target = _select(appctx, served, model) if served else None
+
+    executable = launcher.locate(appctx) if dry_run else str(appctx.registry.ensure(
+        TOOL_JUPYTER, offline=appctx.offline
+    ))
+    token = notebook.new_token()
+    browser = not no_browser and notebook.has_display()
+    argv = notebook.lab_argv(
+        executable or "jupyter", port=port, directory=workdir, browser=browser
+    )
+    env = notebook.with_tools_on_path(dict(os.environ), appctx.paths.tool_bin_dir)
+    env[notebook.TOKEN_ENV] = token
+    if target is not None:
+        env |= {
+            "TT_MODEL_URL": target.base_url,
+            "TT_MODEL_ID": target.served_id,
+            "OPENAI_BASE_URL": target.base_url,
+        }
+
+    url = notebook.url_for(port, token)
+    payload = {
+        "directory": str(workdir),
+        "port": port,
+        "url": url,
+        "model": None if target is None else {"id": target.served_id, "url": target.base_url},
+        "command": argv,
+        "started": not dry_run,
+    }
+
+    def render(data: dict) -> Group:
+        lines = [Text(f"Notebooks: {data['directory']}")]
+        if data["model"]:
+            lines.append(Text(f"Serving now: {data['model']['id']} at {data['model']['url']}"))
+        lines += [Text(each) for each in notebook.directions(data["url"], data["port"])]
+        if not data["started"]:
+            lines.append(Text(f"Would run: {shlex.join(data['command'])}"))
+        return Group(*lines)
+
+    # soft_wrap, because the URL and the `ssh -L` line are there to be copied: rich
+    # crops a long line to the terminal rather than folding it, and a URL missing its
+    # last ten characters is a token that does not work. The terminal wraps instead.
+    appctx.output.emit(payload, renderer=render, soft_wrap=True)
+    if dry_run or json_mode:
+        # Handing the terminal to a server and emitting clean JSON on it are
+        # mutually exclusive, as they are for `tt bio notebook`.
+        return
+    workdir.mkdir(parents=True, exist_ok=True)
+    appctx.runner.exec_tty(argv, env=env)
 
 
 # -- list -------------------------------------------------------------------------
@@ -330,19 +441,38 @@ def _catalog(appctx) -> list[dict]:
     """What each client is and whether it could run right now."""
     rows = []
     for launcher in LAUNCHERS.values():
-        executable = _installed_or_none(launcher, appctx.config, appctx.output)
-        # Only container clients have a state to report; asking is one `docker
-        # inspect`, so it stays cheap enough for a listing.
-        state = getattr(launcher, "container_state", None)
+        # An adapter that knows where its own program lives (tt installs Jupyter)
+        # is asked; the rest are looked for on PATH, as before.
+        finder = getattr(launcher, "locate", None)
+        executable = (
+            finder(appctx) if finder else _installed_or_none(launcher, appctx.config, appctx.output)
+        )
+        # Container clients report container_state and host services service_state;
+        # either is one cheap question, so a listing can afford to ask.
+        container = getattr(launcher, "container_state", None)
+        state = container or getattr(launcher, "service_state", None)
+        # Asked once: for a container client this is a `docker inspect`.
+        now = state(executable, appctx.runner) if state else None
         rows.append(
             {
                 "tool": launcher.id,
-                "kind": "terminal" if launcher.hands_over_terminal else "web service",
+                "kind": getattr(
+                    launcher,
+                    "kind",
+                    "terminal" if launcher.hands_over_terminal else "web service",
+                ),
                 "requires_tool_calling": launcher.requires_tool_calling,
+                "needs_model": getattr(launcher, "needs_model", True),
                 "configures": launcher.target(),
                 "needs": " or ".join(launcher.binaries),
                 "available": executable is not None,
-                "container_state": state(executable, appctx.runner) if state else None,
+                # tt installs this one itself, so "not here yet" is not a problem
+                # the person has to solve before running it.
+                "installs": getattr(launcher, "installs_itself", False),
+                # `state` covers both kinds; `container_state` is kept as it was,
+                # so anything reading this JSON for containers still works.
+                "state": now,
+                "container_state": now if container else None,
             }
         )
     return rows
@@ -353,18 +483,24 @@ def _catalog_renderer(rows: list[dict]) -> Table:
     for column in ("client", "kind", "model", "status", "configures"):
         table.add_column(column, overflow="fold")
     for row in rows:
-        if not row["available"]:
+        if not row["available"] and row.get("installs"):
+            status = "[dim]installs on use[/dim]"
+        elif not row["available"]:
             status = f"[dim]needs {row['needs']}[/dim]"
-        elif row["container_state"] == "running":
+        elif row["state"] == "running":
             status = "[green]running[/green]"
-        elif row["container_state"] == "stopped":
+        elif row["state"] == "stopped":
             status = "stopped"
         else:
             status = "ready"
+        if not row.get("needs_model", True):
+            wants = "none needed"
+        else:
+            wants = "tool calling" if row["requires_tool_calling"] else "any chat model"
         table.add_row(
             row["tool"],
             row["kind"],
-            "tool calling" if row["requires_tool_calling"] else "any chat model",
+            wants,
             status,
             row["configures"],
         )
@@ -397,7 +533,10 @@ def stop(
             f"{launcher.id}` to undo its configuration.",
             exit_code=ExitCode.USAGE,
         )
-    executable = resolve_executable(launcher, appctx.config, appctx.output)
+    finder = getattr(launcher, "locate", None)
+    executable = finder(appctx) if finder else resolve_executable(
+        launcher, appctx.config, appctx.output
+    )
     if state(executable, appctx.runner) != "running":
         appctx.output.status(f"{launcher.target()} is not running.")
         appctx.output.emit({"tool": launcher.id, "stopped": False}, renderer=lambda _: None)
