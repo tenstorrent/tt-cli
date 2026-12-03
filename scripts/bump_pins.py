@@ -354,6 +354,9 @@ _REVIEW_ITEMS = {
     "tt-model (tt-model-manager)": [
         "Re-check the `org.tenstorrent.tt-model` label family and `tt-model-<name>-<profile>` "
         "container naming `tt model ps` reads (upstream src/tt_kernel/container.py).",
+        "Re-check the `.serve.pid` file and `[vLLM self-contained: ` line a bare-metal bundle "
+        "serve leaves (upstream src/tt_kernel/cli.py), which `tt model ps` and the boot "
+        "watcher read.",
     ],
     "tt-studio": [
         "Re-check the `tt-studio` command's `run <model>`, `--stop-model <model>` and `--stop` "

@@ -30,7 +30,7 @@ TT_MODEL_LABELS = {
 CONTRACT_KEYS = {
     "name", "backend", "container", "container_id", "image", "port", "base_url",
     "status", "health", "started_at", "uptime_s", "profile", "served_id",
-    "devices",
+    "devices", "pid",
 }
 
 
@@ -165,6 +165,24 @@ def test_ps_without_container_runtime_is_tool_missing(runner, monkeypatch):
     result = runner.invoke(app, ["model", "ps", "--json"])
     assert result.exit_code == ExitCode.TOOL_MISSING
     assert json.loads(result.output)["error"]["code"] == "TOOL_MISSING"
+
+
+@pytest.mark.fakes_only
+def test_ps_lists_a_thin_bundle_server_without_docker(runner, thin_bundle, monkeypatch):
+    monkeypatch.setattr(
+        "tenstorrent.backends.serving.inference_server.shutil.which", lambda name: None
+    )
+    proc = thin_bundle.serve(port=20009)
+    result = runner.invoke(app, ["model", "ps", "--no-probe", "--json"])
+    assert result.exit_code == 0, result.output
+    [row] = _served(result)["served"]
+    assert set(row) == CONTRACT_KEYS
+    assert (row["name"], row["backend"], row["pid"]) == ("acme/thin", "model-manager", proc.pid)
+    assert (row["container"], row["port"], row["devices"]) == (None, 20009, [0, 1])
+    assert row["base_url"] == "http://127.0.0.1:20009/v1"
+
+    names = runner.invoke(app, ["model", "ps", "--names"])
+    assert names.output.split() == ["acme/thin"]  # so `tt model stop $(tt model ps --names)` stops it
 
 
 @pytest.mark.fakes_only
