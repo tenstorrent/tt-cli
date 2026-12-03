@@ -53,7 +53,7 @@ class StudioModel:
 
 
 # Models studio deploys from its own images, absent from the tt-inference-server
-# spec. From tt-studio v2.12.0's catalog (its `hand_owned` entries, minus
+# spec. From tt-studio v2.13.1's catalog (its `hand_owned` entries, minus
 # Llama-3.1-8B-Instruct and Qwen3.8-27B, which the spec carries).
 STUDIO_OWN_MODELS: tuple[StudioModel, ...] = (
     StudioModel("Qwen3.5-9B", "Qwen/Qwen3.5-9B", ("p150",), "EXPERIMENTAL", 9),
