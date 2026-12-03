@@ -75,6 +75,11 @@ exclude = [".github", ".gitignore"]
 [dependency-groups]
 dev = [
     "pytest>=8",
+    # Only the tests read it: the example inputs tt writes are YAML, and a test
+    # that checks them against the schema tt-bio parses has to parse them too.
+    # It arrives transitively through huggingface_hub either way; declared
+    # because we import it, as `packaging` is above.
+    "pyyaml>=6",
 ]
 
 [tool.pytest.ini_options]

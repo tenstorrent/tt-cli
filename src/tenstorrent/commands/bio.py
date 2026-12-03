@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import textwrap
 from dataclasses import dataclass
@@ -97,6 +98,8 @@ bio_app = typer.Typer(
         f"{_SHORT_HELP}\n\n"
         "New here? Run [bold]tt bio notebook[/bold]. It installs tt-bio, then opens a "
         "notebook that folds a small protein on this machine and draws the result.\n\n"
+        "Staying in the terminal? [bold]tt bio example[/bold] writes the input files "
+        "the commands below ask for, so there is something to fold.\n\n"
         "To fold many targets, give [bold]tt bio predict[/bold] a directory: every "
         "target in it is folded, spread across all the chips nothing else is using.\n\n"
         "[bold]tt bio <command> --help[/bold] lists a command's options. They are "
@@ -1529,6 +1532,192 @@ def notebook(
 
 
 @handle_tt_errors
+def example(
+    ctx: typer.Context,
+    names: list[str] = typer.Argument(
+        None,
+        metavar="[name]...",
+        help="Which examples to write (default: all of them). `--list` names them.",
+    ),
+    directory: str = typer.Option(
+        None,
+        "--dir",
+        "-d",
+        help="Where to write them (default: ./tt-bio-example).",
+    ),
+    list_only: bool = typer.Option(
+        False, "--list", help="Say what there is and write nothing."
+    ),
+    force: bool = typer.Option(
+        False, "--force", help="Overwrite files that are already there."
+    ),
+    json_mode: bool = typer.Option(False, "--json", help="Emit machine-readable JSON."),
+    quiet: QuietFlag = False,
+    verbose: VerboseFlag = False,
+    no_color: NoColorFlag = False,
+) -> None:
+    """Write example inputs, ready to fold.
+
+    Every `tt bio` command that runs a model takes a file, and a machine that has
+    just installed tt-bio has no such file: tt-bio's own examples are in its git
+    repository, which an install through `tt bio` never clones. This writes them.
+
+    They are small on purpose. The fold is ubiquitin, which comes back in about
+    fifteen seconds, and the ligands are scored rather than folded, so the first
+    thing a new user sees finishes while they are still watching it.
+
+    A file that is already there is kept, so a re-run never costs you an edit.
+
+    Needs no chips and no tt-bio, so it works before anything is installed.
+    """
+    from rich.console import Group, RenderableType
+    from rich.padding import Padding
+    from rich.table import Table
+    from rich.text import Text
+
+    from . import bio_example
+
+    appctx = get_app_context(ctx)
+    appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
+
+    try:
+        picked = bio_example.chosen(names)
+    except KeyError as unknown:
+        raise TTError(
+            f"There is no example called {unknown.args[0]!r}.",
+            why=f"The examples are {', '.join(bio_example.NAMES)}.",
+            next_step="Run `tt bio example` for all of them, or name one of those.",
+            exit_code=ExitCode.USAGE,
+            reason="bio.example.unknown_name",
+            details={"name": unknown.args[0], "examples": list(bio_example.NAMES)},
+        ) from None
+
+    where = Path(directory).expanduser() if directory else Path("tt-bio-example")
+    written: list[str] = []
+    kept: list[str] = []
+    not_mine: list[str] = []
+    if list_only:
+        # Said rather than ignored in silence: someone who typed `--dir` meant it.
+        ignored = [flag for flag, given in (("--dir", directory), ("--force", force)) if given]
+        if ignored:
+            appctx.output.ui.note(
+                f"`--list` writes nothing, so {' and '.join(ignored)} "
+                f"{'was' if len(ignored) == 1 else 'were'} ignored."
+            )
+    else:
+        if where.exists() and not where.is_dir():
+            raise TTError(
+                f"{where} is a file, not a directory.",
+                why="The examples are several files, so they need a directory.",
+                next_step="Name a directory with `--dir`, or move that file aside.",
+                exit_code=ExitCode.USAGE,
+                reason="bio.example.not_a_directory",
+                details={"directory": str(where)},
+            )
+        result = bio_example.write(where, picked, force=force)
+        written, kept, not_mine = result.wrote, result.kept, result.not_mine
+        if result.stopped is not None:
+            raise TTError(
+                f"Could not write {where / result.stopped}.",
+                why=result.why,
+                next_step=_after_a_half_write(where, written),
+                exit_code=ExitCode.ERROR,
+                reason="bio.example.write_failed",
+                details={
+                    "directory": str(where),
+                    "stopped_at": result.stopped,
+                    # What did land, so a reader of the JSON is not told the
+                    # directory is untouched when it is half full.
+                    "written": written,
+                    "kept": kept,
+                },
+            )
+
+    payload = {
+        "directory": None if list_only else str(where),
+        "written": written,
+        "kept": kept,
+        # A README that was there before tt was, which tt leaves alone whatever
+        # flags it is given.
+        "not_mine": not_mine,
+        "examples": [
+            {
+                "name": example.name,
+                "summary": example.summary,
+                "command": example.command,
+                "files": example.paths,
+            }
+            for example in picked
+        ],
+    }
+
+    def render(data: dict) -> RenderableType:
+        listing = data["directory"] is None
+        table = Table(show_header=listing, box=None, pad_edge=False)
+        # The command does not wrap: half a command line on each of two rows is
+        # not something to copy. The description takes what is left.
+        table.add_column("Run" if listing else "", style="bold", no_wrap=True)
+        table.add_column("What it does" if listing else "")
+        for item in data["examples"]:
+            table.add_row(item["command"], item["summary"])
+        if listing:
+            return table
+        said: list[RenderableType] = [Text(_wrote(data))]
+        # Where to run them from: every command names its file without a path, which
+        # is only true from inside the directory they were just written to. Already
+        # there, with `--dir .`, so nothing to say.
+        steps: list[RenderableType] = []
+        if data["directory"] not in (".", "./"):
+            steps.append(Text(f"cd {shlex.quote(data['directory'])}", style="bold"))
+        steps.append(table)
+        said += [Text(""), *(Padding(step, (0, 0, 0, 2)) for step in steps)]
+        return Group(*said)
+
+    appctx.output.emit(payload, renderer=render)
+
+
+def _after_a_half_write(where: Path, written: list[str]) -> str:
+    """What to do when the writing stopped part of the way through. What already
+    landed is named: those files are tt's, not the reader's, and the next run
+    would otherwise report them as kept."""
+    if not written:
+        return "Nothing was written. Name a directory you can write to with `--dir`."
+    listed = ", ".join(written)
+    return (
+        f"{len(written)} file{'' if len(written) == 1 else 's'} did land in {where} "
+        f"({listed}). Clear the way and run it again, or write them somewhere else "
+        f"with `--dir`."
+    )
+
+
+def _wrote(data: dict) -> str:
+    """What `tt bio example` did, in one line. A file left alone is said plainly:
+    someone re-running this after editing an example should see that their edit
+    is still there, and how to say otherwise."""
+    written, kept, where = len(data["written"]), len(data["kept"]), data["directory"]
+    theirs = data.get("not_mine") or []
+    # `--force` was given and these were still kept, so pointing at it would be
+    # advice that does not work. Say whose they are instead.
+    how = (
+        f" {_and_listed(theirs)} is not tt's, so it was left alone."
+        if theirs
+        else " (`--force` to replace)"
+    )
+    if not kept:
+        return f"Wrote {written} file{'' if written == 1 else 's'} to {where}."
+    if not written:
+        return f"Everything was already in {where}, left as you had it.{how}"
+    return (
+        f"Wrote {written} file{'' if written == 1 else 's'} to {where}; "
+        f"left {kept} as you had {'it' if kept == 1 else 'them'}.{how}"
+    )
+
+
+def _and_listed(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+@handle_tt_errors
 def status(
     ctx: typer.Context,
     json_mode: bool = typer.Option(False, "--json", help="Emit machine-readable JSON."),
@@ -1643,6 +1832,7 @@ def install_deps(
 # In one place, because the order here is the order of `tt bio --help`: where to
 # start, then the models, then the machine they run on.
 bio_app.command("notebook", rich_help_panel=PANEL_START)(notebook)
+bio_app.command("example", rich_help_panel=PANEL_START)(example)
 for _name in ("predict", "design", "affinity", "dock", "embed", "saprot"):
     _passthrough(_name, PANEL_MODELS)
 bio_app.command("status", rich_help_panel=PANEL_MACHINE)(status)

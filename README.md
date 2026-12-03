@@ -170,8 +170,9 @@ use at the version `tt` pins, so there is no environment to build.
 
 ```bash
 tt bio status                                   # what is installed, and which chips are free
+tt bio example                                  # inputs to run the commands below on
 tt bio preflight boltz2                         # can this machine run it right now?
-tt bio predict prot.yaml --model boltz2         # fold, on chips nothing else is using
+tt bio predict target.yaml --model boltz2       # fold, on chips nothing else is using
 tt bio predict targets/ --model esmfold2-fast   # a directory: every target, across the free chips
 tt bio design binder.yaml --num_designs 10      # design binders against a target
 tt bio embed proteins.fasta --model esmc-600m   # protein embeddings
@@ -180,6 +181,22 @@ tt bio dock receptor.pdb --ligand CCO           # dock a small molecule and rank
 tt bio run evaluate --help                      # any other tt-bio command, forwarded as-is
 tt bio install-deps                             # the compiler its kernels need (no sudo)
 ```
+
+Those commands all name a file, and a machine that has just installed tt-bio has none:
+tt-bio's own examples live in its git repository, which installing through `tt bio` never
+clones. `tt bio example` writes them — a fold, a binder design against what that fold
+produced, and three ligands to screen — into `./tt-bio-example`, with a README and the
+command for each:
+
+```bash
+tt bio example
+cd tt-bio-example
+tt bio predict target.yaml
+```
+
+They are tt's own files, not copies: small enough to finish while you watch, and each one
+run on a QuietBox 2 before it was written down. An example you have edited is never
+overwritten by a later `tt bio example`.
 
 If you have not used tt-bio before, start with the notebook rather than the flags:
 
