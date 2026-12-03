@@ -167,13 +167,17 @@ class CatalogSource(Protocol):
     def entries(self) -> list[ModelInfo]: ...
 
 
-def scan_hf_cache() -> dict[str, int]:
-    """repo_id → size on disk, for models present in the HuggingFace cache."""
+def scan_hf_cache(cache_dir: Path | None = None) -> dict[str, int]:
+    """repo_id → size on disk, for models present in a HuggingFace cache.
+
+    `cache_dir` names one other than the ordinary one — tt-bio puts its hub cache
+    under `$TT_BIO_CACHE` (see `backends/bio/catalogue.hf_cache`).
+    """
     from huggingface_hub import scan_cache_dir
     from huggingface_hub.errors import CacheNotFound
 
     try:
-        info = scan_cache_dir()
+        info = scan_cache_dir(cache_dir)
     except CacheNotFound:
         return {}
     return {
@@ -206,13 +210,16 @@ def _on_disk() -> dict[str, int]:
     """repo_id → size on disk, over every cache tt knows how to read.
 
     The Hugging Face cache, corrected for the tt-bio models: some of their
-    weights live in tt-bio's own cache root rather than this one, and most of
-    them need more than the repo their entry names
+    weights live in tt-bio's own cache root rather than this one, most of them
+    need more than the repo their entry names, and `$TT_BIO_CACHE` moves the hub
+    cache tt-bio reads out from under this scan entirely
     (`backends/bio/catalogue.resolved`).
     """
-    from ..backends.bio.catalogue import resolved
+    from ..backends.bio.catalogue import hf_cache, resolved
 
-    return resolved(scan_hf_cache())
+    sizes = scan_hf_cache()
+    elsewhere = hf_cache()
+    return resolved(sizes, scan_hf_cache(elsewhere) if elsewhere is not None else None)
 
 
 def unknown_model_error(name: str, origin: str) -> TTError:

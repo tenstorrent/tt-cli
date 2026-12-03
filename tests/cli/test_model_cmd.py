@@ -1864,6 +1864,24 @@ def test_model_info_for_a_model_both_paths_offer(runner):
     assert "--studio" in result.output
 
 
+def test_model_info_still_says_every_board_a_model_runs_on(runner):
+    """Boards whose entry reads identically now share a row, so that a model that
+    runs the same way everywhere stops printing ten copies of one line. A board
+    that is on the box and absent from this table reads as one the model does not
+    run on, so the sharing must name all of them and must not merge two entries
+    that differ."""
+    result = runner.invoke(app, ["model", "info", "Llama-3.1-8B-Instruct"])
+    assert result.exit_code == 0, result.output
+    # p300 and p300x2 say the same thing: one row, both named.
+    assert "on p300, p300x2" in result.output
+    # n150's context and p150x4's serve_overrides differ from it and from each
+    # other, so all three rows are still there.
+    assert "on n150" in result.output
+    assert "COMPLETE, max context 65536" in result.output
+    assert result.output.count("max context 131072") == 2
+    assert "served as p300x2" in result.output
+
+
 @pytest.mark.fakes_only
 def test_model_stop_asks_studio_when_studio_deployed_a_shared_model(
     runner, studio_bin, fake_docker

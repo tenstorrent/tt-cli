@@ -61,7 +61,7 @@ This is not an exhaustive list. For the full list of commands and options in eac
 | Model serving | Functionality |
 |---|---|
 | `tt model list` | Models that run on this machine's detected hardware, from three sources: the released catalog (models Tenstorrent ships and tests via tt-inference-server), community bundles, and the biomolecular models `tt bio` runs — which are not served, see [The tt-bio models in `tt model`](/docs/bio-models.md) (`--all` for every device; `--cached`, `--type`, `--hw` filters) |
-| `tt model list --catalog` / `--community` | Narrow to one source: `--catalog` for the released catalog only; `--community` for bundles anyone has published with tt-model-manager on the Hugging Face Hub, not tested or maintained by Tenstorrent (served with `tt serve <namespace>/<name>`); `--community --cached` for the ones installed here |
+| `tt model list --catalog` / `--community` | Narrow to one source: `--catalog` for the released catalog and the tt-bio models; `--community` for bundles anyone has published with tt-model-manager on the Hugging Face Hub, not tested or maintained by Tenstorrent (served with `tt serve <namespace>/<name>`); `--community --cached` for the ones installed here |
 | `tt model search [QUERY]` | Search the Hub for published tt-model bundles (`--catalog` for community-catalog listings only; `--arch`, `--limit`) |
 | `tt model info NAME` | Model metadata: engines, per-device support/status, requirements, cache state; for a tt-model bundle id, its manifest and compatibility verdict (or catalog row) |
 | `tt model pull NAME` | Download a catalog model's weights, a tt-model bundle, or any HuggingFace repo's weights (`--bundle` / `--weights-only` override detection; `--offline`; bundles: `--force`, `--no-weights`); for a tt-bio model it runs `tt bio weights --download`, which puts them where tt-bio reads them |
@@ -224,10 +224,10 @@ $ tt model list --type structure
 ```
 
 They are not served models, so `tt serve boltz2` says so rather than trying, and names the
-`tt bio` command instead; the profiles column, which on a served row is the smallest board
-each serving configuration needs, is simply the boards a tt-bio model runs on. `tt model info
-boltz2` says what it does, which boards, whether its weights are here, and the command that
-runs it. `tt model pull boltz2` fetches those weights by running `tt bio weights --download`,
+`tt bio` command instead; the profiles column holds the same board tags it does for every
+other row, read here as where the command runs rather than where a server would. `tt model
+info boltz2` says what it does, which boards, whether its weights are here, and the command
+that runs it. `tt model pull boltz2` fetches those weights by running `tt bio weights --download`,
 which puts them where tt-bio looks and brings what else the model needs — a plain Hugging Face
 download would do neither. What a row promises, how "the weights are here" is decided, and
 where the bring-up code should live are in [docs/bio-models.md](/docs/bio-models.md).

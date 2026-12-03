@@ -40,10 +40,10 @@ a request/response shape worth standardising for folding?) long before it is a
 plumbing one.
 
 **Not tt-bio's whole model list.** Ten entries, covering the six families
-DEVSTACK-672 names. Protenix, Mol-1, OpenFold3, OpenBind, RFdiffusion3,
-RFD4-Proteina, PXDesign, OpenDDE and DiffDock are models tt-bio can run and this
-table does not claim. Each row is a promise tt has checked; adding one is a row in
-`MODELS`.
+DEVSTACK-672 names. Protenix, Mol-1, OpenFold3, OpenBind, RF3, AF2-IG,
+RFdiffusion3, RFD4-Proteina, PXDesign, OpenDDE and DiffDock are models tt-bio can
+run and this table does not claim. Each row is a promise tt has checked; adding one
+is a row in `MODELS`.
 
 **Not a question asked of tt-bio.** The table is static. Shelling out to tt-bio for
 it costs 1.8 s — essentially all of it importing tt-bio, measured on a QuietBox 2 —
@@ -66,6 +66,21 @@ and BoltzGen live under tt-bio's cache root (`$TT_BIO_CACHE`, `$BOLTZ_CACHE`, el
 `~/.boltz`), which is upstream Boltz's layout. A Hugging Face cache scan reports them
 missing while 14 GB sits on disk.
 
+`$TT_BIO_CACHE` moves both halves: tt-bio defaults its *hub* cache to
+`$TT_BIO_CACHE/hf` unless `HF_HOME` or `HF_HUB_CACHE` is set, so tt scans that one
+too when the variable is set. Missing this would be the same column lying twice over
+— every model ticked on a box where nothing is downloaded yet, and every model blank
+on a box where somebody moved the cache, which is what the variable is for.
+`$BOLTZ_CACHE` keeps its older meaning and moves only the flat half.
+
+What counts as present is a named file, never a directory. tt-bio creates
+`~/.boltz/boltzgen/` before it fills it, so a download stopped part way leaves the
+directory behind and a row keyed off it would read a confident ✓ 0 B. BoltzGen's six
+checkpoints are named one by one. For `mols`, which tt-bio *extracts* from
+`mols.tar`, the evidence is tt-bio's own `.complete-mols` marker — written only once
+the extraction verifies all 45,227 entries, and read rather than recounted, because
+a listing that stats 45,227 paths is a listing nobody wants.
+
 Most of them also need more than the repo their entry names. ESMFold2-Fast's own
 weights are 0.70 GiB and will not fold without ESMFold2's chemical-component
 dictionary; Nesso-1 reads sequences with ESM-2, which is four times its own size. A
@@ -74,11 +89,29 @@ begins with a multi-gigabyte download — the one thing this column must not do.
 model counts as cached only when everything it needs is there, and the size shown is
 the total.
 
+One number here will not match tt-bio's: `tt bio weights` counts `mols.tar` *and*
+the `mols/` it unpacks, so its figure for Boltz-2 is larger. This column counts each
+byte once, because what it is for is "how much disk did this cost me".
+
+Hugging Face sizes are also revision-blind: `scan_cache_dir` reports a repo as
+present whatever revision is cached, while tt-bio pins exact revisions for the
+`biohub/*` and `westlake-repl/*` repos. A repo cached at another revision would read
+✓ for a run that still downloads. Not reproduced, and not worth a revision check on
+every listing until it is.
+
 `tt bio weights` remains the detailed view: per artifact, with verification, and the
 `--download` that fetches what is missing. `tt model pull <name>` runs exactly that
 rather than a Hugging Face snapshot download, because a snapshot would put two of
 these models where nothing reads them and would skip putting the compiler tt-bio's
 kernels need in place.
+
+One consequence of routing through tt-bio is worth saying out loud, and `tt model
+pull --help` now says it: on a box where `tt bio` has never run, the first
+`tt model pull <bio model>` installs tt-bio first — several GB of it (6.7 GB
+measured on the QuietBox 2 this was built on), because the `[tenstorrent]` extra
+brings the ttnn wheel with it. It is the same install `tt bio` would do on its own
+first run, so nothing is paid twice; but somebody who arrived from `tt model list`
+has not met `tt bio` yet, and "download a model" does not sound like it.
 
 ## Recommendation: where the bring-up code should live
 

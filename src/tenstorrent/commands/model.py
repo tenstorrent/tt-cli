@@ -140,8 +140,9 @@ def _validate_hardware(hardware: str) -> str:
 
 _MODEL_CAPTION = (
     "source: tt-inference-server/tt-studio catalog vs. HuggingFace/local community "
-    "vs. `tt bio`. profiles: smallest board/mesh tag per capability, or just the "
-    "boards it runs on where tt-bio rows run under `tt bio`, not `tt serve`. "
+    "vs. `tt bio`; tt-bio rows run under `tt bio`, not `tt serve`, and their "
+    "profiles column is the same board tags read as where the command runs. "
+    "profiles: smallest board/mesh tag per capability. "
     "`tt model list --help` for details."
 )
 
@@ -590,14 +591,18 @@ def _info_renderer(payload: dict) -> RenderableType:
         return table
     # Under the table, not in it: a table cell is about half the terminal wide,
     # and a command that wraps mid-flag is one nobody can copy.
-    return Group(
-        table,
-        "",
-        "Run it with:",
-        f"  {entry.command}",
-        "`tt bio example` writes an input to try it on, with a README saying what "
-        "each one is for.",
-    )
+    lines = [table, "", "Run it with:", f"  {entry.command}"]
+    if entry.has_example:
+        lines.append(
+            "`tt bio example` writes an input to try it on, with a README saying "
+            "what each one is for."
+        )
+    else:
+        # `tt bio example` writes a fold, a binder design and ligands to score, and
+        # nothing an embedding model takes. Offering it here would be the last line
+        # a dead-ended user reads.
+        lines.append(f"The input is {entry.input_note}.")
+    return Group(*lines)
 
 
 @model_app.command("info", no_args_is_help=True)
@@ -627,7 +632,15 @@ def model_info(
     if bundle is not None:
         _bundle_info(appctx, bundle, json_mode=json_mode)
         return
-    appctx.output.emit(dataclasses.asdict(model), renderer=_info_renderer)
+    payload = dataclasses.asdict(model)
+    entry = bio.BY_NAME.get(model.name) if bio.is_bio(model) else None
+    if entry is not None:
+        # The ticket's "an entry leads to the command that runs it" has to hold for
+        # a script too, and the renderer's two extra lines are not in the dataclass.
+        # Added here rather than on ModelInfo: every other model would carry two
+        # empty fields for them, and field order is the `--json` contract.
+        payload |= {"summary": entry.summary, "run_command": entry.command}
+    appctx.output.emit(payload, renderer=_info_renderer)
 
 
 def _bundle_info(appctx, name: str, *, json_mode: bool) -> None:
@@ -828,7 +841,10 @@ def pull(
     """Download a model: a catalog model's weights, or a tt-model bundle.
 
     A tt-bio model's weights are fetched by tt-bio itself, which also fetches
-    what else that model needs and puts the files where tt-bio reads them.
+    what else that model needs and puts the files where tt-bio reads them. On a
+    box where `tt bio` has not run yet, that also installs tt-bio: several GB of
+    it, before the weights start, and it is what `tt bio` would have installed
+    anyway on the first run.
     """
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
@@ -887,6 +903,16 @@ def pull(
             exit_code=ExitCode.USAGE,
         )
     if bio.is_bio(model):
+        if weights_only:
+            raise TTError(
+                f"--weights-only does not apply to {model.name}.",
+                why="It means a plain HuggingFace snapshot, and two of these "
+                "models keep their checkpoints outside the HuggingFace cache: a "
+                "snapshot would put them where tt-bio does not look.",
+                next_step=f"`tt model pull {model.name}` fetches them the way "
+                "tt-bio reads them.",
+                exit_code=ExitCode.USAGE,
+            )
         # tt-bio's own downloader, not a Hugging Face snapshot — see
         # `commands/bio.download_weights` for why that distinction matters.
         if offline:
@@ -894,13 +920,24 @@ def pull(
                 f"Fetching {model.name}'s weights needs the network.",
                 why="tt-bio downloads and verifies each artifact itself; there is "
                 "no local-only mode to fall back on.",
-                next_step=f"Drop --offline, or `tt bio preflight {model.name}` to "
-                "see what is already on disk.",
+                next_step="Drop --offline. `tt bio weights` says what is already "
+                "on disk, if tt-bio is installed here.",
                 exit_code=ExitCode.OFFLINE,
             )
         from .bio import download_weights
 
         download_weights(appctx, model.name)
+        # Every other path through this command emits; without this one `--json`
+        # returns an empty stdout, and tt-bio's own table is all a caller gets.
+        appctx.output.emit(
+            {
+                "name": model.name,
+                "hf_repo": model.hf_repo,
+                "path": str(bio.cache_root()),
+                "pulled_by": "tt-bio",
+            },
+            renderer=lambda d: f"{d['name']} ready — fetched by `tt bio weights`.",
+        )
         return
     if not hub.has_hub_weights(model):
         raise TTError(

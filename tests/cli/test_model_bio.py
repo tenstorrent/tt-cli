@@ -192,6 +192,17 @@ def test_pull_hands_the_download_to_tt_bio(
     assert argv[0].endswith("tt-bio")
 
 
+def test_pull_says_the_first_one_installs_tt_bio_too(runner):
+    """Several GB of it, before a byte of weights. `tt bio` installs the same copy
+    on its own first run, so this is not an extra cost -- but a reader who came
+    here from `tt model list` has not met `tt bio` yet, and "download a model" is
+    not what they would call it."""
+    result = runner.invoke(app, ["model", "pull", "--help"])
+    said = " ".join(result.output.split())
+    assert "installs tt-bio" in said
+    assert "GB" in said
+
+
 def test_pull_offline_says_why_it_cannot(runner):
     result = runner.invoke(app, ["model", "pull", "esmc-600m", "--offline"])
     assert result.exit_code == ExitCode.OFFLINE

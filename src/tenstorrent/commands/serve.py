@@ -476,7 +476,10 @@ def _pick_model(appctx, catalog: ModelCatalog, backend: Backend) -> str:
             )
         label = "Pulled tt-model bundles"
     else:
-        models = catalog.list()
+        # Never the tt-bio rows: they are in the catalogue so `tt model list` can
+        # show them, and `tt serve` refuses every one. Offering them here would be
+        # a numbered list whose first answer is an error.
+        models = [m for m in catalog.list() if not bio.is_bio(m)]
         if backend is not Backend.auto:
             models = [m for m in models if backend.value in m.backends]
         device = _autodetect_device(appctx)

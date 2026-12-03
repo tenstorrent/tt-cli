@@ -28,11 +28,15 @@ def cache(tmp_path, monkeypatch):
 
 
 def _fill(root, model):
-    """Put every file `model` keeps in tt-bio's cache on disk."""
-    for name in model.cache_paths:
+    """Put every file `model` keeps in tt-bio's cache on disk, and the markers
+    tt-bio writes for the directories it extracts."""
+    for name in model.cache_files:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"x" * 1024)
+    for name in model.cache_derived:
+        (root / name).mkdir(parents=True, exist_ok=True)
+        (root / f".complete-{name}").write_text("ok")
 
 
 # -- the table ------------------------------------------------------------------------
@@ -92,15 +96,83 @@ def test_a_model_in_tt_bios_own_cache_is_found_there(cache):
     boltz2 = bio.BY_NAME["boltz2"]
     _fill(cache, boltz2)
     sizes = bio.resolved({})
-    assert sizes[boltz2.hf_repo] == 1024 * len(boltz2.cache_paths)
+    # The files it names, and not the directory it extracts one of them into:
+    # counting `mols` as well would double-count the 1.9 GB it came out of.
+    assert sizes[boltz2.hf_repo] == 1024 * len(boltz2.cache_files)
 
 
 def test_half_a_model_is_not_a_cached_model(cache):
     """The trunk without the affinity head is a fold that still downloads."""
     boltz2 = bio.BY_NAME["boltz2"]
     _fill(cache, boltz2)
-    (cache / boltz2.cache_paths[1]).unlink()
+    (cache / boltz2.cache_files[1]).unlink()
     assert boltz2.hf_repo not in bio.resolved({})
+
+
+def test_a_directory_that_exists_is_not_a_model_that_is_there(cache):
+    """tt-bio makes `boltzgen/` before it fills it, so an interrupted download
+    leaves it behind. Keyed off the directory, the row read a confident `0 B`."""
+    boltzgen = bio.BY_NAME["boltzgen"]
+    (cache / "boltzgen").mkdir()
+    assert boltzgen.hf_repo not in bio.resolved({})
+    # ...and one of six checkpoints is not six either.
+    (cache / boltzgen.cache_files[0]).write_bytes(b"x" * 1024)
+    assert boltzgen.hf_repo not in bio.resolved({})
+
+
+def test_an_extracted_directory_counts_only_once_tt_bio_says_it_verified(cache):
+    """`mols` is 45,227 files tt-bio unpacks from `mols.tar`, and it writes
+    `.complete-mols` only when the count checks out. tt reads that marker rather
+    than recounting: a listing must not stat 45,227 paths, and a half-unpacked
+    directory must not read as a model that is ready."""
+    boltz2 = bio.BY_NAME["boltz2"]
+    _fill(cache, boltz2)
+    assert boltz2.hf_repo in bio.resolved({})
+    (cache / ".complete-mols").unlink()
+    assert boltz2.hf_repo not in bio.resolved({})
+
+
+def test_a_relocated_cache_moves_the_hugging_face_half_too(tmp_path, monkeypatch):
+    """`$TT_BIO_CACHE` sets tt-bio's hub cache to `<root>/hf` unless the user set
+    HF_HOME or HF_HUB_CACHE (`tt_bio/weights.configure_hf_cache`). Reading the
+    ordinary cache instead would tick every model on a box with nothing on it."""
+    monkeypatch.delenv("HF_HOME", raising=False)
+    monkeypatch.delenv("HF_HUB_CACHE", raising=False)
+    monkeypatch.setenv("TT_BIO_CACHE", str(tmp_path / "elsewhere"))
+    assert bio.hf_cache() == tmp_path / "elsewhere" / "hf"
+    esmc = bio.BY_NAME["esmc-6b"]
+    # What the ordinary scan found is not what tt-bio would read.
+    assert esmc.hf_repo not in bio.resolved({esmc.hf_repo: 23}, {})
+    assert bio.resolved({}, {esmc.hf_repo: 23})[esmc.hf_repo] == 23
+
+
+def test_a_cache_the_user_placed_themselves_is_left_alone(tmp_path, monkeypatch):
+    """tt-bio does not move the hub cache when the user has already said where it
+    is, so neither does tt."""
+    monkeypatch.setenv("TT_BIO_CACHE", str(tmp_path / "elsewhere"))
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "mine"))
+    assert bio.hf_cache() is None
+    monkeypatch.delenv("HF_HOME")
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "mine"))
+    assert bio.hf_cache() is None
+
+
+def test_boltz_cache_moves_only_the_flat_half(tmp_path, monkeypatch):
+    """`$BOLTZ_CACHE` keeps its older meaning, and tt-bio reads the ordinary hub
+    cache with it set."""
+    monkeypatch.delenv("TT_BIO_CACHE", raising=False)
+    monkeypatch.delenv("HF_HOME", raising=False)
+    monkeypatch.delenv("HF_HUB_CACHE", raising=False)
+    monkeypatch.setenv("BOLTZ_CACHE", str(tmp_path / "flat"))
+    assert bio.cache_root() == tmp_path / "flat"
+    assert bio.hf_cache() is None
+
+
+def test_every_model_either_has_an_example_or_says_what_its_input_is():
+    """`tt model info` ends with one or the other, and offering `tt bio example`
+    for a model it writes nothing for is the last line a dead-ended user reads."""
+    for model in bio.MODELS:
+        assert model.has_example or model.input_note, model.name
 
 
 def test_a_model_missing_a_repo_it_depends_on_is_not_cached(cache):
@@ -116,7 +188,7 @@ def test_a_model_missing_a_repo_it_depends_on_is_not_cached(cache):
 
 def test_a_model_that_needs_only_its_own_repo_is_left_as_the_scan_found_it(cache):
     esmc = bio.BY_NAME["esmc-6b"]
-    assert not esmc.also_needs and not esmc.cache_paths
+    assert not esmc.also_needs and not esmc.cache_files
     assert bio.resolved({esmc.hf_repo: 23})[esmc.hf_repo] == 23
     assert esmc.hf_repo not in bio.resolved({})
 
