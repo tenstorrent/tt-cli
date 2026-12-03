@@ -61,6 +61,12 @@ def _spelled(name: str) -> str:
     return r"-(?:[ \t]*\n[ \t]*)?".join(re.escape(part) for part in name.split("-"))
 
 
+# What can follow the name without being a command of tt-bio's: `--help`, which
+# tt-bio names when it refuses a command line ("Try 'tt-bio --help' for help."), and
+# the `[OPTIONS]` of a usage line. Both read correctly as `tt bio ...` and run as
+# written. Other options are left alone, because there is no `tt bio --version`.
+_ALWAYS_NAMED = frozenset({"--help", "--help-all", "[OPTIONS]"})
+
 # One escape sequence, as a pattern and (below) compiled.
 _STYLING_SOURCE = r"\x1b\[[0-?]*[ -/]*[@-~]"
 
@@ -83,7 +89,10 @@ _INVOCATION = re.compile(
     + r")("
     + _GAP
     + r")("
-    + "|".join(_spelled(name) for name in sorted(UPSTREAM_COMMANDS, key=len, reverse=True))
+    + "|".join(
+        _spelled(name)
+        for name in sorted(UPSTREAM_COMMANDS | _ALWAYS_NAMED, key=len, reverse=True)
+    )
     + r")(?![\w-])"
 )
 
@@ -112,9 +121,40 @@ _STYLING = re.compile(_STYLING_SOURCE)
 
 def is_command_line(lead: str) -> bool:
     """Whether a `tt-bio <command>` that comes after `lead` on its line is a command
-    line. `lead` is the line so far, from its first character."""
-    lead = _STYLING.sub("", lead)
+    line. `lead` is the line so far, from its first character. A carriage return
+    starts a line as well: that is how a live display repaints one."""
+    lead = _STYLING.sub("", lead).rsplit("\r", 1)[-1]
     return bool(_ALONE_ON_ITS_LINE.fullmatch(lead) or _SET_OFF.search(lead))
+
+
+# The same thing over bytes, for output relayed as it is written (`session.py`).
+_INVOCATION_BYTES = re.compile(_INVOCATION.pattern.encode())
+
+# `tt-bio worker quietbox:tt0: device open failed` and `tt-bio worker quietbox:tt0
+# was stopped by SIGTERM` are lines a worker signs, not command lines: the word
+# after `worker` is its label (`<host>:tt<chip>`), where a command line has an
+# option (`tt-bio worker --connect URL`).
+_SIGNATURE = re.compile(r"\s+[^\s-]\S*:")
+_SIGNATURE_BYTES = re.compile(_SIGNATURE.pattern.encode())
+
+# The end of a chunk that may be the start of a command line: any beginning of
+# `tt-bio` (which click may itself have broken after its hyphen), or the whole name,
+# the gap, and the first letters of a command (broken after a hyphen in the same way).
+#
+# Each repeat has to end in the hyphen that lets another follow it, with the letters
+# that may end the name taken once at the end. Written as "letters, perhaps a hyphen",
+# repeated, the two ways of dividing the same letters multiply with every letter read,
+# and a long enough word stops the relay for minutes inside the regex, where no signal
+# handler runs.
+_WRAP = rb"[ \t]*\n[ \t]*"
+_NAME = rb"tt-(?:" + _WRAP + rb")?bio"
+_UNFINISHED = re.compile(
+    rb"(?:t|tt|tt-(?:" + _WRAP + rb")?(?:b|bi)?"
+    rb"|" + _NAME + rb"(?:(?:[ \t]+|" + _WRAP + rb")(?:[a-z]+-(?:" + _WRAP + rb")?)*[a-z]*)?)\Z"
+)
+# How far back a command line that is still arriving can start: the name, a command,
+# and the deepest indentation click wraps to, once for each break the two can carry.
+_LONGEST = len("tt-bio ") + max(len(name) for name in UPSTREAM_COMMANDS) + 3 * 40
 
 
 def as_tt(text: str, named: Collection[str], *, before: str = "") -> str:
@@ -132,12 +172,52 @@ def as_tt(text: str, named: Collection[str], *, before: str = "") -> str:
         if not is_command_line(lead if start else before + lead):
             return match[0]
         styling, spelling, gap, command = match.groups()
+        name = "".join(command.split())
+        if name == "worker" and _SIGNATURE.match(text, match.end()):
+            return match[0]
+        if name in _ALWAYS_NAMED:
+            return f"{styling}tt bio{gap}{command}"
         # Whatever click put between `tt-` and `bio`: a line break and the next
         # line's indentation, or nothing at all, where a plain space takes its place.
         broken = spelling[len("tt-") : -len("bio")]
-        name = f"tt{broken or ' '}bio"
-        if "".join(command.split()) in named:
-            return f"{styling}{name}{gap}{command}"
-        return f"{styling}{name} run{gap}{command}"
+        spelled = f"tt{broken or ' '}bio"
+        if name in named:
+            return f"{styling}{spelled}{gap}{command}"
+        return f"{styling}{spelled} run{gap}{command}"
 
     return _INVOCATION.sub(respell, text)
+
+
+def as_tt_bytes(data: bytes, named: Collection[str], *, before: bytes = b"") -> bytes:
+    """`as_tt` for output that is still bytes. Only ASCII is matched or written, so
+    it is safe on any encoding that keeps ASCII as it is, and on half a character.
+    `before` is the line so far, when its beginning has already been shown."""
+
+    def respell(match: re.Match[bytes]) -> bytes:
+        start = data.rfind(b"\n", 0, match.start()) + 1
+        lead = data[start : match.start()]
+        if not start:
+            lead = before + lead
+        if not is_command_line(lead.decode("utf-8", "replace")):
+            return match[0]
+        styling, spelling, gap, command = match.groups()
+        name = b"".join(command.split()).decode("ascii")
+        if name == "worker" and _SIGNATURE_BYTES.match(data, match.end()):
+            return match[0]
+        if name in _ALWAYS_NAMED:
+            return styling + b"tt bio" + gap + command
+        broken = spelling[len(b"tt-") : -len(b"bio")]
+        spelled = b"tt" + (broken or b" ") + b"bio"
+        if name in named:
+            return styling + spelled + gap + command
+        return styling + spelled + b" run" + gap + command
+
+    return _INVOCATION_BYTES.sub(respell, data)
+
+
+def unfinished(data: bytes) -> int:
+    """How many bytes at the end of `data` may be the start of a tt-bio command line
+    that the next chunk finishes. A caller relaying a stream holds those back, so a
+    command line cut in two by a read is still respelled."""
+    match = _UNFINISHED.search(data, max(0, len(data) - _LONGEST))
+    return len(data) - match.start() if match else 0

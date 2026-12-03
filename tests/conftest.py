@@ -37,6 +37,7 @@ import pytest
 from typer.testing import CliRunner
 
 from tenstorrent.backends.bio import compiler as bio_compiler
+from tenstorrent.backends.bio import session as bio_session
 from tenstorrent.backends.serving import boot as serving_boot
 from tenstorrent.backends.serving.bare_metal import SERVE_PID_FILE
 from tenstorrent.telemetry.env import CI_ENV_VARS
@@ -637,20 +638,34 @@ def bio_no_runtime(monkeypatch):
 
 @pytest.fixture
 def bio_handoff(monkeypatch):
-    """Capture `tt bio`'s exec_tty hand-off instead of replacing the test process.
+    """Capture what `tt bio` hands to tt-bio, instead of running it.
 
-    Every `tt bio` leaf ends in os.execvpe, so a test that reaches the hand-off
-    without this replaces the *pytest* process and the run ends mid-suite with no
-    report. Request it from any test that can get that far.
+    A forwarded command runs tt-bio as a child (`backends/bio/session.py`); this
+    records the command line and the environment that child would have had, and
+    reports the run as having gone well. Set `["outcome"]` to a `session.Outcome`
+    first to have it end another way.
+
+    The notebook, and a run with TT_BIO_EXEC set, still end in os.execvpe. A test
+    that reaches one of those without this replaces the *pytest* process and the
+    run ends mid-suite with no report, so request it from any test that can get
+    that far.
     """
     recorded: dict = {}
 
     def fake_exec(file, argv, env):
         recorded["argv"] = argv
         recorded["env"] = env
+        recorded["exec"] = True
         raise SystemExit(0)
 
+    def fake_run(argv, *, env=None, **options):
+        recorded["argv"] = [str(arg) for arg in argv]
+        recorded["env"] = {**os.environ, **(env or {})}
+        recorded["options"] = options
+        return recorded.get("outcome") or bio_session.Outcome(returncode=0)
+
     monkeypatch.setattr("tenstorrent.tools.runner.os.execvpe", fake_exec)
+    monkeypatch.setattr(bio_session, "run", fake_run)
     return recorded
 
 

@@ -238,6 +238,24 @@ matters because of what a collision looks like with tt-bio 0.49.0. The run does 
 sits at 0% while the open waits for the chip, and tt-bio gives up after ten minutes. The served
 model is not disturbed.
 
+**When a run fails.** `tt` stays on as tt-bio's parent while it runs. The display on screen is
+still tt-bio's own, what a command writes to stdout for a file or another program is tt-bio's
+byte for byte, and Ctrl-C stops the run as it always did (exit status 130). Two things change.
+A command tt-bio suggests is respelled so that it can be typed: `tt-bio preflight boltz2
+--download` reads `tt bio preflight boltz2 --download`, and a command `tt bio` does not have by
+name reads `tt bio run <command>`. And a crash, which tt-bio reports as a Python traceback
+(often two), is replaced by what went wrong and what to do next.
+
+`tt` knows the failures that have a known cause and a known fix: kernels that did not build
+(the wrong compiler), a chip that did not open or never answered, and a chip another run took
+first. Anything else that ends in a traceback is reported with its last error line. Nothing is
+thrown away: all of tt-bio's output is in the log the error names, and `tt -v bio ...` leaves
+the traceback on screen as it happens. A failure tt-bio explained itself (a mistyped option, a
+target it could not fold) keeps tt-bio's own words and tt-bio's own exit status. When `tt` does
+the explaining the status is 5, and tt-bio's is in the details of the `--json` error.
+`TT_BIO_EXEC=1` hands the terminal to tt-bio outright, as `tt bio` did before it stayed on:
+nothing is relayed, respelled or explained.
+
 **The compiler.** tt-bio compiles the code that runs on a chip when it opens one, and that code
 builds only with the exact SFPI release its `ttnn` was made with, which is not the one
 `tt update` installs system-wide. So `tt` keeps its own copy for tt-bio: before the first run

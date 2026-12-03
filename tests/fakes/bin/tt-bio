@@ -4,7 +4,9 @@
 Never opens a device or touches the network. FAKE_TT_BIO_LOG collects one JSON line
 per invocation with the argv and TT_BIO_LEASE_CARDS, which is what the tests assert
 on: tt's whole job here is handing the right chips to the right run.
-FAKE_TT_BIO_EXIT forces a non-zero exit code.
+FAKE_TT_BIO_EXIT forces a non-zero exit code. FAKE_TT_BIO_SAYS names a file whose
+bytes it writes to stderr first: what a real run printed on its way to that code
+(`tests/fakes/data/tt-bio/`).
 
 It does keep the parts of the real CLI's behaviour that a wrapper gets wrong, read
 from tt-bio 0.49.0:
@@ -454,6 +456,11 @@ def main() -> int:
     if os.environ.get("FAKE_TT_BIO_PLAN"):
         print(json.dumps({"chips": chips_named(argv)}))
         return 0
+    says = os.environ.get("FAKE_TT_BIO_SAYS")
+    if says:
+        with open(says, "rb") as fh:
+            sys.stderr.buffer.write(fh.read())
+        sys.stderr.flush()
     return int(os.environ.get("FAKE_TT_BIO_EXIT") or 0)
 
 

@@ -4,11 +4,15 @@
 """`tt bio` — biomolecular prediction, design and embeddings, on chips nothing else holds.
 
 tt-bio is its own CLI with its own live display, and this does not reimplement it:
-every run is handed the terminal with `exec_tty`, and flags tt does not itself read
-are forwarded verbatim, so a tt-bio release that adds an option works here the day
-it ships. `--help` is forwarded for the same reason: the options are tt-bio's, so
-the help that lists them is tt-bio's too, with what tt adds printed under it
-(`bio_help.py`).
+flags tt does not itself read are forwarded verbatim, so a tt-bio release that adds
+an option works here the day it ships, and the display on screen is tt-bio's own.
+`--help` is forwarded for the same reason: the options are tt-bio's, so the help
+that lists them is tt-bio's too, with what tt adds printed under it (`bio_help.py`).
+
+tt stays on as tt-bio's parent while it runs (`backends/bio/session.py`). That is
+what lets it speak when a run fails: a traceback is kept off the screen and
+replaced by what went wrong and what to do (`backends/bio/failures.py`), and the
+commands tt-bio suggests are respelled as the `tt bio` ones the user can type.
 
 What tt adds is the one thing tt-bio cannot see for itself — **who else is using the
 card**. tt-bio arbitrates device opens with an flock on a per-card lease file
@@ -64,7 +68,7 @@ from typing import Callable
 
 import typer
 
-from ..backends.bio import compiler
+from ..backends.bio import compiler, failures, session
 from ..backends.bio.wording import UPSTREAM_COMMANDS, as_tt
 from ..backends.serving import chips
 from ..cli import NoColorFlag, QuietFlag, VerboseFlag, handle_tt_errors
@@ -199,6 +203,11 @@ _GEN_ID_FLAGS = ("--device_ids", "--device_id", "--device_i", "--device_")
 _GALAXY_CHIPS = 32
 _MESH_SIZES = frozenset({4, 8, 16, 32})
 
+# Set to anything: hand the terminal to tt-bio outright, as tt did before it stayed
+# on as the parent. Nothing is relayed, respelled or explained. For the day the
+# relay itself is the suspect.
+EXEC_ENV = "TT_BIO_EXEC"
+
 # tt-bio reads its grant from this and refuses a leased open outside the set. Training
 # is where the grant does not reach. A multi-chip run gives each rank a grant of its
 # own, so there the ids tt names in `--chips` are what keeps the run off a held chip.
@@ -259,16 +268,20 @@ _COLLISION = (
 )
 
 
-def _unguarded_words(check: _Check) -> tuple[str, str | None]:
+def _unguarded_words(check: _Check, *, happened: bool = False) -> tuple[str, str | None]:
     """When the chips could not be checked: the few words for `tt bio status`, and
     the sentences that say what it costs and how to fix it (None when there is
     nothing to fix: a machine with no container runtime has no served model either).
+    `happened` is for a run that has just paid that cost, which needs no telling
+    what it looks like.
     """
     name = Path(check.runtime).name if check.runtime else "docker"
     cost = (
         "tt cannot see which chips a served model holds, so `tt bio` does not keep a "
-        f"run off them. {_COLLISION}"
+        "run off them."
     )
+    if not happened:
+        cost = f"{cost} {_COLLISION}"
     if check.problem == "denied":
         fix = (
             " Add yourself to the `docker` group (`sudo usermod -aG docker $USER`), "
@@ -1239,8 +1252,62 @@ def _show_run_help(appctx: AppContext, ctx: typer.Context) -> None:
     typer.echo(listing or "tt-bio did not answer, so its commands are not listed here.")
 
 
+def _holders_now(appctx: AppContext) -> str | None:
+    """After a chip that never opened: what tt can see of who holds the chips now,
+    as the next step. None when it sees nothing holding one and nothing to fix.
+
+    A run reaches a held chip two ways. tt could not ask the container runtime, and
+    said so before the run; or a model was served between tt's check and tt-bio's
+    open, and the next run is kept off its chips.
+    """
+    present = chips.all_ids()
+    check = _check_chips(appctx, present)
+    if check.free is None:
+        return _unguarded_words(check, happened=True)[1]
+    held = [chip for chip in present if chip not in check.free]
+    served = [chip for chip in held if chip not in chips.leased(held)]
+    if not served:
+        return None
+    return (
+        f"{_sentence(_in_use(served) + ' by a running container now')} Run it again: tt "
+        "keeps a run off a chip it can see is held. `tt model ps` shows what is running."
+    )
+
+
+def _run(appctx: AppContext, binary: Path, command: str, args: list[str], env: dict) -> None:
+    """Run tt-bio to the end, and speak for it when it could not finish.
+
+    The exit status is tt-bio's own whenever its output said what happened (a usage
+    error, a target it could not fold, Ctrl-C). When tt has to explain, the error
+    is tt's, with tt-bio's status in its details.
+    """
+    argv = [str(binary), command, *args]
+    if os.environ.get(EXEC_ENV):
+        appctx.runner.exec_tty(argv, env=env)
+    outcome = session.run(
+        argv,
+        named=_NAMED,
+        env=env,
+        log_dir=appctx.paths.logs_dir,
+        show_tracebacks=appctx.output.verbose,
+    )
+    if outcome.returncode == 0:
+        return
+    explained = failures.explain(
+        command,
+        args,
+        outcome,
+        named=_NAMED,
+        compiler=lambda: compiler.inspect(appctx.paths, binary),
+        holders=lambda: _holders_now(appctx),
+    )
+    if explained is not None:
+        raise explained
+    raise typer.Exit(outcome.status)
+
+
 def _forward(appctx: AppContext, command: str, args: list[str]) -> None:
-    """Resolve tt-bio (installing it at the pin on first use) and replace this process.
+    """Resolve tt-bio (installing it at the pin on first use) and run the command.
 
     A request for help never reaches here: every command routes it around its usage
     event first (`_answer`), because a question is not a use. The check below is a
@@ -1258,7 +1325,7 @@ def _forward(appctx: AppContext, command: str, args: list[str]) -> None:
         _ready_compiler(appctx, binary)
     elif command == "preflight" or (command == "weights" and "--download" in args):
         _preflight_compiler(appctx, binary, args)
-    appctx.runner.exec_tty([str(binary), command, *args], env=env)
+    _run(appctx, binary, command, args, env)
 
 
 def _hand_off(ctx: typer.Context, command: str, extra: list[str] | None = None) -> None:
