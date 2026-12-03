@@ -258,3 +258,112 @@ def test_no_browser_is_forwarded(
     )
     assert result.exit_code == 0
     assert "--no-browser" in bio_handoff["argv"]
+
+
+# -- getting to it: PATH, the URL, and a browser on another machine --------------------
+@pytest.fixture
+def headless(monkeypatch):
+    """A QuietBox in a rack, reached over SSH. The common case."""
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.5 51234 192.0.2.9 22")
+    monkeypatch.setenv("USER", "someone")
+
+
+def said(result) -> str:
+    """One line, so a phrase the terminal wrapped can still be matched."""
+    return " ".join(result.output.split())
+
+
+def test_a_cell_can_call_tts_tools_by_name(
+    runner, bio_handoff, bio_docker, bio_chips, jupyter_beside_tt_bio, tmp_path
+):
+    """The starter notebook's first cell runs `tt-bio --version`, and nothing else
+    puts tt's tool directory on the PATH of the shell that started tt."""
+    bio_chips(4)
+    result = runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb")])
+    assert result.exit_code == 0
+    first = bio_handoff["env"]["PATH"].split(":")[0]
+    assert first.endswith("/bin")
+    assert "tenstorrent" in first or "data" in first  # tt's own tool directory
+
+
+def test_the_chip_grant_survives_the_path_change(
+    runner, bio_handoff, bio_docker, bio_chips, bio_container_on, jupyter_beside_tt_bio, tmp_path
+):
+    """Both go into the same environment, and neither may drop the other."""
+    bio_chips(4)
+    bio_docker(bio_container_on(0))
+    result = runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb")])
+    assert result.exit_code == 0
+    assert bio_handoff["env"][GRANT_ENV] == "1,2,3"
+    assert bio_handoff["env"]["PATH"].split(":")[0].endswith("/bin")
+
+
+def test_the_url_opens_the_starter_notebook_not_the_launcher(
+    runner, bio_handoff, bio_docker, bio_chips, jupyter_beside_tt_bio, headless, tmp_path
+):
+    """With --no-browser the printed URL used to land on the JupyterLab Launcher,
+    leaving the person to find start-here.ipynb themselves."""
+    bio_chips(4)
+    result = runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb")])
+    assert result.exit_code == 0
+    assert f"/lab/tree/{STARTER_NAME}?token=" in said(result)
+
+
+def test_the_printed_token_is_the_one_the_server_is_given(
+    runner, bio_handoff, bio_docker, bio_chips, jupyter_beside_tt_bio, headless, tmp_path
+):
+    """Printed before the server is up, so it cannot be read back out of its log."""
+    bio_chips(4)
+    result = runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb")])
+    assert result.exit_code == 0
+    token = bio_handoff["env"]["JUPYTER_TOKEN"]
+    assert len(token) >= 32
+    assert f"?token={token}" in said(result)
+
+
+def test_over_ssh_it_says_how_to_reach_the_notebook_from_your_own_machine(
+    runner, bio_handoff, bio_docker, bio_chips, jupyter_beside_tt_bio, headless, tmp_path
+):
+    """A `localhost` URL does not work from a laptop, and nothing used to say so."""
+    bio_chips(4)
+    result = runner.invoke(
+        app, ["bio", "notebook", "--dir", str(tmp_path / "nb"), "--port", "8899"]
+    )
+    assert result.exit_code == 0
+    assert "ssh -N -L 8899:localhost:8899 someone@192.0.2.9" in said(result)
+
+
+def test_with_no_display_the_browser_is_not_attempted(
+    runner, bio_handoff, bio_docker, bio_chips, jupyter_beside_tt_bio, headless, tmp_path
+):
+    bio_chips(4)
+    result = runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb")])
+    assert result.exit_code == 0
+    assert "--no-browser" in bio_handoff["argv"]
+
+
+def test_with_a_display_the_browser_opens_on_the_starter_notebook(
+    runner, bio_handoff, bio_docker, bio_chips, jupyter_beside_tt_bio, monkeypatch, tmp_path
+):
+    """Unchanged from before: where someone can see a browser, they get one."""
+    bio_chips(4)
+    monkeypatch.setenv("DISPLAY", ":0")
+    result = runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb")])
+    assert result.exit_code == 0
+    assert "--no-browser" not in bio_handoff["argv"]
+    assert f"--ServerApp.default_url=/lab/tree/{STARTER_NAME}" in bio_handoff["argv"]
+    assert "ssh -N -L" not in result.output
+
+
+def test_json_carries_the_url_so_a_script_need_not_build_it(
+    runner, bio_docker, bio_chips, jupyter_beside_tt_bio, tmp_path
+):
+    bio_chips(4)
+    result = runner.invoke(
+        app, ["bio", "notebook", "--dir", str(tmp_path / "nb"), "--port", "8901", "--json"]
+    )
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert payload["url"].startswith(f"http://localhost:8901/lab/tree/{STARTER_NAME}?token=")

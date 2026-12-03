@@ -71,20 +71,35 @@ class Jupyter:
         return shutil.which("jupyter")
 
     def service_state(self, executable: str | None, runner) -> str:
-        """running / stopped / unknown, for `tt launch list` and `tt launch stop`.
+        """running / stopped, for `tt launch list` and `tt launch stop`.
 
         Like Hermes, this is about any notebook server on the machine and not only
         one tt started: `jupyter server list` reads the runtime directory, so a
-        server someone started by hand is one tt can see and stop.
+        server someone started by hand is one tt can see and stop. With no Jupyter
+        of tt's own there is still an answer — a `tt bio` notebook is running on
+        tt-bio's — so this reads that directory rather than saying it cannot tell.
         """
-        if executable is None:
-            return "unknown"
         return "running" if notebook.running(executable, runner) else "stopped"
 
     def stop(self, env: LaunchEnv) -> None:
         """Stop the running server. With more than one, say which is which rather
         than guess: they are someone's open notebooks."""
         servers = notebook.running(env.executable, env.runner)
+        if servers and env.executable is None:
+            # Seen in the runtime directory, but tt has no Jupyter to ask. The one
+            # that started it does (a `tt bio` notebook runs on tt-bio's), and so
+            # does the terminal it is holding.
+            raise TTError(
+                f"A notebook server is running on port {servers[0].port}, but tt has "
+                "no Jupyter of its own to stop it with.",
+                why="tt installs JupyterLab on the first `tt launch jupyter`, and "
+                "this server was started by something else.",
+                next_step="Stop it with Ctrl-C in the terminal it is running in, or "
+                f"run `tt launch jupyter` once and then `tt launch stop {self.id}`.",
+                exit_code=ExitCode.TOOL_MISSING,
+                reason="launch.jupyter.no_executable",
+                details={"ports": [server.port for server in servers]},
+            )
         if len(servers) > 1:
             listed = "\n".join(
                 f"  jupyter server stop {server.port}   # {server.root_dir}"
@@ -95,6 +110,7 @@ class Jupyter:
                 why="tt will not guess which of them you meant to stop.",
                 next_step=f"Stop one by its port:\n{listed}",
                 exit_code=ExitCode.USAGE,
+                reason="launch.jupyter.many_servers",
                 details={"ports": [server.port for server in servers]},
             )
         if servers:

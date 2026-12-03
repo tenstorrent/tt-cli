@@ -75,6 +75,7 @@ from ..backends.serving import chips
 from ..cli import NoColorFlag, QuietFlag, VerboseFlag, handle_tt_errors
 from ..context import AppContext, get_app_context
 from ..errors import ExitCode, TTError, render_error
+from ..launchers import notebook as host_notebook  # `notebook` here is this file's command
 from . import bio_help
 
 TOOL = "tt-bio"
@@ -1502,6 +1503,14 @@ def notebook(
     starter = workdir / STARTER_NAME
     created = write_starter(starter, chips)
 
+    # tt's own tools on PATH, so `!tt-bio ...` in a cell finds them: nothing else
+    # puts them on the PATH of the shell that started tt, and the starter notebook's
+    # first cell calls one. The token is tt's, so the URL below is known before the
+    # server is up rather than fished out of its log.
+    env = host_notebook.with_tools_on_path({**os.environ, **env}, appctx.paths.tool_bin_dir)
+    env[host_notebook.TOKEN_ENV] = host_notebook.new_token()
+    url = host_notebook.url_for(port, env[host_notebook.TOKEN_ENV], STARTER_NAME)
+
     if json_mode:
         appctx.output.emit(
             {
@@ -1510,6 +1519,7 @@ def notebook(
                 "created": created,
                 "chips": chips,
                 "port": port,
+                "url": url,
             }
         )
         return
@@ -1518,16 +1528,18 @@ def notebook(
         f"{'Wrote' if created else 'Keeping'} {starter}"
         + ("" if created else " (already there, left as you had it)")
     )
+    # soft_wrap: rich crops a long line rather than folding it, and a URL missing its
+    # last characters is a token that does not work.
+    for line in host_notebook.directions(url, port):
+        appctx.output.status(line, soft_wrap=True)
 
-    argv = [
+    argv = host_notebook.lab_argv(
         str(jupyter),
-        "lab",
-        f"--notebook-dir={workdir}",
-        f"--port={port}",
-        f"--ServerApp.default_url=/lab/tree/{STARTER_NAME}",
-    ]
-    if no_browser:
-        argv.append("--no-browser")
+        port=port,
+        directory=workdir,
+        notebook=STARTER_NAME,
+        browser=not no_browser and host_notebook.has_display(),
+    )
     appctx.runner.exec_tty(argv, env=env)
 
 

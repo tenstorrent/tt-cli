@@ -68,6 +68,13 @@ def handed_over(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def empty_runtime_dir(monkeypatch, tmp_path):
+    """Never read the runtime directory of the machine the suite runs on: a notebook
+    the developer happens to have open is not part of any test."""
+    monkeypatch.setenv("JUPYTER_RUNTIME_DIR", str(tmp_path / "runtime"))
+
+
+@pytest.fixture(autouse=True)
 def no_display(monkeypatch):
     """A QuietBox in a rack. Tests for the windowed case set one."""
     monkeypatch.delenv("DISPLAY", raising=False)

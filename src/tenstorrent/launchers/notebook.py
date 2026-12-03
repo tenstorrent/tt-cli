@@ -143,15 +143,71 @@ def with_tools_on_path(environ: dict[str, str], tool_bin_dir: Path | str) -> dic
     return {**environ, "PATH": os.pathsep.join([directory, *(p for p in parts if p)])}
 
 
+def runtime_dir() -> Path:
+    """Where Jupyter leaves a file per running server. Its own default, which every
+    Jupyter on the machine shares unless someone has moved it."""
+    moved = os.environ.get("JUPYTER_RUNTIME_DIR")
+    if moved:
+        return Path(moved)
+    data = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
+    return Path(data) / "jupyter" / "runtime"
+
+
+def _alive(pid: int | None) -> bool:
+    if pid is None:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # someone else's, but running
+    return True
+
+
+def from_runtime() -> list[Server]:
+    """The running servers, read straight out of the runtime directory.
+
+    This is what `jupyter server list` does, and it is how tt answers when there is
+    no Jupyter it can run: `tt bio` opens a notebook with the one inside tt-bio's
+    environment, and tt should not report that as "nothing running" merely because
+    it has not installed a Jupyter of its own. A file whose process is gone is one
+    Jupyter did not get to clean up, so the pid is checked.
+    """
+    try:
+        files = sorted(runtime_dir().glob("jpserver-*.json"))
+    except OSError:
+        return []
+    servers = []
+    for path in files:
+        try:
+            one = _server_from(json.loads(path.read_text()))
+        except (OSError, ValueError, KeyError):
+            continue
+        if _alive(one.pid):
+            servers.append(one)
+    return sorted(servers, key=lambda s: s.port)
+
+
+def _server_from(row: dict) -> Server:
+    """One server out of the JSON Jupyter writes. Raises on anything else."""
+    return Server(
+        port=int(row["port"]),
+        root_dir=str(row.get("root_dir", "")),
+        token=str(row.get("token", "")),
+        pid=int(row["pid"]) if row.get("pid") else None,
+    )
+
+
 def running(executable: str | None, runner) -> list[Server]:
     """Every notebook server this machine is running, tt's and anyone else's.
 
     `jupyter server list` reads the runtime directory rather than asking a daemon,
-    so it sees servers started by hand as well. Nothing is reported when Jupyter
-    is not installed, which is the same answer as "none running" for every caller.
+    so it sees servers started by hand as well. With no Jupyter to ask, tt reads
+    that directory itself rather than claiming nothing is running.
     """
     if executable is None:
-        return []
+        return from_runtime()
     result = runner.capture([executable, "server", "list", "--json"], check=False, tool="jupyter")
     if result.returncode != 0:
         return []
@@ -161,15 +217,7 @@ def running(executable: str | None, runner) -> list[Server]:
         if not line.startswith("{"):
             continue  # a warning, not a server
         try:
-            row = json.loads(line)
-            servers.append(
-                Server(
-                    port=int(row["port"]),
-                    root_dir=str(row.get("root_dir", "")),
-                    token=str(row.get("token", "")),
-                    pid=int(row["pid"]) if row.get("pid") else None,
-                )
-            )
+            servers.append(_server_from(json.loads(line)))
         except (ValueError, KeyError):
             continue
     return servers

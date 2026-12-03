@@ -8,6 +8,7 @@ the URL says, what the person is told when their browser is on another machine,
 and what tt can see of a server it did not start.
 """
 
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +21,13 @@ from tenstorrent.launchers.apps.jupyter import TOOL, Jupyter
 from tenstorrent.launchers.base import LaunchEnv
 from tenstorrent.output import OutputManager
 from tenstorrent.tools.runner import CaptureResult
+
+
+@pytest.fixture(autouse=True)
+def empty_runtime_dir(monkeypatch, tmp_path):
+    """Never read the runtime directory of the machine the suite runs on: a notebook
+    the developer happens to have open is not part of any test."""
+    monkeypatch.setenv("JUPYTER_RUNTIME_DIR", str(tmp_path / "runtime"))
 
 
 class FakeRunner:
@@ -218,8 +226,8 @@ def test_no_running_server_makes_the_service_stopped():
     assert Jupyter().service_state("/opt/jupyter", FakeRunner()) == "stopped"
 
 
-def test_with_no_jupyter_anywhere_the_state_is_unknown_rather_than_stopped():
-    assert Jupyter().service_state(None, FakeRunner()) == "unknown"
+def test_with_no_jupyter_and_nothing_running_the_state_is_stopped():
+    assert Jupyter().service_state(None, FakeRunner()) == "stopped"
 
 
 def test_stop_shuts_down_the_one_server_that_is_running():
@@ -311,3 +319,72 @@ def test_locating_never_installs_anything(monkeypatch):
     registry = FakeRegistry(None)
     Jupyter().locate(context_with(registry))
     assert registry.installs == 0
+
+
+# -- seeing a notebook tt has no Jupyter for ---------------------------------------
+def write_runtime(monkeypatch, tmp_path, *ports: int, pid: int | None = None) -> Path:
+    """A runtime directory with a `jpserver-*.json` per port, as Jupyter writes it."""
+    where = tmp_path / "runtime"
+    where.mkdir(exist_ok=True)
+    monkeypatch.setenv("JUPYTER_RUNTIME_DIR", str(where))
+    for port in ports:
+        (where / f"jpserver-{port}.json").write_text(
+            json.dumps(
+                {
+                    "port": port,
+                    "pid": os.getpid() if pid is None else pid,
+                    "root_dir": f"/home/user/nb{port}",
+                    "token": "t",
+                    "url": f"http://localhost:{port}/",
+                }
+            )
+        )
+    return where
+
+
+def test_a_notebook_is_seen_even_with_no_jupyter_for_tt_to_ask(monkeypatch, tmp_path):
+    """`tt bio` opens one with tt-bio's own Jupyter. Reporting "nothing running"
+    because tt has not installed a Jupyter of its own would be a lie."""
+    write_runtime(monkeypatch, tmp_path, 8888)
+    assert [s.port for s in notebook.running(None, FakeRunner())] == [8888]
+
+
+def test_a_server_whose_process_is_gone_is_not_running(monkeypatch, tmp_path):
+    """Jupyter leaves the file behind when it is killed rather than stopped."""
+    write_runtime(monkeypatch, tmp_path, 8888, pid=2**22 - 1)
+    assert notebook.running(None, FakeRunner()) == []
+
+
+def test_a_runtime_file_that_is_not_json_is_skipped(monkeypatch, tmp_path):
+    where = write_runtime(monkeypatch, tmp_path, 8888)
+    (where / "jpserver-9999.json").write_text("half a fi")
+    assert [s.port for s in notebook.running(None, FakeRunner())] == [8888]
+
+
+def test_no_runtime_directory_at_all_is_no_servers(monkeypatch, tmp_path):
+    monkeypatch.setenv("JUPYTER_RUNTIME_DIR", str(tmp_path / "never-made"))
+    assert notebook.running(None, FakeRunner()) == []
+
+
+def test_jupyters_own_default_runtime_directory_is_the_one_tt_reads(monkeypatch, tmp_path):
+    """Every Jupyter on the machine shares it, which is why tt can see bio's."""
+    monkeypatch.delenv("JUPYTER_RUNTIME_DIR", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
+    assert notebook.runtime_dir() == tmp_path / "share" / "jupyter" / "runtime"
+
+
+def test_a_notebook_tt_cannot_stop_is_said_to_be_running(monkeypatch, tmp_path):
+    write_runtime(monkeypatch, tmp_path, 8888)
+    assert Jupyter().service_state(None, FakeRunner()) == "running"
+
+
+def test_stopping_one_tt_has_no_jupyter_for_says_what_to_do_instead(monkeypatch, tmp_path):
+    """Rather than reporting it stopped, or crashing on a None executable."""
+    write_runtime(monkeypatch, tmp_path, 8888)
+    runner = FakeRunner()
+    with pytest.raises(TTError) as err:
+        Jupyter().stop(LaunchEnv(executable=None, runner=runner, output=OutputManager()))
+    assert err.value.exit_code == ExitCode.TOOL_MISSING
+    assert "8888" in err.value.what
+    assert "Ctrl-C" in err.value.next_step
+    assert runner.calls == []

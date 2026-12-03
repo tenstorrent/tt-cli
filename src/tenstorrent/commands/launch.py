@@ -483,12 +483,14 @@ def _catalog_renderer(rows: list[dict]) -> Table:
     for column in ("client", "kind", "model", "status", "configures"):
         table.add_column(column, overflow="fold")
     for row in rows:
-        if not row["available"] and row.get("installs"):
+        # Running first: a notebook tt can see but has no binary for is running, not
+        # waiting to be installed.
+        if row["state"] == "running":
+            status = "[green]running[/green]"
+        elif not row["available"] and row.get("installs"):
             status = "[dim]installs on use[/dim]"
         elif not row["available"]:
             status = f"[dim]needs {row['needs']}[/dim]"
-        elif row["state"] == "running":
-            status = "[green]running[/green]"
         elif row["state"] == "stopped":
             status = "stopped"
         else:
