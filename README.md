@@ -163,8 +163,9 @@ While developing plugins, point it at a local checkout: `tt config set agent.mar
 ## Biomolecular models with `tt bio`
 
 `tt bio` runs [tt-bio](https://github.com/moritztng/tt-bio) — structure prediction (Boltz-2,
-ESMFold2, OpenFold3, Protenix, RoseTTAFold3), binder design (BoltzGen, RFdiffusion3, PXDesign)
-and protein embeddings (ESMC, SaProt) — on the chips of this machine. tt-bio installs on first
+ESMFold2, OpenFold3, Protenix, RoseTTAFold3), binder design (BoltzGen, RFdiffusion3,
+RFD4-Proteina, PXDesign), small-molecule docking (DiffDock-L), binding affinity (Nesso-1) and
+protein embeddings (ESMC, SaProt) — on the chips of this machine. tt-bio installs on first
 use at the version `tt` pins, so there is no environment to build.
 
 ```bash
@@ -173,6 +174,8 @@ tt bio preflight boltz2                         # can this machine run it right 
 tt bio predict prot.yaml --model boltz2         # fold, on chips nothing else is using
 tt bio design binder.yaml --num_designs 10      # design binders against a target
 tt bio embed proteins.fasta --model esmc-600m   # protein embeddings
+tt bio affinity ligands/                        # binding affinity for a folder of ligands
+tt bio dock receptor.pdb --ligand CCO           # dock a small molecule and rank the poses
 tt bio run evaluate --help                      # any other tt-bio command, forwarded as-is
 ```
 
@@ -195,16 +198,24 @@ upstream ships it.
 **Why go through `tt` at all:** tt-bio opens a card directly and guards it with its own lease,
 while a model served by `tt serve` holds its chips through a container. Neither mechanism can
 see the other, so an unguarded fold can open a chip out from under a running server. `tt bio`
-checks which chips are actually free and hands the run only those — both as `--devices` and as
-`TT_BIO_LEASE_CARDS`, the grant tt-bio enforces at its own device open. Ask for a busy chip
-explicitly and it says which one and who has it, before anything starts:
+checks which chips are actually free and hands the run only those: as `TT_BIO_LEASE_CARDS`, the
+grant tt-bio enforces at its own device open, and, for a command that spreads work over several
+cards, as a chip list in the option that command has (`--devices`, or `--device_ids` for a
+controller and its workers). A command that runs on one card is not widened: `embed` and
+`saprot` get the grant alone and tt-bio picks one free card inside it, and `design` with the
+`pxdesign` or `rfd4` model is given the first free chip, unless the run is several designs,
+which tt-bio spreads over the cards itself. Training is told its chips (`--chips`) only when
+one is held; on an idle machine the pick is tt-bio's. Ask for a busy chip explicitly and `tt`
+says which one it is and what kind of thing has it, before anything starts:
 
 ```console
 $ tt bio predict prot.yaml --devices 1,2
-Chip(s) 2 are in use by a running model server or another tt-bio run.
-→ `tt model ps` to see what is running, `tt model stop <model>` to free them, or re-run
-  restricted to the free chips: --devices 0,1,3
+Chip 2 is in use by a running container.
+→ `tt model ps` shows what is running, and `tt model stop <model>` frees its chips. Or re-run
+  on free chips: `--devices 0,1`.
 ```
+
+A chip another tt-bio run has open is reported as that, since `tt model stop` does not free it.
 
 It works the other way too: `tt serve` reads tt-bio's lease files and will not place a model on a
 chip a tt-bio run is folding on. A lease only counts while its holder is alive, so a crashed run

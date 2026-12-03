@@ -234,6 +234,9 @@ def isolated_dirs(request, tmp_path, monkeypatch):
         "HF_TOKEN",
         "HF_TOKEN_PATH",
         "TT_BIO_LEASE_HOST",
+        # A shell opened inside `tt bio notebook` carries a grant, and the bio tests
+        # assert on whether tt set one.
+        "TT_BIO_LEASE_CARDS",
     ):
         monkeypatch.delenv(var, raising=False)
     # tt-bio's chip leases are read from a shared directory (/tmp by default), so a

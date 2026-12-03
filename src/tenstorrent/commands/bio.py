@@ -18,14 +18,26 @@ by `tt serve` holds chip 2 without ever taking tt-bio's lease, so an unguarded
 So before handing over, tt computes the chips no container holds and passes them
 both ways:
 
-* ``--devices <free>`` — the advice tt-bio's scheduler places work with.
 * ``TT_BIO_LEASE_CARDS=<free>`` — the *grant*. tt-bio refuses an open outside that
   set at its own device-open choke point, so a run that selects a card by discovery
-  (which is how a Galaxy box went down upstream) is stopped by tt-bio itself rather
-  than trusted to behave.
+  (which is how a four-card box went down upstream) is stopped by tt-bio itself
+  rather than trusted to behave.
+* ``--devices <free>``, in the spelling the command has (``--device_ids`` for the
+  controller and its workers, ``--chips`` for training) — the advice tt-bio's
+  scheduler places work with, for the commands that spread jobs over cards. A command
+  that runs on one card gets the grant alone, and tt-bio picks a free card inside it;
+  see ``_CHIP_FLAG``.
 
 A chip tt could not check is never handed out: when the container runtime cannot be
 reached the grant is simply not set and tt-bio behaves exactly as it does standalone.
+
+One assumption is worth knowing. A chip id here is the number of its node under
+``/dev/tenstorrent``, which is what a container mounts. tt-bio numbers the cards in
+PCI order from 0, and that is the number ``--devices``, the grant and its lease files
+carry. The two agree where the kernel numbered the nodes in PCI order, as on the
+QuietBox 2 this was written on. tt-bio's own notes record machines where they do not
+(a Galaxy, and one four-card box), and there tt would withhold the wrong chip: nothing
+here maps one numbering onto the other.
 """
 
 from __future__ import annotations
@@ -51,18 +63,79 @@ bio_app = typer.Typer(
     no_args_is_help=True,
 )
 
-# The commands that open a card, and so need a chip grant. tt-bio's other commands
-# (weights, preflight, score, msa) never open one and are forwarded untouched.
-_DEVICE_COMMANDS = frozenset(
-    {"predict", "design", "embed", "affinity", "saprot", "controller", "worker", "train", "warmup"}
+# The commands that open a card, and how each is told which chips to use. tt-bio is not
+# uniform here, and a flag a command does not have is a usage error there rather than a
+# no-op, so the wrapper has to know the spelling (checked against tt-bio 0.49.0):
+#
+#   predict, design, affinity, dock   take `--devices` and spread their jobs over the
+#       list, one process per card and never more cards than jobs. Two design models
+#       are one process on one card and refuse a list: `_wants_one_card`.
+#   controller, worker                only have `--device_ids`.
+#   train                             has `--chips`: a bare number is a count, a comma
+#       makes it a list of ids. See `_grant_training` for why tt names the chips.
+#   gen                               the deprecated alias for BoltzGen's own CLI. Its
+#       `run` step takes `--device_ids` and splits the designs over the list (and
+#       reads `--devices` as a count). Its `execute` step is one pipeline on one card
+#       and gets the grant alone: `_names_chips`.
+#   embed, saprot                     take `--devices` too, but run on ONE card unless
+#       told otherwise, because a card costs ~9 s of start-up. tt does not widen that.
+#   warmup                            has no chip option at all.
+#
+# None means "the grant alone": since tt-bio 0.45.2 an open that names no card leases a
+# single free card *inside its grant*, so the run stays off a held chip without a flag.
+_CHIP_FLAG: dict[str, str | None] = {
+    "predict": "--devices",
+    "design": "--devices",
+    "affinity": "--devices",
+    "dock": "--devices",
+    "controller": "--device_ids",
+    "worker": "--device_ids",
+    "train": "--chips",
+    "gen": "--device_ids",
+    "embed": None,
+    "saprot": None,
+    "warmup": None,
+}
+_DEVICE_COMMANDS = frozenset(_CHIP_FLAG)
+# The commands tt passes no chip option that still have one, for a hint to name.
+_OWN_CHIP_FLAG = {"embed": "--devices", "saprot": "--devices"}
+
+# The design models that are one process on one card. tt-bio refuses a chip list for
+# them ("runs on one card per process") unless the run is several designs, which it
+# farms out one worker per card.
+_ONE_CARD_DESIGN_MODELS = ("pxdesign", "rfd4")
+# rfd4 options only a local process honours: with one of these even a many-design run
+# stays on one card. `--save_trajectory_every` is the same when it is not zero.
+_RFD4_LOCAL_ONLY = frozenset(
+    {
+        "--lora",
+        "--tsr_k",
+        "--partial",
+        "--partial_t_backbone",
+        "--partial_t_latent",
+        "--couple_partial_t",
+        "--inverse_folding",
+    }
 )
+# `tt-bio train` spellings that answer and exit without opening a device.
+_TRAIN_NO_DEVICE = frozenset({"--dry-run", "--help-all", "--show-recipe", "--list-objectives"})
+# The steps of BoltzGen's CLI (`gen`) that open a card; configure, download, check and
+# merge do not.
+_GEN_DEVICE_STEPS = ("run", "execute")
+# BoltzGen's CLI is argparse, which takes any unambiguous beginning of an option. These
+# are the ones it reads as `--device_ids` (`--device` could also be `--devices`).
+_GEN_ID_FLAGS = ("--device_ids", "--device_id", "--device_i", "--device_")
 
-# How tt-bio names the two spellings of the same thing. `--devices` is the short
-# alias upstream added for `tt-bio embed`; `--device_ids` is the original.
-_DEVICE_FLAGS = ("--devices", "--device_ids", "--num_devices")
+# On a Galaxy tt-bio trains rfd4 on this many chips as one Ethernet mesh, whether
+# `--mesh` asks for it or the chip count merely matches: `_opens_the_mesh`.
+_GALAXY_CHIPS = 32
+_MESH_SIZES = frozenset({4, 8, 16, 32})
 
-# tt-bio reads its grant from this: an open outside the set is refused inside tt-bio,
-# at the one point every device open passes through.
+# tt-bio reads its grant from this and refuses a leased open outside the set. Training
+# is where the grant does not reach. A multi-chip run gives each rank a grant of its
+# own, so there the ids tt names in `--chips` are what keeps the run off a held chip.
+# A Galaxy mesh run opens every chip and takes no lease, so tt does not start one while
+# a chip is held.
 GRANT_ENV = "TT_BIO_LEASE_CARDS"
 
 
@@ -73,14 +146,14 @@ def _runtime() -> str | None:
     return shutil.which("docker") or shutil.which("podman")
 
 
-def _free_chips(appctx: AppContext) -> list[int] | None:
-    """Chips no running container holds. None means 'could not determine'.
+def _free_chips(appctx: AppContext, ids: list[int] | None = None) -> list[int] | None:
+    """Chips no running container or tt-bio run holds. None means 'could not determine'.
 
     None and [] are different answers and the callers treat them differently: None
     leaves tt-bio unconstrained (we have nothing trustworthy to say), [] is a
     definite 'every chip is busy' and stops the run.
     """
-    ids = chips.all_ids()
+    ids = chips.all_ids() if ids is None else ids
     if not ids:
         return None
     runtime = _runtime()
@@ -89,79 +162,468 @@ def _free_chips(appctx: AppContext) -> list[int] | None:
     return chips.free(appctx.runner, runtime, ids)
 
 
-def _requested_devices(args: list[str]) -> str | None:
-    """The value of a device flag the user passed, if any.
+def _flag_value(args: list[str], *flags: str) -> str | None:
+    """The value the user gave for any of `flags`, or None.
 
-    Both `--devices 0,1` and `--devices=0,1` are honoured, because tt-bio's click
-    parser takes either and a wrapper that only understood one would silently drop
-    the user's choice and substitute its own.
+    The last one, because that is the one click acts on when an option is repeated,
+    and a script that appends an override relies on it. Both `--devices 0,1` and
+    `--devices=0,1` are honoured, because tt-bio's click parser takes either and a
+    wrapper that only understood one would silently drop the user's choice and
+    substitute its own.
     """
+    found = None
     for index, arg in enumerate(args):
-        for flag in _DEVICE_FLAGS:
+        for flag in flags:
             if arg == flag and index + 1 < len(args):
-                return args[index + 1]
-            if arg.startswith(f"{flag}="):
-                return arg.split("=", 1)[1]
-    return None
+                found = args[index + 1]
+            elif arg.startswith(f"{flag}="):
+                found = arg.split("=", 1)[1]
+    return found
+
+
+def _as_int(text: str | None) -> int | None:
+    """`text` as the number tt-bio reads it as, or None where tt-bio refuses it.
+
+    Python's `int()`, because that is what click, argparse and tt-bio's own parsing
+    of a chip list call: `+2` and ` 2 ` are two, and neither `two` nor `²` is a number.
+    """
+    if text is None:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
+def _requested_devices(command: str | None, args: list[str]) -> str | None:
+    """The chip ids the user named, as they typed them, or None."""
+    if command == "train":
+        value = _flag_value(args, "--chips")
+        return value if value is not None and "," in value else None
+    if command == "gen":
+        return _flag_value(args, *_GEN_ID_FLAGS)
+    if command == "warmup":
+        return None  # no chip option to read: tt-bio refuses one by name
+    return _flag_value(args, "--devices", "--device_ids")
+
+
+def _requested_count(command: str | None, args: list[str]) -> int | None:
+    """How many chips the user asked for without naming them, or None for no limit.
+
+    A count is not an id: `--num_devices 2` means two chips, and reading it as "chip 2"
+    grants a card the run never opens. Zero is tt-bio's spelling of "all of them".
+    Training's count is `_training_chips`: it has a default, and no "all of them".
+    """
+    count = _as_int(_flag_value(args, "--devices" if command == "gen" else "--num_devices"))
+    return count if count is not None and count > 0 else None
+
+
+def _training_chips(args: list[str]) -> int | None:
+    """How many chips a training run takes when it names none: `--chips N`, else one.
+
+    None when tt-bio refuses the value (`--chips 0`, `--chips two`). The run is then
+    forwarded as typed, so that tt-bio's message is the one the user reads.
+    """
+    value = _flag_value(args, "--chips")
+    if value is None:
+        return 1
+    count = _as_int(value)
+    return count if count is not None and count > 0 else None
+
+
+def _wants_one_card(command: str | None, args: list[str]) -> bool:
+    """Whether this run is one process on one card, so that a chip list is refused.
+
+    Mirrors `tt-bio design` for pxdesign and rfd4: one design (their default) or an
+    rfd4 run only a local process can do opens exactly one card. Wrong in the safe
+    direction when in doubt: one chip where several would have been taken is slower,
+    several where one is required does not start.
+    """
+    if command != "design" or _flag_value(args, "--model") not in _ONE_CARD_DESIGN_MODELS:
+        return False
+    designs = _as_int(_flag_value(args, "--num_designs"))
+    if designs is None or designs < 2:
+        return True
+    if _flag_value(args, "--model") != "rfd4":
+        return False
+    trajectory = _flag_value(args, "--save_trajectory_every")
+    if trajectory is not None and _as_int(trajectory) != 0:
+        return True
+    return any(arg.split("=", 1)[0] in _RFD4_LOCAL_ONLY for arg in args)
+
+
+def _opens_a_card(command: str, args: list[str]) -> bool:
+    """Whether this invocation opens a card itself, and so needs a grant.
+
+    These spellings of a device command do not: work submitted to a running controller
+    (which is the process holding the chips, so "every chip is busy" is the normal
+    state, not a reason to refuse), a CPU or GPU run, a controller with no workers of
+    its own, a dock that only writes the seed conformer, the training flags that
+    answer and exit, and the BoltzGen steps that only prepare or check.
+    """
+    if command not in _DEVICE_COMMANDS:
+        return False
+    if command == "gen" and (not args or args[0] not in _GEN_DEVICE_STEPS):
+        return False
+    # tt-bio tests the value for truth, so `--controller ""` (an unset variable in a
+    # script) is a local run that opens cards, not a submission. BoltzGen's `execute`
+    # accepts the option and never reads it: it opens a card whatever the value.
+    submits = not (command == "gen" and args[0] == "execute")
+    if submits and _flag_value(args, "--controller"):
+        return False
+    if _flag_value(args, "--accelerator") in ("cpu", "gpu"):
+        return False
+    if command == "controller" and "--no-local-workers" in args:
+        return False
+    if command == "dock" and "--no_model" in args:
+        return False
+    if command == "train" and any(arg.split("=", 1)[0] in _TRAIN_NO_DEVICE for arg in args):
+        return False
+    return True
+
+
+def _names_chips(command: str | None, args: list[str]) -> bool:
+    """Whether tt passes this run a chip option, or leaves it to pick inside its grant.
+
+    BoltzGen's `execute` is the exception among the commands that have one. All it does
+    with `--device_ids` is make every chip in the list visible to ttnn, which brings
+    them all up and leases them all for a pipeline that computes on one.
+    """
+    if command is None or _CHIP_FLAG.get(command) is None:
+        return False
+    return command != "gen" or args[:1] == ["run"]
 
 
 def _parse_ids(value: str) -> list[int] | None:
-    """`0,2` → [0, 2]. None when it is not a plain id list — tt-bio also accepts PCI
-    BDFs, and tt has no business second-guessing those."""
-    parts = [p.strip() for p in value.split(",") if p.strip()]
-    if not parts or not all(p.isdigit() for p in parts):
+    """`0,2` → [0, 2], and training's `2,` → [2], read the way tt-bio reads them.
+
+    None when it is not a list of chip ids. tt-bio refuses most such values, but not
+    every one (BoltzGen's `execute` hands whatever it was given to ttnn, which also
+    takes a PCI address), so the caller keeps the grant on.
+    """
+    ids = [_as_int(part) for part in value.split(",") if part.strip()]
+    if not ids or any(chip is None for chip in ids):
         return None
-    return [int(p) for p in parts]
+    return [chip for chip in ids if chip is not None]
 
 
-def _busy_error(held: list[int], free_now: list[int]) -> TTError:
-    held_text = ", ".join(map(str, sorted(held)))
+def _listed(ids: list[int]) -> str:
+    return ",".join(str(chip) for chip in ids)
+
+
+def _chip_argv(command: str | None, chosen: list[int]) -> list[str]:
+    """The option that tells `command` to use exactly `chosen`, in its own spelling.
+    Empty when the command has no chip option, or there is nothing to name."""
+    flag = (_CHIP_FLAG.get(command) or _OWN_CHIP_FLAG.get(command)) if command else None
+    if flag is None or not chosen:
+        return []
+    value = _listed(chosen)
+    if command == "train" and len(chosen) == 1:
+        # A bare number is a count there. The comma is what makes it an id.
+        value += ","
+    return [flag, value]
+
+
+def _chip_word(ids: list[int]) -> str:
+    return f"chip {ids[0]}" if len(ids) == 1 else f"chips {_listed(ids)}"
+
+
+def _in_use(held: list[int]) -> str:
+    return f"{_chip_word(held)} {'is' if len(held) == 1 else 'are'} in use"
+
+
+def _who_has(held: list[int], leased: set[int]) -> str:
+    """`held` and what kind of thing has each: "chip 2 is in use by a running container".
+
+    tt knows two kinds of holder and they are freed differently: a container (a served
+    model, usually) and another tt-bio run, which is whoever holds tt-bio's lease.
+    """
+    runs = [chip for chip in held if chip in leased]
+    containers = [chip for chip in held if chip not in leased]
+    if runs and containers:
+        return (
+            f"{_in_use(held)}: {_chip_word(containers)} by a running container, "
+            f"{_chip_word(runs)} by another tt-bio run"
+        )
+    return f"{_in_use(held)} by {'another tt-bio run' if runs else 'a running container'}"
+
+
+def _how_to_free(held: list[int], leased: set[int]) -> str:
+    """What frees the chips in `held`, by the kind of thing holding them."""
+    said = []
+    if any(chip not in leased for chip in held):
+        said.append(
+            "`tt model ps` shows what is running, and `tt model stop <model>` frees its chips."
+        )
+    if any(chip in leased for chip in held):
+        said.append(
+            "A tt-bio run frees its chips when it ends; `tt bio status` shows which are free."
+        )
+    return " ".join(said)
+
+
+def _sentence(text: str) -> str:
+    return text[:1].upper() + text[1:] + "."
+
+
+def _busy_error(
+    held: list[int], free_now: list[int], *, instead: list[str] | None = None
+) -> TTError:
+    """A chip this run needs is in use. `instead` is a chip option that would run."""
+    held = sorted(held)
+    leased = chips.leased(held)
+    if any(chip not in leased for chip in held):
+        why = (
+            "tt-bio opens a card directly, and a container that holds one does not take "
+            "tt-bio's lease, so this run would collide with it instead of waiting for it."
+        )
+    else:
+        why = (
+            "tt-bio waits for a chip another run has open (two minutes, unless "
+            "`TT_BIO_LEASE_TIMEOUT` says otherwise) and then gives up, so tt does not "
+            "start a run on one."
+        )
+    next_step = _how_to_free(held, leased)
+    if instead:
+        chosen = "a free chip" if "," not in instead[-1].rstrip(",") else "free chips"
+        next_step += f" Or re-run on {chosen}: `{' '.join(instead)}`."
     return TTError(
-        f"Chip(s) {held_text} are in use by a running model server or another tt-bio run.",
-        why="tt-bio opens a card directly, and a container holding one does not take "
-        "tt-bio's lease — so this run would collide with a server rather than queue "
-        "behind it.",
-        next_step="`tt model ps` to see what is running, `tt model stop <model>` to free "
-        + (
-            f"them, or re-run restricted to the free chips: --devices {','.join(map(str, free_now))}"
-            if free_now
-            else "them, then re-run."
-        ),
+        _sentence(_who_has(held, leased)),
+        why=why,
+        next_step=next_step,
         exit_code=ExitCode.TOOL_FAILED,
         reason="bio.device.in_use",
-        details={"held": sorted(held), "free": free_now},
+        details={"held": held, "held_by_tt_bio": sorted(leased), "free": free_now},
     )
 
 
+def _no_such_chip_error(missing: list[int], present: list[int]) -> TTError:
+    """The user named a chip this machine does not have. Not "in use": nothing has it."""
+    there = f"it has {_chip_word(present)}" if present else "it has none"
+    missing = sorted(set(missing))
+    return TTError(
+        f"There {'is' if len(missing) == 1 else 'are'} no {_chip_word(missing)} on this "
+        f"machine: {there}.",
+        next_step="`tt bio status` shows the chips and which are free.",
+        exit_code=ExitCode.USAGE,
+        reason="bio.device.no_such_chip",
+        details={"missing": missing, "present": present},
+    )
+
+
+def _instead(
+    command: str | None, args: list[str], wanted: list[int], free_now: list[int]
+) -> list[str]:
+    """The chip option for the same run on chips that are free.
+
+    As many chips as were asked for, keeping the ones that are free: a hint that
+    changed the size of the run would change the run (a one-card embed into a
+    fan-out, a two-chip training into a three-chip one), and a one-card design is
+    refused a list. Fewer when fewer are free.
+    """
+    size = 1 if _wants_one_card(command, args) else len(set(wanted))
+    keep = [chip for chip in dict.fromkeys(wanted) if chip in free_now]
+    rest = [chip for chip in free_now if chip not in keep]
+    return _chip_argv(command, sorted((keep + rest)[:size]))
+
+
+def _free_count(free_now: list[int]) -> str:
+    return f"{len(free_now)} {'is' if len(free_now) == 1 else 'are'} free"
+
+
+def _too_few_error(count: int, free_now: list[int], present: list[int]) -> TTError:
+    """A training run asked for more chips than are free. Not shrunk: see below."""
+    held = [chip for chip in present if chip not in free_now]
+    leased = chips.leased(held)
+    details = {"asked": count, "free": free_now, "held": held}
+    if count > len(present):
+        fits = f"Re-run with `--chips {len(present)}` or fewer."
+        if held:
+            # Naming the machine's size here would point at a count refused next.
+            fits = (
+                f"{_sentence(_free_count(free_now) + ' now (' + _in_use(held) + ')')} "
+                f"Re-run with `--chips {len(free_now)}`"
+                + (" or fewer." if len(free_now) > 1 else ".")
+            )
+        return TTError(
+            f"This training run asks for {count} chips and this machine has {len(present)}.",
+            next_step=fits,
+            exit_code=ExitCode.USAGE,
+            reason="bio.device.too_few",
+            details=details,
+        )
+    return TTError(
+        f"This training run asks for {count} chips and {_free_count(free_now)}: "
+        f"{_in_use(held)}.",
+        why="Training on fewer chips is a different run (the batch is one sample per chip "
+        "unless `--global-batch` fixes it), so tt does not shrink it.",
+        next_step=f"{_how_to_free(held, leased)} Or train on the free "
+        f"chip{'s' if len(free_now) > 1 else ''}: `{' '.join(_chip_argv('train', free_now))}`.",
+        exit_code=ExitCode.TOOL_FAILED,
+        reason="bio.device.too_few",
+        details=details,
+    )
+
+
+def _opens_the_mesh(args: list[str], size: int | None, present: list[int]) -> bool:
+    """Whether tt-bio runs this training as a Galaxy mesh.
+
+    A mesh run opens the whole mesh, whatever `--chips` names, and takes no lease
+    (`tt_bio/train/mesh_dp.py`), so neither the ids tt passes nor the grant keeps it
+    off a chip in use. `--mesh` asks for one. On a Galaxy tt-bio also picks one itself
+    for an rfd4 run whose size is a mesh's (`rfd4_tier0.resolve_execution`), unless the
+    run is told not to keep its state on the device. Read from tt-bio 0.49.0's source:
+    there was no Galaxy to try it on.
+    """
+    if _flag_value(args, "--mesh") is not None:
+        return True
+    return (
+        len(present) >= _GALAXY_CHIPS
+        and size in _MESH_SIZES
+        and _flag_value(args, "--model") == "rfd4"
+        and "--no-resident" not in args
+        and _flag_value(args, "--optimizer") != "adamw"
+    )
+
+
+def _mesh_error(args: list[str], held: list[int]) -> TTError:
+    """A Galaxy mesh training run cannot be kept off the chips that are in use."""
+    leased = chips.leased(held)
+    next_step = _how_to_free(held, leased)
+    if _flag_value(args, "--mesh") is None:
+        next_step += (
+            " With `--no-resident` or `--optimizer adamw` tt-bio trains one process per "
+            "chip instead, and tt can name chips that are free."
+        )
+    return TTError(
+        f"This training run is a mesh run, which opens every chip, and {_who_has(held, leased)}.",
+        why="tt-bio opens the whole Galaxy mesh for it, whichever chips `--chips` names, "
+        "and without the lease that would keep it off a chip in use.",
+        next_step=next_step,
+        exit_code=ExitCode.TOOL_FAILED,
+        reason="bio.device.in_use",
+        details={"held": held, "held_by_tt_bio": sorted(leased), "mesh": True},
+    )
+
+
+def _chips_note(
+    chosen: list[int],
+    free_now: list[int],
+    present: list[int],
+    *,
+    count: int | None = None,
+    picks_one: bool = False,
+    session: bool = False,
+) -> str:
+    """The line that says which chips a run was given, and why not the others."""
+    listed = _listed(chosen)
+    if session:
+        text = f"Chip{'s' if len(chosen) > 1 else ''} for this notebook: {listed}"
+    elif len(chosen) == 1:
+        text = f"Running on chip {listed}"
+    elif picks_one:
+        # tt-bio picks inside the grant; saying it runs on all of them would be wrong.
+        text = f"Running on one of chips {listed}"
+    else:
+        # A list for tt-bio to place jobs on. It uses as many as it has jobs.
+        text = f"Chips for this run: {listed}"
+    held = [chip for chip in present if chip not in free_now]
+    why = _in_use(held) if held else ""
+    if count is not None and len(chosen) < count:
+        if not held:
+            why = f"this machine has {len(present)}, not the {count} asked for"
+        elif count > len(present):
+            why = (
+                f"{len(chosen)} of the {count} asked for; this machine has "
+                f"{len(present)} and {why}"
+            )
+        else:
+            why = f"{len(chosen)} of the {count} asked for; {why}"
+    return f"{text} — {why}." if why else f"{text}."
+
+
+def _grant_training(
+    appctx: AppContext, args: list[str], free_now: list[int], present: list[int]
+) -> tuple[list[str], dict[str, str]]:
+    """The grant for `tt-bio train` when the user named no chips.
+
+    A count gives tt-bio "no way to avoid the busy chips" (its own words): it takes the
+    first N on the box, and the default of one is chip 0. The grant does not stop a
+    multi-chip run, because each rank is started with a grant of its own (its own chip
+    for rfd4, the run's chips for OpenFold3). So when a chip is held, tt names the
+    chips in the id form, which a training run that is not a mesh run obeys.
+    """
+    count = _training_chips(args)
+    everything = {GRANT_ENV: _listed(free_now)}
+    if count is None:
+        return args, everything
+    if count > len(free_now):
+        raise _too_few_error(count, free_now, present)
+    if len(free_now) == len(present):
+        # Nothing is held, so tt-bio's own pick is safe, and better informed than a
+        # pick made here: on a Galaxy it spreads the ranks over the PCIe root complexes.
+        appctx.output.ui.note("Every chip is free; tt-bio picks which to train on.")
+        return args, everything
+    chosen = free_now[:count]
+    appctx.output.ui.note(_chips_note(chosen, free_now, present))
+    # After the user's own `--chips N`: click acts on the last one.
+    return [*args, *_chip_argv("train", chosen)], {GRANT_ENV: _listed(chosen)}
+
+
 def _grant(
-    appctx: AppContext, args: list[str], *, require_free: bool = True
+    appctx: AppContext,
+    args: list[str],
+    *,
+    command: str | None = None,
+    require_free: bool = True,
 ) -> tuple[list[str], dict[str, str]]:
     """Resolve the chip grant for a device-opening run.
 
     Returns the argv to forward and the environment to add. Either may be empty:
     an unconstrained run is a legitimate outcome (no cards, no runtime), not a
     failure, and tt-bio is perfectly usable without tt's help.
+
+    `command` picks how the chips are spelled for tt-bio (`_CHIP_FLAG`). None is a
+    session rather than a single run (the notebook): the grant alone, no flag.
     """
-    free_now = _free_chips(appctx)
+    present = chips.all_ids()
+    free_now = _free_chips(appctx, present)
     if free_now is None:
         return args, {}
+    held_now = [chip for chip in present if chip not in free_now]
 
-    requested = _requested_devices(args)
+    # An empty value is no value: tt-bio tests it for truth and then takes every card
+    # from 0 up, so `--devices "$CHIPS"` with the variable unset is not a choice of
+    # chips. tt names them as if the option were not there; the last one given counts.
+    requested = _requested_devices(command, args) or None
+    wanted = _parse_ids(requested) if requested is not None else None
+    if command == "train" and held_now:
+        size = len(set(wanted)) if wanted is not None else _training_chips(args)
+        if _opens_the_mesh(args, size, present):
+            raise _mesh_error(args, held_now)
+
     if requested is not None:
-        wanted = _parse_ids(requested)
         if wanted is None:
-            # A BDF or some other spelling tt does not parse. Forward it untouched
-            # rather than guess; tt-bio's own lease still protects the open.
-            return args, {}
+            # Not a list of chip ids as far as tt can tell, so it is forwarded as
+            # typed. Whatever tt-bio makes of it, the grant keeps the open on chips
+            # that are free.
+            if not free_now:
+                raise _busy_error(present, [])
+            return args, {GRANT_ENV: _listed(free_now)}
+        missing = [chip for chip in wanted if chip not in present]
+        if missing:
+            raise _no_such_chip_error(missing, present)
         held = [chip for chip in wanted if chip not in free_now]
+        if held and command == "train" and 0 < len(free_now) < len(set(wanted)):
+            raise _too_few_error(len(set(wanted)), free_now, present)
         if held:
-            raise _busy_error(held, free_now)
+            raise _busy_error(held, free_now, instead=_instead(command, args, wanted, free_now))
         # The user's choice is already free: grant exactly that, no wider.
-        return args, {GRANT_ENV: ",".join(str(chip) for chip in wanted)}
+        return args, {GRANT_ENV: _listed(list(dict.fromkeys(wanted)))}
 
     if not free_now:
         if require_free:
-            raise _busy_error(sorted(chips.all_ids()), [])
+            raise _busy_error(present, [])
         # A long-lived session (the notebook) is not a single job: it is worth opening
         # with nothing free, to read it, edit a sequence or look at an earlier result,
         # and a chip may come free while it is open. The fold cell fails honestly on
@@ -174,13 +636,31 @@ def _grant(
         # unbounded, so writing "" here would hand over the whole box.
         return args, {}
 
-    csv = ",".join(str(chip) for chip in free_now)
+    if command == "train":
+        return _grant_training(appctx, args, free_now, present)
+
+    names_chips = _names_chips(command, args)
+    chosen, count = free_now, None
+    if names_chips and _wants_one_card(command, args):
+        chosen = free_now[:1]
+    elif names_chips:
+        # A count names no chips, so tt names them: tt-bio would otherwise take the
+        # first N on the box whether or not something is holding them.
+        count = _requested_count(command, args)
+        if count is not None:
+            chosen = free_now[:count]
+    spelled = _chip_argv(command, chosen) if names_chips else []
     appctx.output.ui.note(
-        f"Running on chip(s) {csv} — the chips no served model is holding."
-        if len(free_now) < len(chips.all_ids())
-        else f"Running on chip(s) {csv}."
+        _chips_note(
+            chosen,
+            free_now,
+            present,
+            count=count,
+            picks_one=not spelled,
+            session=command is None,
+        )
     )
-    return [*args, "--devices", csv], {GRANT_ENV: csv}
+    return [*args, *spelled], {GRANT_ENV: _listed(chosen)}
 
 
 def _jupyter_beside(appctx: AppContext, binary: Path) -> Path | None:
@@ -204,8 +684,8 @@ def _hand_off(ctx: typer.Context, command: str, extra: list[str] | None = None) 
     appctx = get_app_context(ctx)
     args = [*(extra or []), *ctx.args]
     env: dict[str, str] = {}
-    if command in _DEVICE_COMMANDS:
-        args, env = _grant(appctx, args)
+    if _opens_a_card(command, args):
+        args, env = _grant(appctx, args, command=command)
     binary = appctx.registry.ensure(TOOL, offline=appctx.offline)
     appctx.runner.exec_tty([str(binary), command, *args], env=env)
 
@@ -232,6 +712,7 @@ for _name, _summary in (
     ("design", "Design binders against a target."),
     ("embed", "Protein language-model embeddings (ESMC)."),
     ("affinity", "Protein-ligand binding affinity without folding (Nesso-1)."),
+    ("dock", "Dock a small molecule into a receptor and rank the poses (DiffDock-L)."),
     ("saprot", "Structure-aware embeddings and variant-effect scoring (SaProt)."),
     ("controller", "Run a persistent controller so models stay resident between calls."),
     ("weights", "List, download or prune model weights."),
@@ -255,8 +736,8 @@ def run(ctx: typer.Context) -> None:
     appctx = get_app_context(ctx)
     command, *rest = ctx.args
     args, env = (rest, {})
-    if command in _DEVICE_COMMANDS:
-        args, env = _grant(appctx, rest)
+    if _opens_a_card(command, rest):
+        args, env = _grant(appctx, rest, command=command)
     binary = appctx.registry.ensure(TOOL, offline=appctx.offline)
     appctx.runner.exec_tty([str(binary), command, *args], env=env)
 
@@ -383,7 +864,7 @@ def status(
         installed = None
 
     ids = chips.all_ids()
-    free_now = _free_chips(appctx)
+    free_now = _free_chips(appctx, ids)
     payload = {
         "tool": {
             "name": TOOL,

@@ -5,11 +5,180 @@ Never opens a device or touches the network. FAKE_TT_BIO_LOG collects one JSON l
 per invocation with the argv and TT_BIO_LEASE_CARDS, which is what the tests assert
 on: tt's whole job here is handing the right chips to the right run.
 FAKE_TT_BIO_EXIT forces a non-zero exit code.
+
+It does keep the parts of the real CLI's behaviour that a wrapper gets wrong, read
+from tt-bio 0.49.0:
+
+* A chip option a command does not have is a usage error (click exits 2). tt-bio is
+  not uniform about those options.
+* When an option is repeated, the last one counts. An empty value is no value.
+* `design --model pxdesign|rfd4` is one process on one card: a list of chips is
+  refused unless the run is several designs.
+* `train --chips` is a count when it is a bare number (the first N chips on a
+  QuietBox) and a list of ids when it has a comma. With `--mesh` the run takes the
+  mesh's chips, and a `--chips` that names another number of them is refused.
+* `gen` is BoltzGen's own CLI, which is argparse: `run` has `--device_ids` and
+  `--devices` (a count), `execute` only `--device_ids`, and an option may be cut
+  short as long as it still means one thing.
+
+These rules are a copy, and nothing compares them with the real CLI. A test fails
+when tt's pin moves and VERSION here does not, which is the moment to read them
+against the new release again.
+
+FAKE_TT_BIO_PLAN=1 prints the chips those options name as JSON and exits, so a test
+can assert which chips the real CLI would open for the argv tt built. `null` means
+the options name none and the run picks inside its grant.
 """
 
 import json
 import os
 import sys
+
+VERSION = "0.49.0"
+
+CHIP_OPTIONS = {
+    "predict": {"--devices", "--device_ids", "--num_devices"},
+    "design": {"--devices", "--device_ids"},
+    "affinity": {"--devices", "--device_ids"},
+    "dock": {"--devices", "--device_ids"},
+    "embed": {"--devices"},
+    "saprot": {"--devices"},
+    "controller": {"--device_ids", "--num_devices"},
+    "worker": {"--device_ids", "--num_devices"},
+    "train": {"--chips"},
+    "gen": {"--device_ids", "--devices"},
+    "warmup": set(),
+}
+ALL_CHIP_OPTIONS = {"--devices", "--device_ids", "--num_devices", "--chips"}
+# BoltzGen's steps do not all take the same ones.
+GEN_CHIP_OPTIONS = {"run": {"--device_ids", "--devices"}, "execute": {"--device_ids"}}
+GEN_ID_SPELLINGS = ("--device_ids", "--device_id", "--device_i", "--device_")
+GALAXY_MESHES = {"1x4": 4, "2x4": 8, "4x4": 16, "8x4": 32}
+
+ONE_CARD_DESIGN_MODELS = {"pxdesign", "rfd4"}
+RFD4_LOCAL_ONLY = {
+    "--lora",
+    "--tsr_k",
+    "--partial",
+    "--partial_t_backbone",
+    "--partial_t_latent",
+    "--couple_partial_t",
+    "--inverse_folding",
+}
+
+
+def last_value(argv: list[str], *flags: str) -> str | None:
+    """The value click acts on: the last occurrence, as `--flag value` or `--flag=value`."""
+    found = None
+    for index, arg in enumerate(argv):
+        for flag in flags:
+            if arg == flag and index + 1 < len(argv):
+                found = argv[index + 1]
+            elif arg.startswith(f"{flag}="):
+                found = arg.split("=", 1)[1]
+    return found
+
+
+def one_card_refusal(argv: list[str]) -> str | None:
+    """`tt-bio design` for the one-card models: the message it refuses a chip list with."""
+    if argv[:1] != ["design"]:
+        return None
+    model = last_value(argv, "--model")
+    if model not in ONE_CARD_DESIGN_MODELS:
+        return None
+    ids = last_value(argv, "--devices", "--device_ids")
+    if not ids or "," not in ids.strip(", "):
+        return None
+    designs = last_value(argv, "--num_designs")
+    several = designs is not None and designs.isdigit() and int(designs) > 1
+    local_only = model == "rfd4" and (
+        any(arg.split("=", 1)[0] in RFD4_LOCAL_ONLY for arg in argv)
+        or (last_value(argv, "--save_trajectory_every") or "0") != "0"
+    )
+    if several and not local_only:
+        return None
+    return (
+        f"--model {model} runs on one card per process; pass one id "
+        "(e.g. --devices 1) and start one process per card."
+    )
+
+
+def training_chips(argv: list[str]) -> list[int] | str:
+    """The chips `tt-bio train` opens, or the usage error for a `--chips` it refuses."""
+    value = last_value(argv, "--chips")
+    text = "1" if value is None else value.strip()
+    try:
+        if "," in text:
+            ids = [int(part) for part in text.split(",") if part.strip() != ""]
+        else:
+            count = int(text)
+            if count < 1:
+                raise ValueError
+            ids = list(range(count))
+    except ValueError:
+        return f"Invalid value for --chips: {value!r}; pass a count like 2 or chips like 0,2"
+    if not ids:
+        return "Invalid value for --chips: names no chips"
+    if len(set(ids)) != len(ids):
+        return f"Invalid value for --chips: repeats a chip: {tuple(ids)}"
+    mesh = last_value(argv, "--mesh")
+    if mesh is None:
+        return ids
+    model = last_value(argv, "--model")
+    if model != "rfd4":
+        return f"--mesh is only supported for --model rfd4, not --model {model}. Drop the flag."
+    shape = mesh.strip().lower()
+    if shape not in GALAXY_MESHES:
+        shapes = ", ".join(GALAXY_MESHES)
+        return f"Invalid value for --mesh: {mesh!r}; Galaxy SPMD meshes are {shapes}"
+    want = GALAXY_MESHES[shape]
+    if value is None:
+        return list(range(want))
+    if len(ids) != want:
+        return (
+            f"Invalid value for --chips: --mesh {shape} requires {want} chips, "
+            f"got {len(ids)} from --chips"
+        )
+    return ids
+
+
+def chips_named(argv: list[str]) -> list[int] | None:
+    """The chips the options name, for the commands where the options alone decide."""
+    if argv[:1] == ["train"]:
+        chips = training_chips(argv)
+        return chips if isinstance(chips, list) else None
+    # BoltzGen's own CLI (`gen`) reads `--devices` as a count, not as ids.
+    flags = GEN_ID_SPELLINGS if argv[:1] == ["gen"] else ("--devices", "--device_ids")
+    ids = last_value(argv, *flags)
+    if not ids:
+        return None
+    return [int(part) for part in ids.split(",") if part.strip()]
+
+
+def unknown_chip_option(argv: list[str]) -> str | None:
+    """The first chip option this command does not have, if any."""
+    accepted = CHIP_OPTIONS.get(argv[0]) if argv else None
+    if accepted is None:
+        return None
+    if argv[0] == "gen":
+        return unknown_gen_option(argv)
+    for arg in argv[1:]:
+        option = arg.split("=", 1)[0]
+        if option in ALL_CHIP_OPTIONS and option not in accepted:
+            return option
+    return None
+
+
+def unknown_gen_option(argv: list[str]) -> str | None:
+    """The same for BoltzGen's CLI: by step, and counting an option cut short."""
+    accepted = GEN_CHIP_OPTIONS.get(argv[1], set()) if len(argv) > 1 else set()
+    for arg in argv[2:]:
+        option = arg.split("=", 1)[0]
+        if not option.startswith("--dev"):
+            continue
+        if option not in accepted and sum(name.startswith(option) for name in accepted) != 1:
+            return option
+    return None
 
 
 def main() -> int:
@@ -27,7 +196,20 @@ def main() -> int:
                 + "\n"
             )
     if argv[:1] == ["--version"]:
-        print("tt-bio, version 0.37.0")
+        print(f"tt-bio, version {VERSION}")
+        return 0
+    bad = unknown_chip_option(argv)
+    refusal = f"No such option: {bad}" if bad is not None else one_card_refusal(argv)
+    if refusal is None and argv[:1] == ["train"]:
+        chips = training_chips(argv)
+        refusal = chips if isinstance(chips, str) else None
+    if refusal is not None:
+        print(f"Usage: tt-bio {argv[0]} [OPTIONS]", file=sys.stderr)
+        print(f"Try 'tt-bio {argv[0]} --help' for help.", file=sys.stderr)
+        print(f"\nError: {refusal}", file=sys.stderr)
+        return 2
+    if os.environ.get("FAKE_TT_BIO_PLAN"):
+        print(json.dumps({"chips": chips_named(argv)}))
         return 0
     return int(os.environ.get("FAKE_TT_BIO_EXIT") or 0)
 
