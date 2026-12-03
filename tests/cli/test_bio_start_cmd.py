@@ -585,3 +585,16 @@ def test_a_managed_tt_bio_without_the_notebook_extras_is_missing_too(tmp_path):
     (other / "jupyter").write_text("#!/bin/sh\nexit 0\n")
     (binary.parent / "jupyter").symlink_to(other / "jupyter")
     assert _jupyter_beside(_tool_dirs(tmp_path), binary) is None
+
+
+def test_the_structure_cell_shows_a_structure_and_nothing_else():
+    """`py3Dmol.view.show()` publishes the widget and returns None, so
+    `display(view.show())` drew the fold and then printed a bare "None" under it.
+    Seen in the notebook, not in a test: nothing here renders a cell."""
+    cells = starter_notebook([0])
+    source = "".join(
+        line for cell in cells["cells"] if cell["cell_type"] == "code"
+        for line in cell["source"]
+    )
+    assert "view.show()" in source
+    assert "display(view.show())" not in source

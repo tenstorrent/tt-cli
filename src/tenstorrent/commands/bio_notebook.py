@@ -179,7 +179,10 @@ def starter_cells(chips: list[int] | None) -> list[dict]:
             '    view.setStyle({"cartoon": {"colorscheme": {"prop": "b", "gradient": "roygb",\n'
             '                                               "min": 0, "max": 1}}})\n'
             "    view.zoomTo()\n"
-            "    display(view.show())\n"
+            # `view.show()`, not `display(view.show())`: show() publishes the
+            # widget itself and returns None, and displaying that None printed a
+            # bare "None" under the structure.
+            "    view.show()\n"
         ),
         _md(
             "## Where to go next\n"
