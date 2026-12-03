@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,7 +15,7 @@ from tenstorrent.backends.bio import compiler
 from tenstorrent.cli import app
 from tenstorrent.commands import bio_example
 from tenstorrent.launchers import notebook as host_notebook
-from tenstorrent.commands.bio import GRANT_ENV, bio_app
+from tenstorrent.commands.bio import GRANT_ENV, _jupyter_beside, bio_app
 from tenstorrent.commands.bio_notebook import (
     STARTER_NAME,
     starter_notebook,
@@ -503,3 +504,84 @@ def test_no_browser_still_says_how_to_reach_it_from_your_own_machine(
     )
     assert result.exit_code == 0
     assert "ssh -N -L" in result.output
+
+
+# -- which jupyter the notebook is served from ------------------------------------------
+# tt-bio's own, always, when tt installed it: that venv is the one that can import
+# tt_bio and py3Dmol, which is the whole reason `tt bio start` is not `tt launch
+# jupyter`. Found by running the journey on a box where both had been used.
+def _tool_dirs(tmp_path):
+    """Just enough context for `_jupyter_beside`: tt's two tool directories."""
+    paths = SimpleNamespace(
+        tools_dir=tmp_path / "data" / "tools",
+        tool_bin_dir=tmp_path / "data" / "bin",
+    )
+    return SimpleNamespace(paths=paths)
+
+
+def _tt_installed(tmp_path):
+    """What `uv tool install --with` leaves behind, and what `ensure` hands back: the
+    venv, and one symlink out of it into the directory tt links every tool into."""
+    venv_bin = tmp_path / "data" / "tools" / "tt-bio" / "bin"
+    venv_bin.mkdir(parents=True)
+    for name in ("tt-bio", "jupyter"):
+        (venv_bin / name).write_text("#!/bin/sh\nexit 0\n")
+        (venv_bin / name).chmod(0o755)
+    farm = tmp_path / "data" / "bin"
+    farm.mkdir(parents=True)
+    (farm / "tt-bio").symlink_to(venv_bin / "tt-bio")
+    return farm / "tt-bio"
+
+
+def test_the_notebook_is_served_from_tt_bios_own_environment(tmp_path):
+    found = _jupyter_beside(_tool_dirs(tmp_path), _tt_installed(tmp_path))
+    assert found == tmp_path / "data" / "tools" / "tt-bio" / "bin" / "jupyter"
+
+
+def test_tt_launch_jupyters_jupyter_is_not_mistaken_for_tt_bios(tmp_path):
+    """`tt launch jupyter` installs a second Jupyter and links it into the same one
+    directory tt-bio is linked into, so "beside the tt-bio binary" is beside that one
+    too. It is a different venv, with neither tt_bio nor py3Dmol in it: a notebook
+    served from it fails on the fold and on the structure, which are the two cells
+    the notebook exists for."""
+    binary = _tt_installed(tmp_path)
+    other = tmp_path / "data" / "tools" / "jupyter-core" / "bin"
+    other.mkdir(parents=True)
+    (other / "jupyter").write_text("#!/bin/sh\nexit 0\n")
+    (other / "jupyter").chmod(0o755)
+    (binary.parent / "jupyter").symlink_to(other / "jupyter")
+
+    found = _jupyter_beside(_tool_dirs(tmp_path), binary)
+    assert found == tmp_path / "data" / "tools" / "tt-bio" / "bin" / "jupyter"
+    assert found.resolve() != (other / "jupyter").resolve()
+
+
+def test_a_tt_bio_the_user_owns_keeps_the_jupyter_beside_it(tmp_path):
+    """TT_TOOL_BIN_TT_BIO or a config override: there is no managed venv to read, and
+    the environment is theirs."""
+    theirs = tmp_path / "mine" / "bin"
+    theirs.mkdir(parents=True)
+    for name in ("tt-bio", "jupyter"):
+        (theirs / name).write_text("#!/bin/sh\nexit 0\n")
+    assert _jupyter_beside(_tool_dirs(tmp_path), theirs / "tt-bio") == theirs / "jupyter"
+
+
+def test_no_jupyter_anywhere_is_reported_as_missing(tmp_path):
+    """Which is what sends `tt bio start` into its one-time reinstall."""
+    theirs = tmp_path / "mine" / "bin"
+    theirs.mkdir(parents=True)
+    (theirs / "tt-bio").write_text("#!/bin/sh\nexit 0\n")
+    assert _jupyter_beside(_tool_dirs(tmp_path), theirs / "tt-bio") is None
+
+
+def test_a_managed_tt_bio_without_the_notebook_extras_is_missing_too(tmp_path):
+    """tt-bio installed before `deps` pinned jupyterlab. The answer is None even with
+    another tool's `jupyter` sitting in the link directory -- being wrong here is what
+    sends someone into a notebook that cannot fold."""
+    binary = _tt_installed(tmp_path)
+    (tmp_path / "data" / "tools" / "tt-bio" / "bin" / "jupyter").unlink()
+    other = tmp_path / "data" / "tools" / "jupyter-core" / "bin"
+    other.mkdir(parents=True)
+    (other / "jupyter").write_text("#!/bin/sh\nexit 0\n")
+    (binary.parent / "jupyter").symlink_to(other / "jupyter")
+    assert _jupyter_beside(_tool_dirs(tmp_path), binary) is None

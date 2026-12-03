@@ -1024,17 +1024,31 @@ def _install_deps(appctx: AppContext, *, force: bool = False) -> None:
 def _jupyter_beside(appctx: AppContext, binary: Path) -> Path | None:
     """Where the notebook server is, given where tt-bio is. None if it is not there.
 
-    Two places, because `uv tool install --with` puts a package *in* the tool's venv
-    without linking its entry points into UV_TOOL_BIN_DIR: only `tt-bio` is symlinked
-    there, while `jupyter` stays in the venv's own bin. So the managed layout is
-    checked explicitly, and `beside the binary` covers a tt-bio resolved through
-    TT_TOOL_BIN_TT_BIO or a config override, where the user owns the environment.
+    Two layouts, and which one applies is decided by where tt-bio came from rather
+    than by which file happens to exist first.
+
+    **tt installed it.** `uv tool install --with` puts jupyterlab *in* the tool's
+    venv without linking its entry points into UV_TOOL_BIN_DIR, so only `tt-bio` is
+    symlinked out and `jupyter` stays in the venv's own bin. The venv is the only
+    place to look -- and `beside the binary` is emphatically not it: `ensure` hands
+    back the symlink in tt's one tool bin directory, where every tool tt installs is
+    linked, `tt launch jupyter`'s included. That `jupyter` is a different venv with
+    neither tt_bio nor py3Dmol in it, so a notebook started from it fails on the two
+    cells that matter -- the fold and the structure.
+
+    **The user owns it** (TT_TOOL_BIN_TT_BIO, or a config override). Then there is no
+    managed venv to read and `jupyter` is wherever their tt-bio is.
     """
-    candidates = [
-        Path(binary).parent / "jupyter",
-        appctx.paths.tools_dir / TOOL / "bin" / "jupyter",
-    ]
-    return next((c for c in candidates if c.exists()), None)
+    managed = appctx.paths.tools_dir / TOOL
+    here = Path(binary).parent
+    tt_installed = here == appctx.paths.tool_bin_dir or (
+        managed.exists() and Path(binary).resolve().is_relative_to(managed.resolve())
+    )
+    if tt_installed:
+        jupyter = managed / "bin" / "jupyter"
+        return jupyter if jupyter.exists() else None
+    beside = here / "jupyter"
+    return beside if beside.exists() else None
 
 
 def _asks_for_help(args: list[str]) -> bool:
