@@ -16,6 +16,7 @@ import pytest
 
 from tenstorrent.cli import app
 from tenstorrent.errors import ExitCode, TTError
+from tenstorrent.launchers import notebook
 from tenstorrent.launchers.base import RunningModel
 
 
@@ -262,7 +263,7 @@ def test_a_dry_run_starts_nothing_and_writes_nothing(runner, jupyter_bin, handed
 
 @pytest.mark.fakes_only
 def test_a_dry_run_works_before_jupyter_is_installed(runner, handed_over, tmp_path, monkeypatch):
-    """It must not fetch 100 MB to tell you what it would do."""
+    """It must not fetch 190 MB to tell you what it would do."""
     monkeypatch.delenv("TT_TOOL_BIN_JUPYTERLAB", raising=False)
     monkeypatch.setattr("tenstorrent.launchers.apps.jupyter.shutil.which", lambda name: None)
     result = runner.invoke(
@@ -273,7 +274,9 @@ def test_a_dry_run_works_before_jupyter_is_installed(runner, handed_over, tmp_pa
 
 
 @pytest.mark.fakes_only
-def test_json_says_where_it_went_and_what_it_would_run(runner, jupyter_bin, tmp_path):
+def test_json_says_where_it_would_go_and_that_it_started_nothing(
+    runner, jupyter_bin, tmp_path
+):
     where = tmp_path / "work"
     result = runner.invoke(
         app, ["launch", "jupyter", "--dir", str(where), "--port", "8901", "--json"]
@@ -282,9 +285,30 @@ def test_json_says_where_it_went_and_what_it_would_run(runner, jupyter_bin, tmp_
     data = json.loads(result.stdout)
     assert data["directory"] == str(where)
     assert data["port"] == 8901
-    assert data["url"].startswith("http://localhost:8901/lab?token=")
     assert data["model"] is None
     assert data["command"][1] == "lab"
+    # No server was started, so `started` says so and the URL carries no token: a
+    # working one minted for a server that will not exist is a secret for nothing.
+    assert data["started"] is False
+    assert data["url"] == "http://localhost:8901/lab"
+
+
+@pytest.mark.fakes_only
+def test_json_does_not_create_the_notebook_directory(runner, jupyter_bin, tmp_path):
+    """It reports what a run would do. A run is what makes the directory."""
+    where = tmp_path / "work"
+    assert runner.invoke(app, ["launch", "jupyter", "--dir", str(where), "--json"]).exit_code == 0
+    assert not where.exists()
+
+
+@pytest.mark.fakes_only
+def test_json_installs_nothing(runner, monkeypatch, tmp_path):
+    """Same reason as `--dry-run`: answering a question is not worth 190 MB."""
+    monkeypatch.delenv("TT_TOOL_BIN_JUPYTERLAB", raising=False)
+    monkeypatch.setattr("tenstorrent.launchers.apps.jupyter.shutil.which", lambda name: None)
+    result = runner.invoke(app, ["launch", "jupyter", "--dir", str(tmp_path / "w"), "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["started"] is False
 
 
 @pytest.mark.fakes_only
@@ -393,7 +417,123 @@ def test_stop_will_not_guess_between_two_peoples_notebooks(runner, monkeypatch, 
     log = _jupyter_reporting(monkeypatch, tmp_path, ports=[8888, 8890])
     result = runner.invoke(app, ["launch", "stop", "jupyter"])
     assert result.exit_code == ExitCode.USAGE
-    assert "jupyter server stop 8888" in result.output
-    assert "jupyter server stop 8890" in result.output
+    flat = " ".join(result.output.replace("\u2502", " ").split())
+    assert "8888 /home/user/nb8888" in flat and "8890 /home/user/nb8890" in flat
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert not [c for c in calls if c[:2] == ["server", "stop"]]
+
+
+@pytest.mark.fakes_only
+def test_the_commands_it_offers_name_a_jupyter_the_user_can_actually_run(
+    runner, monkeypatch, tmp_path
+):
+    """tt's tool directory is not on anyone's PATH -- that is what DEVSTACK-659 is
+    about -- so `jupyter server stop 8888` on its own would be `command not found`
+    for the one user this advice is written for."""
+    _jupyter_reporting(monkeypatch, tmp_path, ports=[8888, 8890])
+    result = runner.invoke(app, ["launch", "stop", "jupyter"])
+    flat = " ".join(result.output.replace("\u2502", " ").split())
+    assert f"{tmp_path / 'jupyter'} server stop <port>" in flat
+
+
+# -- the port it actually uses -----------------------------------------------------
+@pytest.fixture
+def taken_port():
+    """A port something else is really listening on, for the length of one test."""
+    import socket
+
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen(1)
+        yield held.getsockname()[1]
+
+
+@pytest.mark.fakes_only
+def test_a_busy_default_port_moves_up_and_the_url_follows(
+    runner, jupyter_bin, handed_over, taken_port, monkeypatch, tmp_path
+):
+    """`jupyter lab --port=N` walks up to fifty ports by itself when N is taken, and
+    says so in a banner nobody reads. tt prints the URL and the `ssh -L` line before
+    the server starts, so it has to pick the port itself or print one that is wrong."""
+    monkeypatch.setattr(notebook, "DEFAULT_PORT", taken_port)
+    result = runner.invoke(app, ["launch", "jupyter", "--dir", str(tmp_path / "w")])
+    assert result.exit_code == 0, result.output
+    argv, _ = handed_over[0]
+    # Not the exact next port: on a busy machine the one above may be taken too.
+    # What matters is that it moved, and that everything printed moved with it.
+    used = int(next(a for a in argv if a.startswith("--port=")).split("=")[1])
+    assert used > taken_port
+    assert f"localhost:{used}" in listed(result.output)
+    assert f"is in use; using {used} instead" in listed(result.output)
+
+
+@pytest.mark.fakes_only
+def test_the_ssh_line_names_the_port_it_moved_to(
+    runner, jupyter_bin, handed_over, taken_port, monkeypatch, tmp_path
+):
+    """The line is there to be pasted into a terminal on another machine. Built from
+    a port the server is not on, the tunnel it opens connects to nothing."""
+    monkeypatch.setattr(notebook, "DEFAULT_PORT", taken_port)
+    result = runner.invoke(app, ["launch", "jupyter", "--dir", str(tmp_path / "w")])
+    argv, _ = handed_over[0]
+    moved = int(next(a for a in argv if a.startswith("--port=")).split("=")[1])
+    assert moved != taken_port
+    assert f"ssh -N -L {moved}:localhost:{moved}" in listed(result.output)
+
+
+@pytest.mark.fakes_only
+def test_a_port_the_user_named_is_theirs_busy_or_not(
+    runner, jupyter_bin, handed_over, taken_port, tmp_path
+):
+    """The rule `tt serve` already uses for a web port: tt moves off a default, never
+    off a port someone asked for by name."""
+    result = runner.invoke(
+        app, ["launch", "jupyter", "--dir", str(tmp_path / "w"), "--port", str(taken_port)]
+    )
+    assert result.exit_code == ExitCode.UNSUPPORTED
+    assert f"Port {taken_port} is already in use" in listed(result.output)
+    assert handed_over == []
+
+
+@pytest.mark.fakes_only
+def test_a_busy_port_says_whose_notebook_has_it(
+    runner, jupyter_bin, handed_over, taken_port, monkeypatch, tmp_path
+):
+    """tt can see the notebook servers on this machine, so when one of them is what
+    is in the way it says which -- a root directory the person will recognise."""
+    monkeypatch.setattr(notebook, "DEFAULT_PORT", taken_port)
+    monkeypatch.setattr(
+        notebook,
+        "running",
+        lambda executable, runner: [notebook.Server(taken_port, "/home/user/someone-elses")],
+    )
+    result = runner.invoke(app, ["launch", "jupyter", "--dir", str(tmp_path / "w")])
+    assert result.exit_code == 0, result.output
+    assert "by a notebook rooted at /home/user/someone-elses" in listed(result.output)
+
+
+@pytest.mark.fakes_only
+def test_json_and_dry_run_take_no_port_at_all(
+    runner, jupyter_bin, taken_port, monkeypatch, tmp_path
+):
+    """Neither starts a server, so neither has a port to move off: they report the
+    one that was asked for."""
+    monkeypatch.setattr(notebook, "DEFAULT_PORT", taken_port)
+    result = runner.invoke(app, ["launch", "jupyter", "--dir", str(tmp_path / "w"), "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["port"] == taken_port
+
+
+@pytest.mark.fakes_only
+def test_no_browser_still_says_how_to_reach_it_from_your_own_machine(
+    runner, jupyter_bin, handed_over, monkeypatch, tmp_path
+):
+    """Asking for no browser on a box that has a display means opening it elsewhere,
+    which is the one case the `ssh -L` line is for."""
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.5 51000 10.0.0.9 22")
+    result = runner.invoke(
+        app, ["launch", "jupyter", "--dir", str(tmp_path / "w"), "--no-browser"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "ssh -N -L" in listed(result.output)

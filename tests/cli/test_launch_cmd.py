@@ -916,6 +916,27 @@ def test_stop_leaves_hermes_alone_when_no_dashboard_runs(runner, monkeypatch, tm
 
 
 @pytest.mark.fakes_only
+def test_listing_does_not_call_hermes_stopped_because_its_dashboard_is_down(
+    runner, monkeypatch, tmp_path
+):
+    """Hermes' `service_state` is about its optional web dashboard, not about whether
+    `tt launch hermes` works -- so the listing must not read it. Only an adapter whose
+    service *is* the client (jupyter) says `service_is_the_client`."""
+    log = _fake_hermes(
+        monkeypatch, tmp_path, "No hermes dashboard or serve processes running."
+    ).log
+    result = runner.invoke(app, ["launch", "list", "--json"])
+    assert result.exit_code == 0, result.output
+    rows = {row["tool"]: row for row in json.loads(result.output[result.output.index("[") :])}
+    assert rows["hermes"]["available"] is True
+    assert rows["hermes"]["state"] is None
+    # ...and a listing does not shell out to it at all.
+    assert not log.exists() or ["dashboard", "--status"] not in [
+        json.loads(line) for line in log.read_text().splitlines()
+    ]
+
+
+@pytest.mark.fakes_only
 def test_stop_does_not_need_a_model_server(runner, monkeypatch, tmp_path):
     """Teardown must work after the served model is long gone."""
     exe = tmp_path / "docker"

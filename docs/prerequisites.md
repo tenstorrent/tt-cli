@@ -168,7 +168,7 @@ if you serve several models.
 | Model container images | several GB each; the release spec shares 41 images across 67 models |
 | Model weights | from ~12 GB (Whisper distil-large-v3) to 50 GB and more for a large LLM; cached under `HF_HOME` (default `~/.cache/huggingface`) or `paths.hf_model_cache_directory` |
 | `tt launch` web clients | "a few GB" per container image |
-| `tt launch jupyter` | ~100 MB for the JupyterLab tt installs on first use |
+| `tt launch jupyter` | ~190 MB for the JupyterLab tt installs on first use |
 | tt-bio (`tt bio`) | ~7 GB for its environment, installed on first use; ~490 MB for the SFPI compiler `tt` keeps for it under `~/.local/share/tenstorrent/compilers/` (twice that for a moment while a copy is replaced); weights from about 1 GB to tens of GB per model, under `~/.boltz` and the Hugging Face cache |
 
 A cold first serve also JIT-compiles kernels (around ten minutes); the kernel cache is
@@ -194,7 +194,7 @@ The terminal clients additionally need a model that supports tool calling.
 | `aider` | `aider` on PATH | https://aider.chat/docs/install.html |
 | `qwencode` | `qwen` on PATH; Node.js 22+ | `npm install -g @qwen-code/qwen-code` |
 | `hermes` | `hermes` on PATH | `curl -fsSL https://hermes-agent.nousresearch.com/install.sh \| bash` |
-| `jupyter` | nothing; no served model either. Host port 8888 free (`--port` moves it) | installed by tt on first use: a pinned JupyterLab, ~100 MB, in its own venv under `~/.local/share/tenstorrent/tools/` |
+| `jupyter` | nothing; no served model either. a free port (8888, or the next one up; `--port` names one) | installed by tt on first use: a pinned JupyterLab, ~190 MB on disk, in its own venv under `~/.local/share/tenstorrent/tools/` |
 
 ## Interactive prompts and automation
 

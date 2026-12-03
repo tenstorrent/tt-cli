@@ -137,7 +137,7 @@ lazy = true
 # so this is never installed on a machine that only folds.
 #
 # tt installing a client is the exception among `tt launch` adapters, not the rule;
-# the reason is written down in launchers/apps/jupyter.py. It is about 100 MB, not
+# the reason is written down in launchers/apps/jupyter.py. It is about 190 MB, not
 # the gigabytes a model costs.
 kind = "uv-tool"
 # jupyter-core, not jupyterlab, because the command tt runs is `jupyter`: the

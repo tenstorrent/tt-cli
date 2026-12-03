@@ -17,7 +17,7 @@ import pytest
 
 from tenstorrent.errors import ExitCode, TTError
 from tenstorrent.launchers import LAUNCHERS, notebook
-from tenstorrent.launchers.apps.jupyter import TOOL, Jupyter
+from tenstorrent.launchers.apps.jupyter import BIO_TOOL, TOOL, Jupyter
 from tenstorrent.launchers.base import LaunchEnv
 from tenstorrent.output import OutputManager
 from tenstorrent.tools.runner import CaptureResult
@@ -157,7 +157,7 @@ def test_tts_tools_go_first_so_the_pinned_copy_wins():
 
 
 def test_a_path_that_already_leads_with_it_is_left_alone():
-    """Otherwise `tt bio start` inside a notebook would grow the PATH each time."""
+    """Otherwise `tt bio notebook` inside a notebook would grow the PATH each time."""
     before = {"PATH": "/opt/tt/bin:/usr/bin"}
     assert notebook.with_tools_on_path(before, "/opt/tt/bin")["PATH"] == "/opt/tt/bin:/usr/bin"
 
@@ -192,9 +192,16 @@ def test_a_line_that_is_not_the_shape_tt_expects_is_skipped():
     assert [s.port for s in notebook.running("/opt/jupyter", runner)] == [8888]
 
 
-def test_a_jupyter_that_fails_reports_no_servers_rather_than_an_error():
-    """"None running" is the same answer for every caller as "not installed"."""
+def test_a_jupyter_that_fails_falls_back_to_the_runtime_directory():
+    """A subprocess that would not run is not evidence the machine is idle, and the
+    directory it reads is one tt can read for itself."""
     assert notebook.running("/opt/jupyter", FakeRunner(returncode=1)) == []
+
+
+def test_a_jupyter_that_fails_still_finds_a_server_tt_can_see(monkeypatch, tmp_path):
+    write_runtime(monkeypatch, tmp_path, 8899)
+    found = notebook.running("/opt/jupyter", FakeRunner(returncode=1))
+    assert [one.port for one in found] == [8899]
 
 
 def test_no_jupyter_at_all_reports_no_servers():
@@ -248,8 +255,12 @@ def test_two_servers_are_named_rather_than_guessed_between():
     with pytest.raises(TTError) as err:
         Jupyter().stop(env_for(runner))
     assert err.value.exit_code == ExitCode.USAGE
-    assert "jupyter server stop 8888" in err.value.next_step
-    assert "jupyter server stop 8890" in err.value.next_step
+    assert "8888   /home/user/a" in err.value.next_step
+    assert "8890   /b" in err.value.next_step
+    # Spelled with the path tt resolved, once and on a line of its own: tt's tool
+    # directory is not on anyone's PATH, so a bare `jupyter` would not run, and a
+    # long command repeated per server would be the thing that wraps.
+    assert "/opt/jupyter server stop <port>" in err.value.next_step
     assert "/home/user/a" in err.value.next_step  # which is which
     assert err.value.details["ports"] == [8888, 8890]
     assert [c for c in runner.calls if "stop" in c] == []
@@ -271,25 +282,27 @@ def test_the_shared_connect_path_does_not_drive_this_one():
 
 
 class FakeRegistry:
-    """tt's tool registry, down to the one question `locate` asks it."""
+    """tt's tool registry, down to the two tools `locate` asks it about."""
 
-    def __init__(self, installed: str | None):
+    def __init__(self, installed: str | None, bio: str | None = None):
         self.installed = installed
+        self.bio = bio
         self.installs = 0
 
     def resolve(self, name: str) -> Path:
-        assert name == TOOL
-        if self.installed is None:
+        assert name in (TOOL, BIO_TOOL), name
+        found = self.installed if name == TOOL else self.bio
+        if found is None:
             raise TTError(f"Required tool {name!r} is not installed.")
-        return Path(self.installed)
+        return Path(found)
 
     def ensure(self, name: str, **kwargs) -> Path:
         self.installs += 1
         return Path("/installed/jupyter")
 
 
-def context_with(registry: FakeRegistry) -> SimpleNamespace:
-    return SimpleNamespace(registry=registry)
+def context_with(registry: FakeRegistry, tools_dir: Path | str = "/tools") -> SimpleNamespace:
+    return SimpleNamespace(registry=registry, paths=SimpleNamespace(tools_dir=Path(tools_dir)))
 
 
 def test_tt_finds_the_jupyter_it_installed_before_any_other(monkeypatch):
@@ -300,7 +313,42 @@ def test_tt_finds_the_jupyter_it_installed_before_any_other(monkeypatch):
     assert found == "/opt/tt/bin/jupyter"
 
 
-def test_without_tts_own_it_falls_back_to_one_the_person_installed(monkeypatch):
+def test_without_tts_own_it_finds_the_one_in_tt_bios_environment(tmp_path, monkeypatch):
+    """The case `tt launch stop jupyter` exists for on a box that only folds: the
+    one notebook running came from `tt bio`, and tt has no `jupyterlab` of its own
+    -- supplement.toml keeps that off a machine that never ran `tt launch jupyter`."""
+    monkeypatch.setattr(
+        "tenstorrent.launchers.apps.jupyter.shutil.which", lambda name: "/usr/bin/jupyter"
+    )
+    venv = tmp_path / "tools" / "tt-bio" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "tt-bio").touch()
+    (venv / "jupyter").touch()
+
+    found = Jupyter().locate(
+        context_with(FakeRegistry(None, bio=str(venv / "tt-bio")), tools_dir=tmp_path / "tools")
+    )
+
+    assert found == str(venv / "jupyter")
+
+
+def test_a_tt_bio_with_no_notebook_beside_it_is_not_mistaken_for_one(tmp_path, monkeypatch):
+    """An older tt-bio, installed before jupyterlab was in its `deps`."""
+    monkeypatch.setattr(
+        "tenstorrent.launchers.apps.jupyter.shutil.which", lambda name: "/usr/bin/jupyter"
+    )
+    venv = tmp_path / "tools" / "tt-bio" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "tt-bio").touch()
+
+    found = Jupyter().locate(
+        context_with(FakeRegistry(None, bio=str(venv / "tt-bio")), tools_dir=tmp_path / "tools")
+    )
+
+    assert found == "/usr/bin/jupyter"
+
+
+def test_without_tts_own_or_tt_bios_it_falls_back_to_one_the_person_installed(monkeypatch):
     monkeypatch.setattr(
         "tenstorrent.launchers.apps.jupyter.shutil.which", lambda name: "/usr/bin/jupyter"
     )
@@ -313,7 +361,7 @@ def test_with_no_jupyter_anywhere_nothing_is_found(monkeypatch):
 
 
 def test_locating_never_installs_anything(monkeypatch):
-    """`tt launch list` and `tt launch stop` ask this: neither should set 100 MB
+    """`tt launch list` and `tt launch stop` ask this: neither should set 190 MB
     downloading because someone listed their clients."""
     monkeypatch.setattr("tenstorrent.launchers.apps.jupyter.shutil.which", lambda name: None)
     registry = FakeRegistry(None)
@@ -322,6 +370,13 @@ def test_locating_never_installs_anything(monkeypatch):
 
 
 # -- seeing a notebook tt has no Jupyter for ---------------------------------------
+def _gone(pid, signal):
+    """`os.kill` for a pid nothing holds. Patched in rather than guessing an unused
+    number: every pid in the legal range is one the machine may allocate while the
+    suite runs, and a test that depends on which are free is a test that flakes."""
+    raise ProcessLookupError(pid)
+
+
 def write_runtime(monkeypatch, tmp_path, *ports: int, pid: int | None = None) -> Path:
     """A runtime directory with a `jpserver-*.json` per port, as Jupyter writes it."""
     where = tmp_path / "runtime"
@@ -351,7 +406,8 @@ def test_a_notebook_is_seen_even_with_no_jupyter_for_tt_to_ask(monkeypatch, tmp_
 
 def test_a_server_whose_process_is_gone_is_not_running(monkeypatch, tmp_path):
     """Jupyter leaves the file behind when it is killed rather than stopped."""
-    write_runtime(monkeypatch, tmp_path, 8888, pid=2**22 - 1)
+    write_runtime(monkeypatch, tmp_path, 8888, pid=424242)
+    monkeypatch.setattr(notebook.os, "kill", _gone)
     assert notebook.running(None, FakeRunner()) == []
 
 
@@ -388,3 +444,23 @@ def test_stopping_one_tt_has_no_jupyter_for_says_what_to_do_instead(monkeypatch,
     assert "8888" in err.value.what
     assert "Ctrl-C" in err.value.next_step
     assert runner.calls == []
+
+
+# -- tt itself on the notebook's PATH ----------------------------------------------
+def test_both_directories_go_on_first_in_the_order_given():
+    env = notebook.with_tools_on_path({"PATH": "/usr/bin"}, "/opt/tt/bin", "/opt/tt")
+    assert env["PATH"].split(os.pathsep)[:2] == ["/opt/tt/bin", "/opt/tt"]
+
+
+def test_a_directory_already_further_along_is_moved_to_the_front_not_repeated():
+    """Otherwise the notebook would find whichever came first, which is the one tt
+    did not install -- and the PATH would grow a duplicate every time."""
+    env = notebook.with_tools_on_path({"PATH": "/usr/bin:/opt/tt"}, "/opt/tt/bin", "/opt/tt")
+    assert env["PATH"] == "/opt/tt/bin:/opt/tt:/usr/bin"
+
+
+def test_tt_dir_is_the_running_interpreters_script_directory(monkeypatch):
+    """`argv[0]` is whatever the caller typed: a bare name, or a relative path that
+    means nothing once the notebook has changed directory."""
+    monkeypatch.setattr(notebook.sys, "executable", "/opt/venv/bin/python")
+    assert notebook.tt_dir() == Path("/opt/venv/bin")

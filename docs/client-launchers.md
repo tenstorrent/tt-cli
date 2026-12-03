@@ -43,7 +43,7 @@ tt never installs these. Install the agent yourself, then `tt launch` writes the
 
 `tt launch jupyter` opens JupyterLab on this machine. It is the one client that needs **no served model**: a notebook is worth having on its own, and when a model *is* being served the notebook is told where to find it (`TT_MODEL_URL`, `TT_MODEL_ID` and `OPENAI_BASE_URL` in its environment).
 
-It is also the one client tt installs for you — a pinned JupyterLab, about 100 MB, fetched on first use — because tt writes notebooks of its own and "first install JupyterLab yourself" is a poor way to begin. It runs on the host rather than in a container, so a cell can reach this machine's Tenstorrent cards.
+It is also the one client tt installs for you — a pinned JupyterLab, about 190 MB on disk, fetched on first use — because tt writes notebooks of its own and "first install JupyterLab yourself" is a poor way to begin. It runs on the host rather than in a container, so a cell can reach this machine's Tenstorrent cards.
 
 ```bash
 tt launch jupyter                        # ~/tt-notebooks, port 8888
@@ -62,7 +62,11 @@ There is no display here, so open it from your own machine:
 
 `tt launch list` and `tt launch stop jupyter` work on any notebook server running here, including one you started by hand, because tt asks Jupyter's own `jupyter server list` and `jupyter server stop`. With more than one running, tt names them rather than guessing which you meant.
 
-For a notebook that **folds** — one that has to `import tt_bio` and open a chip — use `tt bio notebook`, which is this plus tt-bio's own interpreter, its starter notebook and a reservation of the chips.
+If the port is already taken, tt moves up to the next free one and says so, and the URL and `ssh -L` line it prints are for the port it actually used. A port you name with `--port` is yours: tt reports it as busy rather than quietly using another.
+
+**It reserves no chips.** Most notebooks never open a card, and one that sat on all four while a tab was left open would starve `tt serve` and every fold on the machine. A cell here takes its chances like any other program — `tt bio status` says which chips are free.
+
+For a notebook that **folds** — one that has to `import tt_bio` and open a chip — use `tt bio notebook`, which is this plus tt-bio's own interpreter, its starter notebook and a lease on the chips nothing else is holding.
 
 ## What about TT Studio?
 
@@ -90,7 +94,7 @@ tt launch disconnect opencode        # undo the config tt wrote for a client
 | `--model NAME` | Which model to connect to, when more than one is being served |
 | `--dir PATH` | Where the notebooks are (`tt launch jupyter`; default `~/tt-notebooks`) |
 | `--no-browser` | Never open a browser, even with a display (`tt launch jupyter`) |
-| `--port N` | Port the model is served on, if tt can't find it. On `tt launch jupyter`, which takes no model port, it is the notebook's own port (default 8888) |
+| `--port N` | Port the model is served on, if tt can't find it. On `tt launch jupyter`, which takes no model port, it is the notebook's own port (default 8888, or the next free port above it; a port you name is used as named or reported as busy) |
 | `--url URL` | Full OpenAI-compatible base URL ending in `/v1`, for a server on another machine |
 | `--web` | Open the client's web UI instead of its terminal UI (Hermes Agent) |
 | `--web-port N` | Host port for a web UI (default 3000, or the next free port above it) |

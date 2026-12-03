@@ -326,11 +326,14 @@ def jupyter(
         None, "--dir", "-d", help="Where the notebooks are (default: ~/tt-notebooks)."
     ),
     port: int = typer.Option(
-        notebook.DEFAULT_PORT,
+        None,
         "--port",
         min=1,
         max=65535,
-        help=f"Port for the notebook server (default {notebook.DEFAULT_PORT}).",
+        show_default=False,
+        help=f"Port for the notebook server. Default {notebook.DEFAULT_PORT}, and tt "
+        "moves up to the next free port if it is taken; a port named here is used as "
+        "named or reported as busy.",
     ),
     no_browser: bool = typer.Option(
         False, "--no-browser", help="Never open a browser, even with a display."
@@ -373,16 +376,35 @@ def jupyter(
         served = []
     target = _select(appctx, served, model) if served else None
 
-    executable = launcher.locate(appctx) if dry_run else str(appctx.registry.ensure(
+    # `--json` and `--dry-run` both stop short of starting anything, so neither
+    # installs 190 MB to answer a question, and neither mints a token for a server
+    # that will not exist.
+    starting = not (dry_run or json_mode)
+    executable = str(appctx.registry.ensure(
         TOOL_JUPYTER, offline=appctx.offline
-    ))
-    token = notebook.new_token()
+    )) if starting else launcher.locate(appctx)
+    pinned = port is not None
+    port = port or notebook.DEFAULT_PORT
+    if starting:
+        # Only when a port is really being taken: `--dry-run` and `--json` report the
+        # port that was asked for, because nothing is binding it.
+        port = notebook.choose_port(
+            port,
+            pinned=pinned,
+            executable=executable,
+            runner=appctx.runner,
+            warn=appctx.output.warn,
+        )
+    token = notebook.new_token() if starting else ""
     browser = not no_browser and notebook.has_display()
     argv = notebook.lab_argv(
         executable or "jupyter", port=port, directory=workdir, browser=browser
     )
-    env = notebook.with_tools_on_path(dict(os.environ), appctx.paths.tool_bin_dir)
-    env[notebook.TOKEN_ENV] = token
+    env = notebook.with_tools_on_path(
+        dict(os.environ), appctx.paths.tool_bin_dir, notebook.tt_dir()
+    )
+    if token:
+        env[notebook.TOKEN_ENV] = token
     if target is not None:
         env |= {
             "TT_MODEL_URL": target.base_url,
@@ -397,14 +419,17 @@ def jupyter(
         "url": url,
         "model": None if target is None else {"id": target.served_id, "url": target.base_url},
         "command": argv,
-        "started": not dry_run,
+        "started": starting,
     }
 
     def render(data: dict) -> Group:
         lines = [Text(f"Notebooks: {data['directory']}")]
         if data["model"]:
             lines.append(Text(f"Serving now: {data['model']['id']} at {data['model']['url']}"))
-        lines += [Text(each) for each in notebook.directions(data["url"], data["port"])]
+        lines += [
+            Text(each)
+            for each in notebook.directions(data["url"], data["port"], display=browser)
+        ]
         if not data["started"]:
             lines.append(Text(f"Would run: {shlex.join(data['command'])}"))
         return Group(*lines)
@@ -413,7 +438,7 @@ def jupyter(
     # crops a long line to the terminal rather than folding it, and a URL missing its
     # last ten characters is a token that does not work. The terminal wraps instead.
     appctx.output.emit(payload, renderer=render, soft_wrap=True)
-    if dry_run or json_mode:
+    if not starting:
         # Handing the terminal to a server and emitting clean JSON on it are
         # mutually exclusive, as they are for `tt bio notebook`.
         return
@@ -450,7 +475,16 @@ def _catalog(appctx) -> list[dict]:
         # Container clients report container_state and host services service_state;
         # either is one cheap question, so a listing can afford to ask.
         container = getattr(launcher, "container_state", None)
-        state = container or getattr(launcher, "service_state", None)
+        # A host service is asked only where the adapter says the service is the
+        # client (`service_is_the_client`). Hermes has a `service_state` too, for
+        # `tt launch stop`, but it answers about its optional dashboard: asking it
+        # here would list Hermes as "stopped" while `tt launch hermes` works.
+        service = (
+            getattr(launcher, "service_state", None)
+            if getattr(launcher, "service_is_the_client", False)
+            else None
+        )
+        state = container or service
         # Asked once: for a container client this is a `docker inspect`.
         now = state(executable, appctx.runner) if state else None
         rows.append(

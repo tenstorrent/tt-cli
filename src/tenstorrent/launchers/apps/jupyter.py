@@ -15,11 +15,19 @@ The odd one out under `tt launch`, in three ways, each of them deliberate:
   exception is stated here because tt writes the notebook it opens: `tt bio`
   ships a starter notebook, and a first-run experience that begins with "first
   install JupyterLab yourself" is not one. It is a pinned `uv` tool of about
-  100 MB (`tools/supplement.toml`), fetched on first use, not a system change.
+  190 MB on disk (`tools/supplement.toml`), fetched on first use, not a system
+  change.
 * **It runs on the host, not in a container.** A notebook that is going to drive
   a Tenstorrent card has to be in the environment that can: tt-bio's interpreter,
   which can `import tt_bio`, and the chips themselves. A container launcher
   cannot hand either over.
+* **It reserves no chips.** `tt bio` leases the chips nothing else is holding and
+  writes them into the notebook it seeds, because that notebook is going to fold
+  in its next cell. This one is a notebook: most of them never open a card, and an
+  idle one holding all four would starve `tt serve` and every fold on the box for
+  as long as somebody leaves a tab open. So a cell here takes its chances like any
+  other program -- `tt bio status` says which are free, and `tt bio notebook` is
+  the command for a notebook that means to use them.
 
 Which Jupyter runs is therefore the caller's to choose: `tt launch jupyter` uses
 tt's own, and `tt bio` passes the one inside tt-bio's environment, so a cell can
@@ -37,12 +45,14 @@ from .. import notebook
 from ..base import LaunchEnv, LaunchOptions, Preparation, RunningModel
 
 TOOL = "jupyterlab"  # the tool entry in supplement.toml
+# tt-bio's entry, whose environment carries a jupyter of its own (`deps`).
+BIO_TOOL = "tt-bio"
 
 
 class Jupyter:
     id = "jupyter"
     binaries = ("jupyter",)
-    install_hint = "Run `tt launch jupyter`, which installs it (about 100 MB)."
+    install_hint = "Run `tt launch jupyter`, which installs it (about 190 MB)."
     requires_tool_calling = False
     # tt stays in the foreground as the server's parent, the way `jupyter lab`
     # itself does: Ctrl-C stops the notebook. It is still a web service, so
@@ -56,18 +66,40 @@ class Jupyter:
     # `tt launch list` says "installs on use" rather than "needs jupyter": tt
     # fetches it, so its absence is not something the person has to fix first.
     installs_itself = True
+    # ...and asks `service_state` for the status column. Only here, because here the
+    # service *is* the client: a notebook server that is not running is a client that
+    # is not running. Hermes also has a `service_state` -- `tt launch stop` asks it --
+    # but what it answers about is Hermes' optional dashboard, so a listing that read
+    # it would call Hermes "stopped" while `tt launch hermes` works perfectly.
+    service_is_the_client = True
 
     def target(self) -> str:
         return "JupyterLab on this machine"
 
     def locate(self, appctx) -> str | None:
-        """tt's own Jupyter if it has one, else any on PATH. Never installs: this
-        is what `tt launch list` and `tt launch stop` ask, and neither should set
-        100 MB downloading because someone listed their clients."""
+        """A Jupyter tt can run: its own, else tt-bio's, else any on PATH.
+
+        Never installs. This is what `tt launch list` and `tt launch stop` ask, and
+        neither should set 190 MB downloading because someone listed their clients.
+
+        tt-bio's is second because of who gets here: on a box where the only notebook
+        anyone has opened came from `tt bio`, tt has no `jupyterlab` tool of its own
+        and never will -- supplement.toml keeps it off a machine that only folds. Then
+        `tt launch stop jupyter` would have no way to stop the one server running on
+        the machine, which is the one case the command exists for.
+        """
         try:
             return str(appctx.registry.resolve(TOOL))
         except TTError:
-            pass  # tt has not installed it; the person may still have their own
+            pass  # tt has not installed it; tt-bio's environment may still have one
+        try:
+            beside = notebook.beside(
+                appctx.registry.resolve(BIO_TOOL), appctx.paths.tools_dir, BIO_TOOL
+            )
+        except TTError:
+            beside = None  # no tt-bio either
+        if beside is not None:
+            return str(beside)
         return shutil.which("jupyter")
 
     def service_state(self, executable: str | None, runner) -> str:
@@ -86,29 +118,35 @@ class Jupyter:
         than guess: they are someone's open notebooks."""
         servers = notebook.running(env.executable, env.runner)
         if servers and env.executable is None:
-            # Seen in the runtime directory, but tt has no Jupyter to ask. The one
-            # that started it does (a `tt bio` notebook runs on tt-bio's), and so
-            # does the terminal it is holding.
+            # Seen in the runtime directory, and there is no Jupyter on this machine
+            # that tt can find -- not its own, not tt-bio's, none on PATH. Whatever
+            # started this one has one; so does the terminal it is holding.
             raise TTError(
                 f"A notebook server is running on port {servers[0].port}, but tt has "
                 "no Jupyter of its own to stop it with.",
-                why="tt installs JupyterLab on the first `tt launch jupyter`, and "
-                "this server was started by something else.",
-                next_step="Stop it with Ctrl-C in the terminal it is running in, or "
-                f"run `tt launch jupyter` once and then `tt launch stop {self.id}`.",
+                why="tt can see the server in Jupyter's runtime directory, and found "
+                "no `jupyter` on this machine to ask it to shut down.",
+                next_step="Stop it with Ctrl-C in the terminal it is running in. "
+                "Installing another Jupyter would not help: `tt launch jupyter` "
+                "starts a second server rather than stopping this one.",
                 exit_code=ExitCode.TOOL_MISSING,
                 reason="launch.jupyter.no_executable",
                 details={"ports": [server.port for server in servers]},
             )
         if len(servers) > 1:
             listed = "\n".join(
-                f"  jupyter server stop {server.port}   # {server.root_dir}"
-                for server in servers
+                f"  {server.port}   {server.root_dir}" for server in servers
             )
             raise TTError(
                 f"{len(servers)} notebook servers are running.",
                 why="tt will not guess which of them you meant to stop.",
-                next_step=f"Stop one by its port:\n{listed}",
+                # The command is spelled with the path tt resolved, not the bare name:
+                # tt's tool directory is not on anyone's PATH, so `jupyter server stop`
+                # on its own is `command not found` for the user this is written for.
+                # Once, on its own line, so the one long thing here stays copyable.
+                next_step=f"Running now:\n{listed}\n"
+                "Stop one by its port, with the Jupyter tt found:\n"
+                f"  {env.executable} server stop <port>",
                 exit_code=ExitCode.USAGE,
                 reason="launch.jupyter.many_servers",
                 details={"ports": [server.port for server in servers]},

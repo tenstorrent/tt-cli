@@ -1439,7 +1439,16 @@ def notebook(
         "-d",
         help="Where to keep notebooks (default: ~/tt-bio-notebooks).",
     ),
-    port: int = typer.Option(8888, "--port", help="Port for the notebook server."),
+    port: int = typer.Option(
+        None,
+        "--port",
+        min=1,
+        max=65535,
+        show_default=False,
+        help=f"Port for the notebook server. Default {host_notebook.DEFAULT_PORT}, and "
+        "tt moves up to the next free port if it is taken; a port named here is used "
+        "as named or reported as busy.",
+    ),
     no_browser: bool = typer.Option(
         False, "--no-browser", help="Do not open a browser; just print the URL."
     ),
@@ -1507,30 +1516,51 @@ def notebook(
     # puts them on the PATH of the shell that started tt, and the starter notebook's
     # first cell calls one. The token is tt's, so the URL below is known before the
     # server is up rather than fished out of its log.
-    env = host_notebook.with_tools_on_path({**os.environ, **env}, appctx.paths.tool_bin_dir)
-    env[host_notebook.TOKEN_ENV] = host_notebook.new_token()
-    url = host_notebook.url_for(port, env[host_notebook.TOKEN_ENV], STARTER_NAME)
+    env = host_notebook.with_tools_on_path(
+        {**os.environ, **env}, appctx.paths.tool_bin_dir, host_notebook.tt_dir()
+    )
 
     if json_mode:
+        # No token and no port taken: this reports what a run would use and exits, so
+        # minting a working token for a server that will not exist would be a secret
+        # handed out for nothing.
         appctx.output.emit(
             {
                 "directory": str(workdir),
                 "notebook": str(starter),
                 "created": created,
                 "chips": chips,
-                "port": port,
-                "url": url,
+                "port": port or host_notebook.DEFAULT_PORT,
+                "url": host_notebook.url_for(
+                    port or host_notebook.DEFAULT_PORT, notebook=STARTER_NAME
+                ),
+                "started": False,
             }
         )
         return
+
+    # The port before the URL: `jupyter lab` moves to another one when this is taken
+    # and says so in a banner, which would leave the URL and the `ssh -L` line below
+    # pointing at nothing (`commands/launch.py`, `notebook_port`).
+    port = host_notebook.choose_port(
+        port or host_notebook.DEFAULT_PORT,
+        pinned=port is not None,
+        executable=str(jupyter),
+        runner=appctx.runner,
+        warn=appctx.output.warn,
+    )
+    env[host_notebook.TOKEN_ENV] = host_notebook.new_token()
+    url = host_notebook.url_for(port, env[host_notebook.TOKEN_ENV], STARTER_NAME)
+    browser = not no_browser and host_notebook.has_display()
 
     appctx.output.ui.note(
         f"{'Wrote' if created else 'Keeping'} {starter}"
         + ("" if created else " (already there, left as you had it)")
     )
     # soft_wrap: rich crops a long line rather than folding it, and a URL missing its
-    # last characters is a token that does not work.
-    for line in host_notebook.directions(url, port):
+    # last characters is a token that does not work. `display=browser`, so someone who
+    # asked for no browser is told how to reach it from their own machine.
+    for line in host_notebook.directions(url, port, display=browser):
         appctx.output.status(line, soft_wrap=True)
 
     argv = host_notebook.lab_argv(
@@ -1538,7 +1568,7 @@ def notebook(
         port=port,
         directory=workdir,
         notebook=STARTER_NAME,
-        browser=not no_browser and host_notebook.has_display(),
+        browser=browser,
     )
     appctx.runner.exec_tty(argv, env=env)
 

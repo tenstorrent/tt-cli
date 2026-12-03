@@ -366,4 +366,23 @@ def test_json_carries_the_url_so_a_script_need_not_build_it(
     )
     assert result.exit_code == 0
     payload = json.loads(result.output)
-    assert payload["url"].startswith(f"http://localhost:8901/lab/tree/{STARTER_NAME}?token=")
+    # No token in it: `--json` says in its own help that it does not open the server,
+    # and a working token for a server that will not exist is a secret for nothing.
+    assert payload["url"] == f"http://localhost:8901/lab/tree/{STARTER_NAME}"
+    assert payload["started"] is False
+    assert "token" not in result.output
+
+
+def test_no_browser_still_says_how_to_reach_it_from_your_own_machine(
+    runner, bio_docker, bio_chips, jupyter_beside_tt_bio, monkeypatch, tmp_path
+):
+    """`--no-browser` on a box that has a display is someone saying they will open it
+    from somewhere else. That is exactly when the `ssh -L` line is the useful one."""
+    bio_chips(4)
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.5 51000 10.0.0.9 22")
+    result = runner.invoke(
+        app, ["bio", "notebook", "--dir", str(tmp_path / "nb"), "--no-browser"]
+    )
+    assert result.exit_code == 0
+    assert "ssh -N -L" in result.output
