@@ -255,7 +255,7 @@ def isolated_dirs(request, tmp_path, monkeypatch):
         "JUPYTER_RUNTIME_DIR",
         "JUPYTER_DATA_DIR",
         "JUPYTER_PLATFORM_DIRS",
-        # A shell opened inside `tt bio notebook` carries a grant, and the bio tests
+        # A shell opened inside `tt bio start` carries a grant, and the bio tests
         # assert on whether tt set one.
         "TT_BIO_LEASE_CARDS",
         "TT_BIO_SFPI_ARCHIVE",

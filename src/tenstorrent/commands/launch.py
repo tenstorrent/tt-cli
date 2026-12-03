@@ -357,7 +357,7 @@ def jupyter(
 
     tt's tool directory is on the notebook's PATH, so a cell can call `tt`,
     `tt-bio` and the rest by name. For a notebook that folds — one that has to
-    `import tt_bio` and open a chip — use `tt bio notebook`, which is this with
+    `import tt_bio` and open a chip — use `tt bio start`, which is this with
     tt-bio's own interpreter and a reservation of the chips.
     """
     appctx = get_app_context(ctx)
@@ -440,7 +440,7 @@ def jupyter(
     appctx.output.emit(payload, renderer=render, soft_wrap=True)
     if not starting:
         # Handing the terminal to a server and emitting clean JSON on it are
-        # mutually exclusive, as they are for `tt bio notebook`.
+        # mutually exclusive, as they are for `tt bio start`.
         return
     workdir.mkdir(parents=True, exist_ok=True)
     appctx.runner.exec_tty(argv, env=env)

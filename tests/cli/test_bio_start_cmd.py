@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2025-2026 Tenstorrent USA, Inc.
 
-"""`tt bio notebook` — the seeded notebook, and handing the terminal to jupyter."""
+"""`tt bio start` — the seeded notebook, and handing the terminal to jupyter."""
 
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -87,12 +88,27 @@ def test_write_starter_never_clobbers_an_edited_notebook(tmp_path):
 
 
 # -- the command -----------------------------------------------------------------------
+def test_there_is_no_notebook_alias(runner):
+    """`notebook` was the name on the branch, never in a release.
+
+    Carrying an alias for it would put a second name for the first command a new
+    user runs into `tt bio --help` forever, to spare nobody: no shipped tt ever
+    answered to it, so no script and no blog post can be calling it.
+    """
+    result = runner.invoke(app, ["bio", "notebook", "--dir", "/tmp/nope"])
+    assert result.exit_code == ExitCode.USAGE
+    # The word still belongs in the prose; what must not be there is a second row
+    # for it beside `start` in the command table.
+    rows = re.findall(r"^│ (\S+)", runner.invoke(app, ["bio", "--help"]).output, re.MULTILINE)
+    assert "start" in rows and "notebook" not in rows
+
+
 def test_it_seeds_then_hands_over_to_jupyter(
     runner, bio_handoff, bio_docker, bio_chips, jupyter_beside_tt_bio, tmp_path
 ):
     bio_chips(4)
     workdir = tmp_path / "nb"
-    result = runner.invoke(app, ["bio", "notebook", "--dir", str(workdir)])
+    result = runner.invoke(app, ["bio", "start", "--dir", str(workdir)])
     assert result.exit_code == 0
     assert (workdir / STARTER_NAME).exists()
     argv = bio_handoff["argv"]
@@ -108,7 +124,7 @@ def test_the_notebook_server_inherits_the_chip_grant(
     would be unconstrained — the exact collision `tt bio` exists to prevent."""
     bio_chips(4)
     bio_docker(bio_container_on(0), bio_container_on(1))
-    result = runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb")])
+    result = runner.invoke(app, ["bio", "start", "--dir", str(tmp_path / "nb")])
     assert result.exit_code == 0
     assert bio_handoff["env"][GRANT_ENV] == "2,3"
 
@@ -125,7 +141,7 @@ def test_the_compiler_is_in_place_before_the_notebook_opens(
     monkeypatch.setenv(compiler.ARCHIVE_ENV, str(env.archive))
     bio_chips(4)
 
-    result = runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb")])
+    result = runner.invoke(app, ["bio", "start", "--dir", str(tmp_path / "nb")])
 
     assert result.exit_code == 0
     assert env.link.is_symlink()
@@ -144,7 +160,7 @@ def test_a_notebook_opens_with_the_compiler_still_to_fix_and_says_so(
     jupyter.chmod(0o755)
     bio_chips(4)
 
-    result = runner.invoke(app, ["--offline", "bio", "notebook", "--dir", str(tmp_path / "nb")])
+    result = runner.invoke(app, ["--offline", "bio", "start", "--dir", str(tmp_path / "nb")])
 
     assert result.exit_code == 0
     assert bio_handoff["argv"][0] == str(jupyter)
@@ -166,7 +182,7 @@ def test_notebook_json_reports_and_exits_even_with_the_compiler_still_to_fix(
     bio_chips(4)
 
     result = runner.invoke(
-        app, ["--offline", "bio", "notebook", "--json", "--dir", str(tmp_path / "nb")]
+        app, ["--offline", "bio", "start", "--json", "--dir", str(tmp_path / "nb")]
     )
 
     assert result.exit_code == 0
@@ -181,7 +197,7 @@ def test_a_busy_box_still_opens_the_notebook_with_a_warning(
     sequence, and a chip may free up while it is open. `predict` still refuses."""
     bio_chips(2)
     bio_docker(bio_container_on(0), bio_container_on(1))
-    result = runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb")])
+    result = runner.invoke(app, ["bio", "start", "--dir", str(tmp_path / "nb")])
     assert result.exit_code == 0
     assert (tmp_path / "nb" / STARTER_NAME).exists()
     assert "Every chip is in use" in result.output
@@ -212,7 +228,7 @@ def test_a_missing_jupyter_triggers_one_reinstall(
         raise SystemExit(99)  # stop here; we only care that it was reached
 
     monkeypatch.setattr("tenstorrent.tools.registry.ToolRegistry.install", fake_install)
-    runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb")])
+    runner.invoke(app, ["bio", "start", "--dir", str(tmp_path / "nb")])
     assert calls == ["tt-bio"]
 
 
@@ -230,7 +246,7 @@ def test_a_reinstall_that_still_lacks_jupyter_is_a_clear_error(
             spec.name, spec.golden_version, tmp_path / "nowhere" / "tt-bio"
         ),
     )
-    result = runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb")])
+    result = runner.invoke(app, ["bio", "start", "--dir", str(tmp_path / "nb")])
     assert result.exit_code == ExitCode.TOOL_MISSING
     assert "tt report issue" in result.output
 
@@ -241,7 +257,7 @@ def test_json_reports_what_it_would_open(
     bio_chips(4)
     bio_docker(bio_container_on(3))
     workdir = tmp_path / "nb"
-    result = runner.invoke(app, ["bio", "notebook", "--dir", str(workdir), "--json"])
+    result = runner.invoke(app, ["bio", "start", "--dir", str(workdir), "--json"])
     assert result.exit_code == 0
     payload = json.loads(result.output)
     assert payload["chips"] == [0, 1, 2]
@@ -254,7 +270,7 @@ def test_no_browser_is_forwarded(
 ):
     bio_chips(4)
     result = runner.invoke(
-        app, ["bio", "notebook", "--dir", str(tmp_path / "nb"), "--no-browser"]
+        app, ["bio", "start", "--dir", str(tmp_path / "nb"), "--no-browser"]
     )
     assert result.exit_code == 0
     assert "--no-browser" in bio_handoff["argv"]
@@ -281,7 +297,7 @@ def test_a_cell_can_call_tts_tools_by_name(
     """The starter notebook's first cell runs `tt-bio --version`, and nothing else
     puts tt's tool directory on the PATH of the shell that started tt."""
     bio_chips(4)
-    result = runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb")])
+    result = runner.invoke(app, ["bio", "start", "--dir", str(tmp_path / "nb")])
     assert result.exit_code == 0
     first = bio_handoff["env"]["PATH"].split(":")[0]
     assert first.endswith("/bin")
@@ -294,7 +310,7 @@ def test_the_chip_grant_survives_the_path_change(
     """Both go into the same environment, and neither may drop the other."""
     bio_chips(4)
     bio_docker(bio_container_on(0))
-    result = runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb")])
+    result = runner.invoke(app, ["bio", "start", "--dir", str(tmp_path / "nb")])
     assert result.exit_code == 0
     assert bio_handoff["env"][GRANT_ENV] == "1,2,3"
     assert bio_handoff["env"]["PATH"].split(":")[0].endswith("/bin")
@@ -306,7 +322,7 @@ def test_the_url_opens_the_starter_notebook_not_the_launcher(
     """With --no-browser the printed URL used to land on the JupyterLab Launcher,
     leaving the person to find start-here.ipynb themselves."""
     bio_chips(4)
-    result = runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb")])
+    result = runner.invoke(app, ["bio", "start", "--dir", str(tmp_path / "nb")])
     assert result.exit_code == 0
     assert f"/lab/tree/{STARTER_NAME}?token=" in said(result)
 
@@ -316,7 +332,7 @@ def test_the_printed_token_is_the_one_the_server_is_given(
 ):
     """Printed before the server is up, so it cannot be read back out of its log."""
     bio_chips(4)
-    result = runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb")])
+    result = runner.invoke(app, ["bio", "start", "--dir", str(tmp_path / "nb")])
     assert result.exit_code == 0
     token = bio_handoff["env"]["JUPYTER_TOKEN"]
     assert len(token) >= 32
@@ -329,7 +345,7 @@ def test_over_ssh_it_says_how_to_reach_the_notebook_from_your_own_machine(
     """A `localhost` URL does not work from a laptop, and nothing used to say so."""
     bio_chips(4)
     result = runner.invoke(
-        app, ["bio", "notebook", "--dir", str(tmp_path / "nb"), "--port", "8899"]
+        app, ["bio", "start", "--dir", str(tmp_path / "nb"), "--port", "8899"]
     )
     assert result.exit_code == 0
     assert "ssh -N -L 8899:localhost:8899 someone@192.0.2.9" in said(result)
@@ -339,7 +355,7 @@ def test_with_no_display_the_browser_is_not_attempted(
     runner, bio_handoff, bio_docker, bio_chips, jupyter_beside_tt_bio, headless, tmp_path
 ):
     bio_chips(4)
-    result = runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb")])
+    result = runner.invoke(app, ["bio", "start", "--dir", str(tmp_path / "nb")])
     assert result.exit_code == 0
     assert "--no-browser" in bio_handoff["argv"]
 
@@ -350,7 +366,7 @@ def test_with_a_display_the_browser_opens_on_the_starter_notebook(
     """Unchanged from before: where someone can see a browser, they get one."""
     bio_chips(4)
     monkeypatch.setenv("DISPLAY", ":0")
-    result = runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb")])
+    result = runner.invoke(app, ["bio", "start", "--dir", str(tmp_path / "nb")])
     assert result.exit_code == 0
     assert "--no-browser" not in bio_handoff["argv"]
     assert f"--ServerApp.default_url=/lab/tree/{STARTER_NAME}" in bio_handoff["argv"]
@@ -362,7 +378,7 @@ def test_json_carries_the_url_so_a_script_need_not_build_it(
 ):
     bio_chips(4)
     result = runner.invoke(
-        app, ["bio", "notebook", "--dir", str(tmp_path / "nb"), "--port", "8901", "--json"]
+        app, ["bio", "start", "--dir", str(tmp_path / "nb"), "--port", "8901", "--json"]
     )
     assert result.exit_code == 0
     payload = json.loads(result.output)
@@ -382,7 +398,7 @@ def test_no_browser_still_says_how_to_reach_it_from_your_own_machine(
     monkeypatch.setenv("DISPLAY", ":0")
     monkeypatch.setenv("SSH_CONNECTION", "10.0.0.5 51000 10.0.0.9 22")
     result = runner.invoke(
-        app, ["bio", "notebook", "--dir", str(tmp_path / "nb"), "--no-browser"]
+        app, ["bio", "start", "--dir", str(tmp_path / "nb"), "--no-browser"]
     )
     assert result.exit_code == 0
     assert "ssh -N -L" in result.output

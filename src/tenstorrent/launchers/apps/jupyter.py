@@ -26,8 +26,8 @@ The odd one out under `tt launch`, in three ways, each of them deliberate:
   in its next cell. This one is a notebook: most of them never open a card, and an
   idle one holding all four would starve `tt serve` and every fold on the box for
   as long as somebody leaves a tab open. So a cell here takes its chances like any
-  other program -- `tt bio status` says which are free, and `tt bio notebook` is
-  the command for a notebook that means to use them.
+  other program -- `tt bio status` says which are free, and `tt bio start` is the
+  command for a notebook that means to use them.
 
 Which Jupyter runs is therefore the caller's to choose: `tt launch jupyter` uses
 tt's own, and `tt bio` passes the one inside tt-bio's environment, so a cell can

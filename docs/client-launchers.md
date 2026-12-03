@@ -66,7 +66,7 @@ If the port is already taken, tt moves up to the next free one and says so, and 
 
 **It reserves no chips.** Most notebooks never open a card, and one that sat on all four while a tab was left open would starve `tt serve` and every fold on the machine. A cell here takes its chances like any other program — `tt bio status` says which chips are free.
 
-For a notebook that **folds** — one that has to `import tt_bio` and open a chip — use `tt bio notebook`, which is this plus tt-bio's own interpreter, its starter notebook and a lease on the chips nothing else is holding.
+For a notebook that **folds** — one that has to `import tt_bio` and open a chip — use `tt bio start`, which is this plus tt-bio's own interpreter, its starter notebook and a lease on the chips nothing else is holding.
 
 ## What about TT Studio?
 

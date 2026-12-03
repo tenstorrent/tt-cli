@@ -202,7 +202,7 @@ overwritten by a later `tt bio example`.
 If you have not used tt-bio before, start with the notebook rather than the flags:
 
 ```bash
-tt bio notebook
+tt bio start
 ```
 
 That installs tt-bio if it is missing, reserves the chips nothing else is holding, seeds

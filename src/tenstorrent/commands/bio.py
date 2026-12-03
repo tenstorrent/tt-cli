@@ -97,7 +97,7 @@ _SHORT_HELP = "Protein folding, binder design, docking, affinity and embeddings 
 bio_app = typer.Typer(
     help=(
         f"{_SHORT_HELP}\n\n"
-        "New here? Run [bold]tt bio notebook[/bold]. It installs tt-bio, then opens a "
+        "New here? Run [bold]tt bio start[/bold]. It installs tt-bio, then opens a "
         "notebook that folds a small protein on this machine and draws the result.\n\n"
         "Staying in the terminal? [bold]tt bio example[/bold] writes the input files "
         "the commands below ask for, so there is something to fold.\n\n"
@@ -1431,7 +1431,7 @@ def _run_named(ctx: typer.Context) -> None:
 
 
 @handle_tt_errors
-def notebook(
+def start(
     ctx: typer.Context,
     directory: str = typer.Option(
         None,
@@ -1873,7 +1873,7 @@ def install_deps(
 # -- registration ------------------------------------------------------------------------
 # In one place, because the order here is the order of `tt bio --help`: where to
 # start, then the models, then the machine they run on.
-bio_app.command("notebook", rich_help_panel=PANEL_START)(notebook)
+bio_app.command("start", rich_help_panel=PANEL_START)(start)
 bio_app.command("example", rich_help_panel=PANEL_START)(example)
 for _name in ("predict", "design", "affinity", "dock", "embed", "saprot"):
     _passthrough(_name, PANEL_MODELS)

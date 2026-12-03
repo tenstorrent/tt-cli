@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2025-2026 Tenstorrent USA, Inc.
 
-"""The notebook `tt bio notebook` seeds a fresh working directory with.
+"""The notebook `tt bio start` seeds a fresh working directory with.
 
 Built in Python rather than shipped as a .ipynb so the chips the run was actually
 granted can be written into it, and so it is testable as data instead of a blob.

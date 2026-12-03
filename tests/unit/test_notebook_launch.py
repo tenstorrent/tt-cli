@@ -157,7 +157,7 @@ def test_tts_tools_go_first_so_the_pinned_copy_wins():
 
 
 def test_a_path_that_already_leads_with_it_is_left_alone():
-    """Otherwise `tt bio notebook` inside a notebook would grow the PATH each time."""
+    """Otherwise `tt bio start` inside a notebook would grow the PATH each time."""
     before = {"PATH": "/opt/tt/bin:/usr/bin"}
     assert notebook.with_tools_on_path(before, "/opt/tt/bin")["PATH"] == "/opt/tt/bin:/usr/bin"
 
