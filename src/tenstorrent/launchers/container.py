@@ -10,7 +10,8 @@ environment; the pull/adopt/drift mechanics are identical and live here.
 
 The container holds only settings, baked into its environment; the user's data
 lives in its volume. So a container set up for another model is recreated rather
-than reused, and stopping one removes it.
+than reused. Stopping one only stops it: some apps (AnythingLLM) keep settings made
+in their UI inside the container, and a plain stop keeps those.
 """
 
 from __future__ import annotations
@@ -180,6 +181,9 @@ class ContainerLauncher:
         for step in prep.steps:
             # Streamed: a multi-gigabyte pull must show its own progress.
             env.runner.stream(step, tool=self.id)
+        if prep.steps:
+            # The planned state ("stopped", "to be recreated") is history now.
+            prep.rows["container"] = f"{self.container} (running)"
 
     def handoff(self, model: RunningModel, prep: Preparation, env: LaunchEnv) -> None:
         assert prep.url is not None
@@ -196,11 +200,10 @@ class ContainerLauncher:
         )
 
     def stop(self, env: LaunchEnv) -> None:
-        # Removed as well, so the next launch is set up for whatever model is served
-        # then. Never the volume: it holds the user's chats.
-        if self.container_state(env.executable, env.runner) == "running":
-            env.runner.stream([env.executable, "stop", self.container], tool=self.id)
-        env.runner.stream([env.executable, "rm", self.container], tool=self.id)
+        # stop, never kill or remove: the volume holds the user's chats, and the
+        # container may hold settings made in the app's UI. A launch for another
+        # model recreates it anyway.
+        env.runner.stream([env.executable, "stop", self.container], tool=self.id)
 
     def disconnect_plan(self, executable: str | None, runner) -> str | None:
         if executable is None or self.container_state(executable, runner) == "absent":
@@ -212,8 +215,10 @@ class ContainerLauncher:
 
     def disconnect(self, env: LaunchEnv) -> None:
         # Not `rm -f`, and never `volume rm`: the container is tt's, the data is the
-        # user's.
-        self.stop(env)
+        # user's. A stopped container is removable as-is.
+        if self.container_state(env.executable, env.runner) == "running":
+            self.stop(env)
+        env.runner.stream([env.executable, "rm", self.container], tool=self.id)
 
     def container_state(self, executable: str | None, runner) -> str:
         """One of running / stopped / absent / unknown, for `tt launch list`.

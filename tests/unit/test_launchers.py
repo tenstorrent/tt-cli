@@ -360,6 +360,16 @@ def test_a_container_set_up_for_another_model_is_recreated_on_its_port(running):
     assert "GENERIC_OPEN_AI_MODEL_PREF=New/Model" in run
     assert "-f" not in prep.steps[-2]  # the volume holds the user's chats
     assert "Recreate" in prep.consent and "Old/Model" in prep.consent
+    assert prep.rows["container"].endswith("to be recreated)")
+
+    class Streams(_Existing):
+        def stream(self, argv, **kwargs):
+            pass
+
+    runner = Streams(launcher, running=running)
+    launcher.apply(new, prep, LaunchEnv("/usr/bin/docker", runner, None))
+    # What the "connected" table shows once it is done, not what was planned.
+    assert prep.rows["container"] == "tt-anythingllm (running)"
 
 
 def test_a_container_set_up_for_this_model_is_reused():
