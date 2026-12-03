@@ -620,9 +620,11 @@ def _watch(
             if ready_at is None and prepare.container and now >= next_probe:
                 next_probe = now + _PROBE_INTERVAL_S
                 base_url = endpoint_for(prepare, port)
-                if discovery.probe(
-                    base_url, timeout_s=_PROBE_TIMEOUT_S
-                ) and _healthy(base_url) and _serves_on(runner, runtime, str(prepare.container), prepare.endpoint_port or port):
+                answers = discovery.probe(base_url, timeout_s=_PROBE_TIMEOUT_S)
+                if not answers and "media" in (prepare.engines() or engines):
+                    # Older media-server images serve no /v1/models.
+                    answers = _media_ready(base_url)
+                if answers and _healthy(base_url) and _serves_on(runner, runtime, str(prepare.container), prepare.endpoint_port or port):
                     # Not returned yet unless the backend is done: it may poll
                     # the same endpoint and be about to exit on its own, and
                     # cutting its pipe mid-write would break a serve that has
@@ -647,6 +649,15 @@ def _watch(
             _release(logs)
             logs.terminate()
         _release(proc)
+
+
+def _media_ready(base_url: str) -> bool:
+    url = base_url.removesuffix("/v1") + "/tt-liveness"
+    try:
+        with urllib.request.urlopen(url, timeout=_PROBE_TIMEOUT_S) as reply:
+            return bool(json.loads(reply.read()).get("model_ready"))
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def _healthy(base_url: str) -> bool:

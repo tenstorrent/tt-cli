@@ -71,7 +71,30 @@ def test_the_bundled_list_is_what_is_read_by_default(monkeypatch):
     monkeypatch.delenv("TT_MODEL_SUPPORT_PATH", raising=False)
     source = ModelSupportSource()
     assert source.origin == "bundled model_support.json"
-    assert len(source.entries()) > 40
+    assert len(source.entries()) > 25
+
+
+def test_the_bundled_list_offers_excluded_boards_only_for_validated_models(monkeypatch):
+    monkeypatch.delenv("TT_MODEL_SUPPORT_PATH", raising=False)
+    excluded = {"n150", "n150x4", "n300", "t3k", "galaxy", "galaxy_t3k", "dual_galaxy",
+                "quad_galaxy", "blackhole_galaxy"}
+    offered = {
+        (entry.name, device): entry.devices[device]
+        for entry in ModelSupportSource().entries()
+        for device in entry.hardware
+        if device in excluded
+    }
+    assert ("distil-large-v3", "galaxy") in offered
+    assert ("whisper-large-v3", "galaxy") in offered
+    # A vLLM spec older than 0.11.0 is offered only with a newer image to serve it.
+    too_old = {
+        pair: support.version
+        for pair, support in offered.items()
+        if "vLLM" in support.engines
+        and tuple(int(part) for part in support.version.split(".")) < (0, 11, 0)
+        and not (support.serve_overrides or {}).get("docker_image")
+    }
+    assert too_old == {}
 
 
 def test_missing_override_path_is_config_error(monkeypatch, tmp_path):

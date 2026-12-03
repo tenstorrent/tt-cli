@@ -123,6 +123,784 @@ device hang mid kernel-compile) badly enough that the host needs a board \
 reset. Re-check once the media image ships a tt-metal/firmware combination \
 validated on firmware 19.7.0."""
 
+# ---------------------------------------------------------------------------
+# Deploy failures found by ttsim validation runs (tt-inference-server v0.26.1 run.py)
+# ---------------------------------------------------------------------------
+
+[[override]]
+model = "mobilenetv2"
+device = "n150"
+reason = "broken"
+verified_on = "2026-11-25"
+source = "ttsim"
+details = """
+Fresh deploy fails before reaching the device: run.py mounts a new docker \
+volume at /home/container_app_user/cache_root, which the forge image lacks, so \
+docker creates it root-owned while the server runs as uid 1000; warmup then \
+dies with PermissionError downloading microsoft/resnet-50 into \
+cache_root/huggingface (every forge CNN warms up with resnet-50). Seen with \
+tt-inference-server v0.26.1 run.py; independent of the device."""
+
+[[override]]
+model = "mobilenetv2"
+device = "n300"
+reason = "broken"
+verified_on = "2026-11-25"
+source = "ttsim"
+details = """
+Fresh deploy fails before reaching the device: run.py mounts a new docker \
+volume at /home/container_app_user/cache_root, which the forge image lacks, so \
+docker creates it root-owned while the server runs as uid 1000; warmup then \
+dies with PermissionError downloading microsoft/resnet-50 into \
+cache_root/huggingface (every forge CNN warms up with resnet-50). Seen with \
+tt-inference-server v0.26.1 run.py; independent of the device."""
+
+[[override]]
+model = "resnet-50"
+device = "n150"
+reason = "broken"
+verified_on = "2026-11-25"
+source = "ttsim"
+details = """
+Fresh deploy fails before reaching the device: run.py mounts a new docker \
+volume at /home/container_app_user/cache_root, which the forge image lacks, so \
+docker creates it root-owned while the server runs as uid 1000; warmup then \
+dies with PermissionError downloading microsoft/resnet-50 into \
+cache_root/huggingface (every forge CNN warms up with resnet-50). Seen with \
+tt-inference-server v0.26.1 run.py; independent of the device."""
+
+[[override]]
+model = "resnet-50"
+device = "n300"
+reason = "broken"
+verified_on = "2026-11-25"
+source = "ttsim"
+details = """
+Fresh deploy fails before reaching the device: run.py mounts a new docker \
+volume at /home/container_app_user/cache_root, which the forge image lacks, so \
+docker creates it root-owned while the server runs as uid 1000; warmup then \
+dies with PermissionError downloading microsoft/resnet-50 into \
+cache_root/huggingface (every forge CNN warms up with resnet-50). Seen with \
+tt-inference-server v0.26.1 run.py; independent of the device."""
+
+[[override]]
+model = "segformer"
+device = "n150"
+reason = "broken"
+verified_on = "2026-11-25"
+source = "ttsim"
+details = """
+Fresh deploy fails before reaching the device: run.py mounts a new docker \
+volume at /home/container_app_user/cache_root, which the forge image lacks, so \
+docker creates it root-owned while the server runs as uid 1000; warmup then \
+dies with PermissionError downloading microsoft/resnet-50 into \
+cache_root/huggingface (every forge CNN warms up with resnet-50). Seen with \
+tt-inference-server v0.26.1 run.py; independent of the device."""
+
+[[override]]
+model = "segformer"
+device = "n300"
+reason = "broken"
+verified_on = "2026-11-25"
+source = "ttsim"
+details = """
+Fresh deploy fails before reaching the device: run.py mounts a new docker \
+volume at /home/container_app_user/cache_root, which the forge image lacks, so \
+docker creates it root-owned while the server runs as uid 1000; warmup then \
+dies with PermissionError downloading microsoft/resnet-50 into \
+cache_root/huggingface (every forge CNN warms up with resnet-50). Seen with \
+tt-inference-server v0.26.1 run.py; independent of the device."""
+
+[[override]]
+model = "vit"
+device = "n150"
+reason = "broken"
+verified_on = "2026-11-25"
+source = "ttsim"
+details = """
+Fresh deploy fails before reaching the device: run.py mounts a new docker \
+volume at /home/container_app_user/cache_root, which the forge image lacks, so \
+docker creates it root-owned while the server runs as uid 1000; warmup then \
+dies with PermissionError downloading microsoft/resnet-50 into \
+cache_root/huggingface (every forge CNN warms up with resnet-50). Seen with \
+tt-inference-server v0.26.1 run.py; independent of the device."""
+
+[[override]]
+model = "vit"
+device = "n300"
+reason = "broken"
+verified_on = "2026-11-25"
+source = "ttsim"
+details = """
+Fresh deploy fails before reaching the device: run.py mounts a new docker \
+volume at /home/container_app_user/cache_root, which the forge image lacks, so \
+docker creates it root-owned while the server runs as uid 1000; warmup then \
+dies with PermissionError downloading microsoft/resnet-50 into \
+cache_root/huggingface (every forge CNN warms up with resnet-50). Seen with \
+tt-inference-server v0.26.1 run.py; independent of the device."""
+
+[[override]]
+model = "vovnet"
+device = "n150"
+reason = "broken"
+verified_on = "2026-11-25"
+source = "ttsim"
+details = """
+Fresh deploy fails before reaching the device: run.py mounts a new docker \
+volume at /home/container_app_user/cache_root, which the forge image lacks, so \
+docker creates it root-owned while the server runs as uid 1000; warmup then \
+dies with PermissionError downloading microsoft/resnet-50 into \
+cache_root/huggingface (every forge CNN warms up with resnet-50). Seen with \
+tt-inference-server v0.26.1 run.py; independent of the device."""
+
+[[override]]
+model = "vovnet"
+device = "n300"
+reason = "broken"
+verified_on = "2026-11-25"
+source = "ttsim"
+details = """
+Fresh deploy fails before reaching the device: run.py mounts a new docker \
+volume at /home/container_app_user/cache_root, which the forge image lacks, so \
+docker creates it root-owned while the server runs as uid 1000; warmup then \
+dies with PermissionError downloading microsoft/resnet-50 into \
+cache_root/huggingface (every forge CNN warms up with resnet-50). Seen with \
+tt-inference-server v0.26.1 run.py; independent of the device."""
+
+# ===========================================================================
+# Validated pairs on excluded boards
+# ===========================================================================
+# The build leaves Wormhole cards, LoudBox and Galaxy out of the catalog
+# (EXCLUDED_DEVICES in scripts/build_model_support.py). A model confirmed to work
+# on one of them is listed here, at the spec version that was checked: when the
+# spec moves to another version the pair drops out, with a build warning, until
+# someone revalidates it.
+#
+# Every pair below was served with `tt serve` on lab hardware (IRD) and answered
+# a real request: chat, image prompt, transcription of a speech clip, generated
+# image or completed video job, plus the tool-call and reasoning parsers the spec
+# names where they apply. A pair that only works on a newer image than its spec
+# also has a [[serve_override]] with that docker_image. A validated pair is kept
+# even when its spec's vLLM image is older than run.py accepts, because the
+# override replaces that image.
+
+# --- Wormhole Galaxy ---------------------------------------------------------
+
+[[validated_device]]
+model = "DeepSeek-R1-0528"
+device = "dual_galaxy"
+version = "0.12.0"
+details = "Wormhole Galaxy spec from 0.11.0 or later; treated as compatible."
+
+[[validated_device]]
+model = "DeepSeek-R1-0528"
+device = "quad_galaxy"
+version = "0.12.0"
+details = "Wormhole Galaxy spec from 0.11.0 or later; treated as compatible."
+
+[[validated_device]]
+model = "distil-large-v3"
+device = "galaxy"
+version = "0.17.0"
+details = """
+Verified on wh-glx6u-02 (6U Galaxy) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on the spec image 0.17.0-8c48a10: real speech clip \
+transcribed exactly. Earlier deploy bring-up under ttsim matched."""
+
+[[validated_device]]
+model = "whisper-large-v3"
+device = "galaxy"
+version = "0.17.0"
+details = """
+Verified on wh-glx6u-02 (6U Galaxy) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on the spec image 0.17.0-8c48a10: real speech clip \
+transcribed exactly. Earlier deploy bring-up under ttsim matched."""
+
+# --- Wormhole N150 ----------------------------------------------------------
+
+[[validated_device]]
+model = "distil-large-v3"
+device = "n150"
+version = "0.11.1"
+details = """
+Verified on wh-15 (N150) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.17.0-8c48a10: real speech clip \
+transcribed exactly. Needs the serve_override below."""
+
+[[serve_override]]
+model = "distil-large-v3"
+device = "n150"
+docker_image = "ghcr.io/tenstorrent/tt-media-inference-server:0.17.0-8c48a10"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec image does not serve this model on this board; verified working on this image."
+
+[[validated_device]]
+model = "Llama-3.2-3B"
+device = "n150"
+version = "0.3.0"
+details = """
+Verified on wh-15 (N150) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.26.0-09acccb-6098002: text completion \
+answered; base model with no chat template. Needs the serve_override below. \
+The spec's own 0.3.0 image is refused by run.py (needs 0.11.0+)."""
+
+[[serve_override]]
+model = "Llama-3.2-3B"
+device = "n150"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec's 0.3.0 vLLM image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "Llama-3.2-3B-Instruct"
+device = "n150"
+version = "0.3.0"
+details = """
+Verified on wh-15 (N150) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.26.0-09acccb-6098002: chat answered, \
+tool call parsed by llama3_json. Needs the serve_override below. The spec's \
+own 0.3.0 image is refused by run.py (needs 0.11.0+)."""
+
+[[serve_override]]
+model = "Llama-3.2-3B-Instruct"
+device = "n150"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec's 0.3.0 vLLM image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "whisper-large-v3"
+device = "n150"
+version = "0.11.1"
+details = """
+Verified on wh-15 (N150) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.17.0-8c48a10: real speech clip \
+transcribed exactly. Needs the serve_override below."""
+
+[[serve_override]]
+model = "whisper-large-v3"
+device = "n150"
+docker_image = "ghcr.io/tenstorrent/tt-media-inference-server:0.17.0-8c48a10"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec image does not serve this model on this board; verified working on this image."
+
+# --- Wormhole N300 ----------------------------------------------------------
+
+[[validated_device]]
+model = "distil-large-v3"
+device = "n300"
+version = "0.11.1"
+details = """
+Verified on wh-lb-84 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.17.0-8c48a10: real speech clip \
+transcribed exactly. Needs the serve_override below."""
+
+[[serve_override]]
+model = "distil-large-v3"
+device = "n300"
+docker_image = "ghcr.io/tenstorrent/tt-media-inference-server:0.17.0-8c48a10"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec image does not serve this model on this board; verified working on this image."
+
+[[validated_device]]
+model = "Llama-3.2-1B"
+device = "n300"
+version = "0.2.0"
+details = """
+Verified on wh-lb-84 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.26.0-09acccb-6098002: chat answered, \
+llama3_json not exercised (model answered in text). Needs the serve_override \
+below. The spec's own 0.2.0 image is refused by run.py (needs 0.11.0+)."""
+
+[[serve_override]]
+model = "Llama-3.2-1B"
+device = "n300"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec's 0.2.0 vLLM image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "Llama-3.2-1B-Instruct"
+device = "n300"
+version = "0.2.0"
+details = """
+Verified on wh-lb-84 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.26.0-09acccb-6098002: chat answered, \
+tool call parsed by llama3_json. Needs the serve_override below. The spec's \
+own 0.2.0 image is refused by run.py (needs 0.11.0+)."""
+
+[[serve_override]]
+model = "Llama-3.2-1B-Instruct"
+device = "n300"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec's 0.2.0 vLLM image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "Llama-3.2-3B"
+device = "n300"
+version = "0.3.0"
+details = """
+Verified on wh-lb-84 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.26.0-09acccb-6098002: chat answered, \
+llama3_json not exercised (model answered in text). Needs the serve_override \
+below. The spec's own 0.3.0 image is refused by run.py (needs 0.11.0+)."""
+
+[[serve_override]]
+model = "Llama-3.2-3B"
+device = "n300"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec's 0.3.0 vLLM image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "Llama-3.2-3B-Instruct"
+device = "n300"
+version = "0.3.0"
+details = """
+Verified on wh-lb-84 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.26.0-09acccb-6098002: chat answered, \
+tool call parsed by llama3_json. Needs the serve_override below. The spec's \
+own 0.3.0 image is refused by run.py (needs 0.11.0+)."""
+
+[[serve_override]]
+model = "Llama-3.2-3B-Instruct"
+device = "n300"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec's 0.3.0 vLLM image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "Qwen3-8B"
+device = "n300"
+version = "0.4.0"
+details = """
+Verified on wh-lb-84 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.26.0-09acccb-6098002: chat answered, \
+reasoning separated by qwen3, tool call parsed by hermes. Needs the \
+serve_override below. The spec's own 0.4.0 image is refused by run.py (needs \
+0.11.0+)."""
+
+[[serve_override]]
+model = "Qwen3-8B"
+device = "n300"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec's 0.4.0 vLLM image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "stable-diffusion-xl-base-1.0"
+device = "n300"
+version = "0.11.1"
+details = """
+Verified on wh-lb-84 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.25.0-978f93b: image generated. Needs \
+the serve_override below."""
+
+[[serve_override]]
+model = "stable-diffusion-xl-base-1.0"
+device = "n300"
+docker_image = "ghcr.io/tenstorrent/tt-media-inference-server:0.25.0-978f93b"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec image does not serve this model on this board; verified working on this image."
+
+[[validated_device]]
+model = "stable-diffusion-xl-base-1.0-img-2-img"
+device = "n300"
+version = "0.11.1"
+details = """
+Verified on wh-lb-84 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.25.0-978f93b: image generated. Needs \
+the serve_override below."""
+
+[[serve_override]]
+model = "stable-diffusion-xl-base-1.0-img-2-img"
+device = "n300"
+docker_image = "ghcr.io/tenstorrent/tt-media-inference-server:0.25.0-978f93b"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec image does not serve this model on this board; verified working on this image."
+
+[[validated_device]]
+model = "whisper-large-v3"
+device = "n300"
+version = "0.11.1"
+details = """
+Verified on wh-lb-84 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.17.0-8c48a10: real speech clip \
+transcribed exactly. Needs the serve_override below."""
+
+[[serve_override]]
+model = "whisper-large-v3"
+device = "n300"
+docker_image = "ghcr.io/tenstorrent/tt-media-inference-server:0.17.0-8c48a10"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec image does not serve this model on this board; verified working on this image."
+
+# --- Wormhole T3K -----------------------------------------------------------
+
+[[validated_device]]
+model = "distil-large-v3"
+device = "t3k"
+version = "0.11.1"
+details = """
+Verified on wh-lb-84 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.17.0-8c48a10: real speech clip \
+transcribed exactly. Needs the serve_override below."""
+
+[[serve_override]]
+model = "distil-large-v3"
+device = "t3k"
+docker_image = "ghcr.io/tenstorrent/tt-media-inference-server:0.17.0-8c48a10"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec image does not serve this model on this board; verified working on this image."
+
+[[validated_device]]
+model = "FLUX.1-dev"
+device = "t3k"
+version = "0.10.0"
+details = """
+Verified on wh-lb-84 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.17.0-8c48a10: image generated. Needs \
+the serve_override below. The spec's own 0.10.0 image is refused by run.py \
+(needs 0.11.0+)."""
+
+[[serve_override]]
+model = "FLUX.1-dev"
+device = "t3k"
+docker_image = "ghcr.io/tenstorrent/tt-media-inference-server:0.17.0-8c48a10"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec image does not serve this model on this board; verified working on this image."
+
+[[validated_device]]
+model = "FLUX.1-schnell"
+device = "t3k"
+version = "0.10.0"
+details = """
+Verified on wh-lb-83 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.18.0-c49bb76: image generated. Needs \
+the serve_override below. The spec's own 0.10.0 image is refused by run.py \
+(needs 0.11.0+)."""
+
+[[serve_override]]
+model = "FLUX.1-schnell"
+device = "t3k"
+docker_image = "ghcr.io/tenstorrent/tt-media-inference-server:0.18.0-c49bb76"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec image does not serve this model on this board; verified working on this image."
+
+[[validated_device]]
+model = "gpt-oss-120b"
+device = "t3k"
+version = "0.12.0"
+details = """
+Verified on wh-lb-83 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.25.0-978f93b-a723030: chat answered, \
+reasoning separated by openai_gptoss, tool call parsed by openai. Needs the \
+serve_override below. The spec's own 0.12.0 image answers with empty text."""
+
+[[serve_override]]
+model = "gpt-oss-120b"
+device = "t3k"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.25.0-978f93b-a723030"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec's 0.12.0 image returns empty answers on T3K; verified working on the newest catalog image for this model."
+
+[[validated_device]]
+model = "Llama-3.1-8B"
+device = "t3k"
+version = "0.2.0"
+details = """
+Verified on wh-lb-84 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.19.0-b204341-9bd099c: text completion \
+answered; base model with no chat template. Needs the serve_override below. \
+The spec's own 0.2.0 image is refused by run.py (needs 0.11.0+)."""
+
+[[serve_override]]
+model = "Llama-3.1-8B"
+device = "t3k"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.19.0-b204341-9bd099c"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec's 0.2.0 vLLM image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "Llama-3.1-8B-Instruct"
+device = "t3k"
+version = "0.2.0"
+details = """
+Verified on wh-lb-83 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.19.0-b204341-9bd099c: chat answered, \
+tool call parsed by llama3_json. Needs the serve_override below. The spec's \
+own 0.2.0 image is refused by run.py (needs 0.11.0+)."""
+
+[[serve_override]]
+model = "Llama-3.1-8B-Instruct"
+device = "t3k"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.19.0-b204341-9bd099c"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec's 0.2.0 vLLM image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "Llama-3.2-1B"
+device = "t3k"
+version = "0.2.0"
+details = """
+Verified on wh-lb-84 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.26.0-09acccb-6098002: text completion \
+answered; base model with no chat template. Needs the serve_override below. \
+The spec's own 0.2.0 image is refused by run.py (needs 0.11.0+)."""
+
+[[serve_override]]
+model = "Llama-3.2-1B"
+device = "t3k"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec's 0.2.0 vLLM image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "Llama-3.2-1B-Instruct"
+device = "t3k"
+version = "0.2.0"
+details = """
+Verified on wh-lb-83 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.26.0-09acccb-6098002: chat answered, \
+tool call parsed by llama3_json. Needs the serve_override below. The spec's \
+own 0.2.0 image is refused by run.py (needs 0.11.0+)."""
+
+[[serve_override]]
+model = "Llama-3.2-1B-Instruct"
+device = "t3k"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec's 0.2.0 vLLM image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "Llama-3.2-3B"
+device = "t3k"
+version = "0.3.0"
+details = """
+Verified on wh-lb-84 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.26.0-09acccb-6098002: text completion \
+answered; base model with no chat template. Needs the serve_override below. \
+The spec's own 0.3.0 image is refused by run.py (needs 0.11.0+)."""
+
+[[serve_override]]
+model = "Llama-3.2-3B"
+device = "t3k"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec's 0.3.0 vLLM image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "Llama-3.2-3B-Instruct"
+device = "t3k"
+version = "0.3.0"
+details = """
+Verified on wh-lb-83 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.26.0-09acccb-6098002: chat answered, \
+tool call parsed by llama3_json. Needs the serve_override below. The spec's \
+own 0.3.0 image is refused by run.py (needs 0.11.0+)."""
+
+[[serve_override]]
+model = "Llama-3.2-3B-Instruct"
+device = "t3k"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec's 0.3.0 vLLM image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "mochi-1-preview"
+device = "t3k"
+version = "0.10.0"
+details = """
+Verified on wh-lb-84 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on the spec image: video job completed."""
+
+[[validated_device]]
+model = "olmOCR-2-7B-1025"
+device = "t3k"
+version = "0.26.0"
+details = """
+Verified on wh-lb-83 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on the spec image: image prompt answered \
+correctly."""
+
+[[validated_device]]
+model = "Qwen2.5-VL-32B-Instruct"
+device = "t3k"
+version = "0.26.0"
+details = """
+Verified on wh-lb-83 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on the spec image: image prompt answered \
+correctly, hermes not exercised (model answered in text)."""
+
+[[validated_device]]
+model = "Qwen2.5-VL-72B-Instruct"
+device = "t3k"
+version = "0.26.0"
+details = """
+Verified on wh-lb-83 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on the spec image: image prompt answered \
+correctly, hermes not exercised (model answered in text)."""
+
+[[validated_device]]
+model = "Qwen2.5-VL-7B-Instruct"
+device = "t3k"
+version = "0.26.0"
+details = """
+Verified on wh-lb-83 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on the spec image: image prompt answered \
+correctly, hermes not exercised (model answered in text)."""
+
+[[validated_device]]
+model = "Qwen3-32B"
+device = "t3k"
+version = "0.4.0"
+details = """
+Verified on wh-lb-83 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.25.0-978f93b-a723030: chat answered, \
+reasoning separated by qwen3, tool call parsed by hermes. Needs the \
+serve_override below. The spec's own 0.4.0 image is refused by run.py (needs \
+0.11.0+)."""
+
+[[serve_override]]
+model = "Qwen3-32B"
+device = "t3k"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.25.0-978f93b-a723030"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec's 0.4.0 vLLM image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "Qwen3-8B"
+device = "t3k"
+version = "0.4.0"
+details = """
+Verified on wh-lb-84 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.26.0-09acccb-6098002: chat answered, \
+reasoning separated by qwen3, tool call parsed by hermes. Needs the \
+serve_override below. The spec's own 0.4.0 image is refused by run.py (needs \
+0.11.0+)."""
+
+[[serve_override]]
+model = "Qwen3-8B"
+device = "t3k"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec's 0.4.0 vLLM image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "Qwen3-VL-32B-Instruct"
+device = "t3k"
+version = "0.14.0"
+details = """
+Verified on wh-lb-83 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on the spec image: image prompt answered \
+correctly."""
+
+[[validated_device]]
+model = "QwQ-32B"
+device = "t3k"
+version = "0.4.0"
+details = """
+Verified on wh-lb-83 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.26.0-09acccb-6098002: chat answered, \
+reasoning separated by deepseek_r1, tool call parsed by hermes. Needs the \
+serve_override below. The spec's own 0.4.0 image is refused by run.py (needs \
+0.11.0+)."""
+
+[[serve_override]]
+model = "QwQ-32B"
+device = "t3k"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec's 0.4.0 vLLM image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "stable-diffusion-xl-base-1.0"
+device = "t3k"
+version = "0.11.1"
+details = """
+Verified on wh-lb-83 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.25.0-978f93b: image generated. Needs \
+the serve_override below."""
+
+[[serve_override]]
+model = "stable-diffusion-xl-base-1.0"
+device = "t3k"
+docker_image = "ghcr.io/tenstorrent/tt-media-inference-server:0.25.0-978f93b"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec image does not serve this model on this board; verified working on this image."
+
+[[validated_device]]
+model = "stable-diffusion-xl-base-1.0-img-2-img"
+device = "t3k"
+version = "0.11.1"
+details = """
+Verified on wh-lb-83 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.25.0-978f93b: image generated. Needs \
+the serve_override below."""
+
+[[serve_override]]
+model = "stable-diffusion-xl-base-1.0-img-2-img"
+device = "t3k"
+docker_image = "ghcr.io/tenstorrent/tt-media-inference-server:0.25.0-978f93b"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec image does not serve this model on this board; verified working on this image."
+
+[[validated_device]]
+model = "Wan2.2-T2V-A14B-Diffusers"
+device = "t3k"
+version = "0.10.0"
+details = """
+With the all-board serve_override above (image 0.17.0-8c48a10). Verified on wh-lb-84 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on the spec image: video job completed."""
+
+[[validated_device]]
+model = "whisper-large-v3"
+device = "t3k"
+version = "0.11.1"
+details = """
+Verified on wh-lb-83 (T3K) 2026-12-02 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.17.0-8c48a10: real speech clip \
+transcribed exactly. Needs the serve_override below."""
+
+[[serve_override]]
+model = "whisper-large-v3"
+device = "t3k"
+docker_image = "ghcr.io/tenstorrent/tt-media-inference-server:0.17.0-8c48a10"
+verified_on = "2026-12-02"
+source = "tt-cli validation"
+details = "The spec image does not serve this model on this board; verified working on this image."
+
+# --- Blackhole Galaxy --------------------------------------------------------
+
 # ===========================================================================
 # Device fallbacks
 # ===========================================================================
