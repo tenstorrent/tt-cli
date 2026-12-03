@@ -284,6 +284,37 @@ def test_tool_state_keeps_both_entries_when_two_tt_record_at_once(registry, monk
     assert not list(registry.paths.state_file.parent.glob("*.tmp"))  # no temp file left
 
 
+def test_behind_pin_is_what_makes_ensure_reinstall(registry):
+    """One comparison, asked two ways: a command that answers from the installed tool
+    without running it (help) has to be able to say that a run would replace it."""
+    assert registry.behind_pin("tt-inference-server") is None  # not installed at all
+
+    stale = registry.paths.tool_bin_dir / "run.py"
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text("")
+    ToolState(registry.paths).record("tt-inference-server", version="v0.0.1", path=stale)
+    golden = registry.spec("tt-inference-server").golden_version
+
+    assert registry.behind_pin("tt-inference-server") == ("v0.0.1", golden)
+    assert registry._fake_installer.calls == []  # asking installs nothing
+
+    registry.ensure("tt-inference-server")
+    assert registry._fake_installer.calls == [("tt-inference-server", False)]
+    assert registry.behind_pin("tt-inference-server") is None
+
+
+def test_a_tool_of_the_users_own_is_never_behind_the_pin(registry, monkeypatch, tmp_path):
+    stale = registry.paths.tool_bin_dir / "run.py"
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text("")
+    ToolState(registry.paths).record("tt-inference-server", version="v0.0.1", path=stale)
+    custom = tmp_path / "my-run.py"
+    custom.write_text("")
+    monkeypatch.setenv("TT_TOOL_BIN_TT_INFERENCE_SERVER", str(custom))
+
+    assert registry.behind_pin("tt-inference-server") is None
+
+
 def test_ensure_leaves_env_and_override_resolutions_alone(registry, monkeypatch, tmp_path):
     custom = tmp_path / "my-run.py"
     custom.write_text("")

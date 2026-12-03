@@ -6,7 +6,9 @@
 tt-bio is its own CLI with its own live display, and this does not reimplement it:
 every run is handed the terminal with `exec_tty`, and flags tt does not itself read
 are forwarded verbatim, so a tt-bio release that adds an option works here the day
-it ships.
+it ships. `--help` is forwarded for the same reason: the options are tt-bio's, so
+the help that lists them is tt-bio's too, with what tt adds printed under it
+(`bio_help.py`).
 
 What tt adds is the one thing tt-bio cannot see for itself — **who else is using the
 card**. tt-bio arbitrates device opens with an flock on a per-card lease file
@@ -49,27 +51,77 @@ changes the system package with sudo.
 
 from __future__ import annotations
 
+import os
+import re
 import shutil
+import textwrap
 from pathlib import Path
+from typing import Callable
 
 import typer
 
 from ..backends.bio import compiler
+from ..backends.bio.wording import UPSTREAM_COMMANDS, as_tt
 from ..backends.serving import chips
 from ..cli import NoColorFlag, QuietFlag, VerboseFlag, handle_tt_errors
 from ..context import AppContext, get_app_context
-from ..errors import ExitCode, TTError
+from ..errors import ExitCode, TTError, render_error
+from . import bio_help
 
 TOOL = "tt-bio"
 
 # Unknown options belong to tt-bio, not to tt: the wrapper must not go stale every
-# time upstream adds a flag. Same contract `tt serve` uses for bundle ids.
-PASSTHROUGH = {"allow_extra_args": True, "ignore_unknown_options": True}
+# time upstream adds a flag. Same contract `tt serve` uses for bundle ids. That
+# includes `--help`: with no help option of its own, a forwarded command receives it
+# like any other flag and tt can answer with tt-bio's help instead of a stub.
+PASSTHROUGH = {
+    "allow_extra_args": True,
+    "ignore_unknown_options": True,
+    "help_option_names": [],
+}
+# `--help-all` is tt-bio's "every option, including the expert ones" (`train` has it).
+_HELP_FLAGS = ("--help", "-h", "--help-all")
+
+_SHORT_HELP = "Protein folding, binder design, docking, affinity and embeddings (tt-bio)."
 
 bio_app = typer.Typer(
-    help="Protein structure prediction, binder design, and embeddings (tt-bio).",
+    help=(
+        f"{_SHORT_HELP}\n\n"
+        "New here? Run [bold]tt bio notebook[/bold]. It installs tt-bio, then opens a "
+        "notebook that folds a small protein on this machine and draws the result.\n\n"
+        "To fold many targets, give [bold]tt bio predict[/bold] a directory: every "
+        "target in it is folded, spread across all the chips nothing else is using.\n\n"
+        "[bold]tt bio <command> --help[/bold] lists a command's options. They are "
+        "tt-bio's own, so they can be listed once tt-bio is installed."
+    ),
+    short_help=_SHORT_HELP,
     no_args_is_help=True,
 )
+
+# The panels of `tt bio --help`, in the order a new user needs them.
+PANEL_START = "Start here"
+PANEL_MODELS = "Run a model"
+PANEL_MACHINE = "This machine"
+PANEL_MORE = "More"
+
+# The tt-bio commands `tt bio` has under their own name, with the line shown for each
+# in `tt bio --help`. Every other tt-bio command is reached through `tt bio run`.
+_FORWARDED = {
+    "predict": "Fold a structure, or a directory of them across every free chip.",
+    "design": "Design binders against a target.",
+    "affinity": "Protein-ligand binding affinity without folding (Nesso-1).",
+    "dock": "Dock a small molecule into a receptor and rank the poses (DiffDock-L).",
+    "embed": "Protein language-model embeddings (ESMC).",
+    "saprot": "Structure-aware embeddings and variant-effect scoring (SaProt).",
+    "score": "Interface scores of a fold you already have.",
+    "preflight": "Can this machine run a model right now?",
+    "weights": "List, download or prune model weights.",
+    "msa": "Download the offline MSA database.",
+    "controller": "Run a persistent controller so models stay resident between calls.",
+}
+# What tt-bio's text is respelled against: these are `tt bio <name>`, the rest of
+# tt-bio's commands are `tt bio run <name>`.
+_NAMED = frozenset(_FORWARDED) | {"install-deps"}
 
 # The commands that open a card, and how each is told which chips to use. tt-bio is not
 # uniform here, and a flag a command does not have is a usage error there rather than a
@@ -125,8 +177,9 @@ _RFD4_LOCAL_ONLY = frozenset(
         "--inverse_folding",
     }
 )
-# `tt-bio train` spellings that answer and exit without opening a device.
-_TRAIN_NO_DEVICE = frozenset({"--dry-run", "--help-all", "--show-recipe", "--list-objectives"})
+# `tt-bio train` spellings that answer and exit without opening a device. (Its
+# `--help-all` is help, and is answered before this is asked: `_HELP_FLAGS`.)
+_TRAIN_NO_DEVICE = frozenset({"--dry-run", "--show-recipe", "--list-objectives"})
 # The commands tt-bio refuses when nothing follows them: each needs an input. Typed
 # bare, one of these should get tt-bio's usage text, not a chip grant and a compiler.
 _NEEDS_INPUT = frozenset({"predict", "design", "embed", "affinity", "dock", "saprot"})
@@ -271,16 +324,15 @@ def _opens_a_card(command: str, args: list[str]) -> bool:
     state, not a reason to refuse), a CPU or GPU run, a controller with no workers of
     its own, a dock that only writes the seed conformer, the training flags that
     answer and exit, and the BoltzGen steps that only prepare or check. Nor does a
-    request for help, or a command typed with nothing after it that needs an input
-    (a usage error in tt-bio): those print and exit.
+    command typed with nothing after it that needs an input (a usage error in
+    tt-bio): that prints and exits. A request for help never gets this far: every
+    command routes one around its usage event first (`_answer`).
     """
     if command not in _DEVICE_COMMANDS:
         return False
     if command == "gen" and (not args or args[0] not in _GEN_DEVICE_STEPS):
         return False
     if command in _NEEDS_INPUT and not args:
-        return False
-    if "--help" in args or (command == "gen" and "-h" in args):
         return False
     # tt-bio tests the value for truth, so `--controller ""` (an unset variable in a
     # script) is a local run that opens cards, not a submission. BoltzGen's `execute`
@@ -890,8 +942,235 @@ def _jupyter_beside(appctx: AppContext, binary: Path) -> Path | None:
     return next((c for c in candidates if c.exists()), None)
 
 
+def _asks_for_help(args: list[str]) -> bool:
+    return any(flag in args for flag in _HELP_FLAGS)
+
+
+# The tt-bio commands that are a group of steps, each step with a page of its own.
+_STEPPED = frozenset({"gen"})
+
+
+def _help_argv(command: str, args: list[str]) -> list[str]:
+    """What tt-bio is asked for the help of `command`: the name of the page, and a
+    help flag. Never the rest of the line the user typed.
+
+    A help page does not depend on the other arguments, and passing them on is not
+    safe. click gives a value-taking option the next word whatever it looks like, so
+    `tt bio predict target.yaml --out_dir --help` is a fold into a directory named
+    `--help`, not a question. tt has read it as a question by then, so it would run
+    with no chip check and its output hidden behind the spinner.
+    """
+    steps = []
+    if command in _STEPPED:
+        for arg in args:
+            if arg.startswith("-"):
+                break
+            steps.append(arg)
+    # `--help-all` is a page of its own (`train` has it). `-h` is tt's habit, and not
+    # a spelling every tt-bio command answers to, so it is never passed on.
+    return [command, *steps, "--help-all" if "--help-all" in args else "--help"]
+
+
+def _answer(ctx: typer.Context, show: Callable[[AppContext], None]) -> None:
+    """Answer a request for help.
+
+    Outside `handle_tt_errors` on purpose, the way Typer's own `--help` is: a
+    question about a command is not a use of it, so it is not counted as one in the
+    usage statistics and no update notice follows it. An error is still rendered the
+    way tt renders errors.
+    """
+    appctx = get_app_context(ctx)
+    try:
+        show(appctx)
+    except TTError as err:
+        render_error(err, appctx.output)
+        raise typer.Exit(int(err.exit_code)) from err
+
+
+def _columns() -> int:
+    return shutil.get_terminal_size().columns
+
+
+def _help_chips(command: str, args: list[str]) -> tuple[str | None, bool]:
+    """(chip option, opens a card) for the help page that was asked for. BoltzGen's
+    CLI (`gen`) is a page per step, and only two of its steps open a card."""
+    if command != "gen":
+        return _CHIP_FLAG.get(command), command in _DEVICE_COMMANDS
+    step = next((arg for arg in args if not arg.startswith("-")), None)
+    if step == "run":
+        return _CHIP_FLAG["gen"], True
+    return None, step == "execute"
+
+
+# ttnn reports what it leaked when the interpreter exits, after anything tt-bio said.
+_LEAK_REPORT = "nanobind: leaked"
+# click's `Error: ...` and argparse's `prog: error: ...`.
+_ERROR_LINE = re.compile(r"^\s*(?:\S+: )?error:", re.IGNORECASE)
+_DEPRECATION = re.compile(r"^Deprecation warning:.*$", re.MULTILINE)
+
+
+def _own_words(stderr: str) -> list[str]:
+    """What tt-bio itself wrote to stderr, line by line, without ttnn's leak report."""
+    return [line.strip() for line in stderr.split(_LEAK_REPORT, 1)[0].splitlines() if line.strip()]
+
+
+def _no_help(
+    command: str, spelling: str, result, behind: tuple[str, str] | None
+) -> TTError:
+    """tt-bio was asked for help and did not give it: say why, in its words."""
+    said = _own_words(result.stderr) or _own_words(result.stdout)
+    errors = [line for line in said if _ERROR_LINE.match(line)]
+    why = as_tt((errors or said)[-1], _NAMED) if said else None
+    details = {"tool": TOOL, "command": command, "returncode": result.returncode}
+    no_such_command = bool(why) and "No such command" in why
+    if no_such_command and behind and command in UPSTREAM_COMMANDS:
+        # Only for a command the pinned tt-bio is known to have. A typo is a typo in
+        # every version, and sending it to a 7 GB install helps nobody.
+        installed, pinned = behind
+        return TTError(
+            f"tt-bio {installed}, the version installed, has no `{command}` command.",
+            why=f"The next run installs tt-bio {pinned}; this help was asked of the old one.",
+            next_step="`tt bio install-deps` installs it now. Then ask again.",
+            exit_code=ExitCode.TOOL_MISSING,
+            reason="bio.help.behind_pin",
+            details={**details, "installed": installed, "pinned": pinned},
+        )
+    if result.returncode == 2:
+        # click's usage error. tt asks for the page and nothing else (`_help_argv`),
+        # so what is left is a command this tt-bio does not have.
+        return TTError(
+            f"tt-bio could not show help for `{command}`.",
+            why=why,
+            next_step="`tt bio run --help` lists tt-bio's commands."
+            if no_such_command
+            else f"`tt bio {spelling} --help` on its own lists the command's options.",
+            exit_code=ExitCode.USAGE,
+            reason="bio.help.unavailable",
+            details=details,
+        )
+    return TTError(
+        f"tt-bio did not answer when asked for the help of `{command}`.",
+        why=why or "It printed nothing.",
+        next_step="`tt bio status` shows which tt-bio this is and whether it is whole.",
+        exit_code=ExitCode.TOOL_FAILED,
+        reason="bio.help.failed",
+        details=details,
+    )
+
+
+def _show_help(appctx: AppContext, command: str, args: list[str]) -> None:
+    """Print tt-bio's help for `command`, in tt's spelling, with tt's notes under it.
+
+    Asked of the installed tt-bio rather than kept in tt, so the options are a real
+    tt-bio's and never a copy that went stale. Nothing is installed and no chip is
+    claimed to answer a question. Before tt-bio is on the machine this says so, and
+    how to change that. When the installed tt-bio is not the one the next run will
+    install (tt's pin has moved since), the help says whose options these are.
+    """
+    width = bio_help.text_width(_columns())
+    chip_flag, opens_a_card = _help_chips(command, args)
+    spelling = command if command in _NAMED else f"run {command}"
+    try:
+        binary = appctx.registry.resolve(TOOL)
+    except TTError as err:
+        # Only "it is not installed" is answered with the stub. A broken manifest or
+        # an unreadable tool directory is a different problem, and saying "run
+        # install-deps" would send someone to a command that cannot work either.
+        if err.exit_code != ExitCode.TOOL_MISSING:
+            raise
+        if command not in UPSTREAM_COMMANDS:
+            raise TTError(
+                f"tt knows no tt-bio command named `{command}`.",
+                why="tt-bio is not installed yet, so it cannot be asked whether it has one.",
+                next_step="`tt bio install-deps` installs tt-bio (about 7 GB). "
+                "`tt bio run --help` then lists its commands.",
+                exit_code=ExitCode.USAGE,
+                reason="bio.help.unknown_command",
+                details={"tool": TOOL, "command": command},
+            ) from None
+        added = bio_help.notes(command, chip_flag=chip_flag, opens_a_card=opens_a_card, width=width)
+        stub = bio_help.not_installed(spelling, _FORWARDED.get(command), width=width)
+        typer.echo(bio_help.compose(stub, added))
+        return
+    behind = appctx.registry.behind_pin(TOOL)
+    added = bio_help.notes(
+        command, chip_flag=chip_flag, opens_a_card=opens_a_card, behind=behind, width=width
+    )
+    with appctx.output.ui.activity(f"Asking tt-bio for the options of `{command}`"):
+        result = appctx.runner.capture(
+            [str(binary), *_help_argv(command, args)],
+            check=False,
+            timeout=120,
+            tool=TOOL,
+            # tt-bio writes to a pipe here, so it cannot see how wide the terminal is.
+            env={**os.environ, "COLUMNS": str(_columns())},
+        )
+    if result.returncode != 0 or not result.stdout.strip():
+        raise _no_help(command, spelling, result, behind)
+    text = as_tt(result.stdout, _NAMED)
+    if command == "gen":
+        text = bio_help.as_run_gen(text)
+    notice = _DEPRECATION.search(result.stderr.split(_LEAK_REPORT, 1)[0])
+    if notice:
+        # tt-bio says this on stderr, where the capture would lose it. One write with
+        # the page under it, so that a reader such as `| head` closing the pipe early
+        # does not make tt exit non-zero on a page it printed in full.
+        text = as_tt(notice[0], _NAMED) + "\n\n" + text
+    typer.echo(bio_help.compose(text, added))
+
+
+def _show_run_help(appctx: AppContext, ctx: typer.Context) -> None:
+    """Help for `tt bio run` itself. The escape hatch is only useful to someone who
+    can see what is behind it, so tt-bio's own list of commands goes underneath."""
+    width = bio_help.text_width(_columns())
+    # tt-bio is located before the page is printed, so that an error about the tool
+    # directory is the whole of the output and not a second half of it (`--json` has
+    # to parse).
+    try:
+        binary = appctx.registry.resolve(TOOL)
+    except TTError as err:
+        if err.exit_code != ExitCode.TOOL_MISSING:
+            raise
+        typer.echo(ctx.get_help())
+        typer.echo(
+            textwrap.fill(
+                "tt-bio is not installed yet, so its commands cannot be listed here. "
+                "`tt bio install-deps` installs it.",
+                width=width,
+            )
+        )
+        return
+    behind = appctx.registry.behind_pin(TOOL)
+    typer.echo(ctx.get_help())
+    listing = None
+    try:
+        with appctx.output.ui.activity("Asking tt-bio for its commands"):
+            result = appctx.runner.capture(
+                [str(binary), "--help"],
+                check=False,
+                timeout=120,
+                tool=TOOL,
+                env={**os.environ, "COLUMNS": str(_columns())},
+            )
+        if result.returncode == 0:
+            listing = bio_help.command_list(
+                result.stdout, _NAMED, behind=behind, width=width
+            )
+    except TTError:
+        listing = None
+    typer.echo(listing or "tt-bio did not answer, so its commands are not listed here.")
+
+
 def _forward(appctx: AppContext, command: str, args: list[str]) -> None:
-    """Resolve tt-bio (installing it at the pin on first use) and replace this process."""
+    """Resolve tt-bio (installing it at the pin on first use) and replace this process.
+
+    A request for help never reaches here: every command routes it around its usage
+    event first (`_answer`), because a question is not a use. The check below is a
+    backstop for a caller added later, not a path anything takes today.
+    """
+    if _asks_for_help(args):
+        _show_help(appctx, command, args)
+        return
     env: dict[str, str] = {}
     opens = _opens_a_card(command, args)
     if opens:
@@ -908,49 +1187,60 @@ def _hand_off(ctx: typer.Context, command: str, extra: list[str] | None = None) 
     _forward(get_app_context(ctx), command, [*(extra or []), *ctx.args])
 
 
-def _passthrough(name: str, summary: str):
-    """Register one forwarding subcommand. Declared in a loop because every one of
-    them is the same four lines, and a typo in the eleventh is a silent wrong flag."""
+def _passthrough(name: str, panel: str) -> None:
+    """Register one forwarding subcommand. Declared through one function because
+    every one of them is the same handful of lines, and a typo in the eleventh is a
+    silent wrong flag. The help text is only the line `tt bio --help` lists: the command's
+    own `--help` is tt-bio's (`_show_help`)."""
 
-    @bio_app.command(
+    @handle_tt_errors
+    def _run(ctx: typer.Context) -> None:
+        _hand_off(ctx, name)
+
+    def _command(ctx: typer.Context) -> None:
+        if _asks_for_help(ctx.args):
+            _answer(ctx, lambda appctx: _show_help(appctx, name, list(ctx.args)))
+        else:
+            _run(ctx)
+
+    bio_app.command(
         name,
         context_settings=PASSTHROUGH,
         no_args_is_help=False,
-        help=f"{summary}\n\nArguments and options are passed to `tt-bio {name}`.",
-    )
-    @handle_tt_errors
-    def _command(ctx: typer.Context) -> None:
-        _hand_off(ctx, name)
-
-    return _command
+        help=_FORWARDED[name],
+        rich_help_panel=panel,
+    )(_command)
 
 
-for _name, _summary in (
-    ("predict", "Fold a structure: protein, DNA, RNA and ligand complexes."),
-    ("design", "Design binders against a target."),
-    ("embed", "Protein language-model embeddings (ESMC)."),
-    ("affinity", "Protein-ligand binding affinity without folding (Nesso-1)."),
-    ("dock", "Dock a small molecule into a receptor and rank the poses (DiffDock-L)."),
-    ("saprot", "Structure-aware embeddings and variant-effect scoring (SaProt)."),
-    ("controller", "Run a persistent controller so models stay resident between calls."),
-    ("weights", "List, download or prune model weights."),
-    ("preflight", "Can this machine run a model right now?"),
-    ("score", "Interface scores of a fold you already have."),
-    ("msa", "Download the offline MSA database."),
-):
-    _passthrough(_name, _summary)
-
-
-@bio_app.command("run", context_settings=PASSTHROUGH, no_args_is_help=True)
-@handle_tt_errors
 def run(ctx: typer.Context) -> None:
-    """Run any other `tt-bio` command, forwarded verbatim.
+    """Run a tt-bio command that `tt bio` does not have by name.
 
     The escape hatch: a tt-bio subcommand this version of tt does not list by name
     still reaches it, so a new upstream command is never gated on a tt release.
+    `tt bio run <command> --help` shows that command's options.
     """
-    # no_args_is_help means bare `tt bio run` has already printed help and exited,
-    # so ctx.args is never empty here (same contract as the other leaf commands).
+    args = list(ctx.args)
+    if not args or args[0] in _HELP_FLAGS:
+        # `run` has no help option of its own, so that `tt bio run <command> --help`
+        # reaches the command it names. Typed with nothing after it (or only `--`),
+        # it is a question as well.
+        _answer(ctx, lambda appctx: _show_run_help(appctx, ctx))
+        return
+    command, *rest = args
+    if _asks_for_help(rest):
+        if command == "install-deps":
+            # `tt bio run install-deps` runs tt's own command, so its help is tt's too.
+            named = ctx.parent.command.get_command(ctx.parent, command)
+            typer.echo(named.get_help(named.make_context(command, [], parent=ctx.parent)))
+        else:
+            _answer(ctx, lambda appctx: _show_help(appctx, command, rest))
+        return
+    _run_named(ctx)
+
+
+@handle_tt_errors
+def _run_named(ctx: typer.Context) -> None:
+    """`tt bio run <command> ...` once it is known not to be a question."""
     appctx = get_app_context(ctx)
     command, *rest = ctx.args
     if command == "install-deps":
@@ -980,7 +1270,6 @@ def run(ctx: typer.Context) -> None:
     _forward(appctx, command, rest)
 
 
-@bio_app.command("notebook")
 @handle_tt_errors
 def notebook(
     ctx: typer.Context,
@@ -1083,7 +1372,6 @@ def notebook(
     appctx.runner.exec_tty(argv, env=env)
 
 
-@bio_app.command("status")
 @handle_tt_errors
 def status(
     ctx: typer.Context,
@@ -1155,7 +1443,6 @@ def status(
     appctx.output.emit(payload, renderer=render)
 
 
-@bio_app.command("install-deps")
 @handle_tt_errors
 def install_deps(
     ctx: typer.Context,
@@ -1168,6 +1455,9 @@ def install_deps(
     no_color: NoColorFlag = False,
 ) -> None:
     """Set up the compiler tt-bio's kernels need. No sudo, nothing system-wide.
+
+    Installs tt-bio first if it is not on this machine yet (about 7 GB on
+    disk), so this is also the way to get tt-bio without running anything.
 
     A fold does this by itself the first time, so this is for doing it ahead
     of time (before going offline, say) or repairing it: here tt counts the
@@ -1184,3 +1474,25 @@ def install_deps(
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
     _install_deps(appctx, force=force)
+
+
+# -- registration ------------------------------------------------------------------------
+# In one place, because the order here is the order of `tt bio --help`: where to
+# start, then the models, then the machine they run on.
+bio_app.command("notebook", rich_help_panel=PANEL_START)(notebook)
+for _name in ("predict", "design", "affinity", "dock", "embed", "saprot"):
+    _passthrough(_name, PANEL_MODELS)
+bio_app.command("status", rich_help_panel=PANEL_MACHINE)(status)
+for _name in ("preflight", "weights", "msa"):
+    _passthrough(_name, PANEL_MACHINE)
+bio_app.command("install-deps", rich_help_panel=PANEL_MACHINE)(install_deps)
+# `score` reads a fold that already exists: it runs no model and opens no chip.
+for _name in ("score", "controller"):
+    _passthrough(_name, PANEL_MORE)
+bio_app.command(
+    "run",
+    context_settings=PASSTHROUGH,
+    no_args_is_help=False,  # typed bare, `run` lists tt-bio's commands under its help
+    options_metavar="COMMAND [ARGS]...",
+    rich_help_panel=PANEL_MORE,
+)(run)

@@ -1069,7 +1069,6 @@ def test_an_empty_controller_url_is_a_local_run_and_is_granted(
         ["controller", "--no-local-workers"],
         ["dock", "receptor.pdb", "--ligand", "CCO", "--no_model"],
         ["run", "train", "data/", "--model", "rfd4", "--dry-run"],
-        ["run", "train", "--help-all"],
         ["run", "train", "--show-recipe"],
         ["run", "train", "--show-recipe=default"],
         ["run", "train", "--list-objectives"],
@@ -1568,9 +1567,6 @@ def test_a_failed_download_step_says_when_folds_work_meanwhile(
         (["dock"], ["dock"]),
         (["saprot"], ["saprot"]),
         (["run", "predict"], ["predict"]),
-        # Past `--`, where tt's own parser leaves an option for tt-bio to read.
-        (["predict", "--", "--help"], ["predict", "--help"]),
-        (["run", "gen", "run", "--", "-h"], ["gen", "run", "-h"]),
     ],
     ids=lambda value: " ".join(value),
 )
@@ -1578,9 +1574,10 @@ def test_a_command_that_only_prints_gets_tt_bios_own_words_first(
     runner, bio_env, bio_handoff, bio_docker, bio_chips, bio_container_on, tmp_path, argv,
     forwarded,
 ):
-    """Typed bare, these are a usage error in tt-bio, and `--help` is help: neither
-    opens a card. The first thing a new user types must not cost a download, nor
-    be answered with a busy chip or a compiler error in place of the usage text."""
+    """Typed bare, these are a usage error in tt-bio: they open no card. The first
+    thing a new user types must not cost a download, nor be answered with a busy
+    chip or a compiler error in place of the usage text. (`--help` is answered by
+    tt itself with tt-bio's text: test_bio_help.py.)"""
     bio_env()
     bio_chips(2)
     bio_docker(bio_container_on(0), bio_container_on(1))  # nothing free, and no compiler

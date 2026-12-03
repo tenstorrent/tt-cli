@@ -28,6 +28,25 @@ against the new release again.
 FAKE_TT_BIO_PLAN=1 prints the chips those options name as JSON and exits, so a test
 can assert which chips the real CLI would open for the argv tt built. `null` means
 the options name none and the run picks inside its grant.
+
+It also answers `--help` in click's layout, with the things tt has to handle in the
+real text: its own name in the usage line, a named command and an unnamed one
+mentioned in prose, and a mention that click wrapped across two lines. A command it
+does not have is click's usage error on stderr (exit 2), and so is help asked for
+together with an option the command does not have: click parses the line before it
+answers. `train` has `--help-all`. `gen` is BoltzGen's argparse CLI, which calls
+itself `boltzgen`, warns on stderr that it is deprecated, and like every tt-bio
+command that imported ttnn ends stderr with nanobind's leak report.
+
+FAKE_TT_BIO_LACKS names a command this tt-bio does not have (an older release).
+FAKE_TT_BIO_HELP=broken makes it fail to start (exit 1, a traceback), =empty makes
+it print nothing and exit 0, =half writes a page but still fails (exit 1), and
+=advise fails with an error line that names a tt-bio command. COLUMNS is logged,
+and the help says how wide it was told the terminal is.
+
+`--help` is read the way click reads it: the word after a value-taking option is
+that option's value, so `--out_dir --help` is a directory named `--help` and not a
+request for help.
 """
 
 import json
@@ -155,6 +174,224 @@ def chips_named(argv: list[str]) -> list[int] | None:
     return [int(part) for part in ids.split(",") if part.strip()]
 
 
+COMMANDS = {
+    "affinity": "Predict protein-ligand binding affinity with Nesso-1.",
+    "controller": "Run a persistent controller.",
+    "design": "Design binders.",
+    "dock": "Dock a small molecule into a receptor.",
+    "embed": "Compute protein embeddings.",
+    "evaluate": "Score existing designs the way upstream does, with no device.",
+    "install-deps": "Install system dependencies that match the installed ttnn...",
+    "json": "Turn PDB / mmCIF structures into Protenix / Mol-1 job...",
+    "msa": "Download MSA databases for offline structure prediction.",
+    "msa-server": "Serve offline MSA over HTTP so other machines need not...",
+    "predict": "Run structure prediction.",
+    "preflight": "Can this machine run MODELS right now?",
+    "prep": "Search the MSAs (and templates) of a Protenix / Mol-1 job...",
+    "saprot": "SaProt embeddings and variant-effect scoring.",
+    "score": "Interface scores of an existing fold.",
+    "train": "Fine-tune a model.",
+    "warmup": "Warm the kernel cache.",
+    "weights": "List, download or prune model weights.",
+    "worker": "Run a worker for a controller.",
+}
+
+TOP_LEVEL_HELP = """\
+Usage: tt-bio [OPTIONS] COMMAND [ARGS]...
+
+  tt-bio: biomolecular models on Tenstorrent hardware.
+
+Options:
+  --version  Show the version and exit.
+  --help     Show this message and exit.
+
+Commands:
+{rows}
+"""
+
+COMMAND_HELP = """\
+Usage: tt-bio {command} [OPTIONS] DATA
+
+  {summary}
+
+  DATA is a YAML/FASTA file or a directory of them. Check the weights first
+  with `tt-bio preflight`; a checkpoint `tt-bio train` wrote also works.
+
+Options:
+  --out_dir TEXT
+  --model TEXT                    Which model to run. Unlike `tt-bio
+                                  embed`, the default is boltz2.
+  --devices TEXT                  Cards to use.
+  --help                          Show this message and exit.
+"""
+
+
+# What `tt-bio train --help` ends with, and the page that line points to.
+TRAIN_HELP_TAIL = """\
+  --help-all                      Show every option, including the expert ones.
+
+Precision, objective, recipe and LoRA options: --help-all
+"""
+TRAIN_HELP_ALL = """\
+  --lora-rank INTEGER             The expert page: every option.
+      tt-bio train --model openfold3 --lora-rank 8
+"""
+
+# BoltzGen's own CLI, as `tt-bio gen` prints it (argparse, and its own name).
+GEN_STEPS = ("run", "configure", "execute", "download", "check", "merge")
+GEN_USAGE = "usage: boltzgen [-h] [-v] {run,configure,execute,download,check,merge} ...\n"
+GEN_HELP = (
+    GEN_USAGE
+    + """
+Boltzgen command line interface
+
+positional arguments:
+  {run,configure,execute,download,check,merge}
+    run                 Run the binder design pipeline
+    execute             Run pipeline from pre-generated configuration files
+
+options:
+  -h, --help            show this help message and exit
+"""
+)
+# The usage block is laid out under `boltzgen run `, the way argparse lays one out:
+# the step name is three letters, so the continuation lines are indented to 20.
+GEN_STEP_HELP = """\
+usage: boltzgen {step} [-h] [--device_ids DEVICE_IDS]
+                    [--num_designs NUM_DESIGNS] design_spec
+
+options:
+  -h, --help            show this help message and exit
+"""
+GEN_DEPRECATED = (
+    "Deprecation warning: `tt-bio gen` is deprecated and will be removed in a future "
+    "release. Use `tt-bio design --model boltzgen` instead (same pipeline; `gen run X "
+    "--output out` becomes `design X --model boltzgen --out_dir out`).\n"
+)
+# The end of stderr of any real tt-bio command that imported ttnn.
+LEAK_REPORT = (
+    "nanobind: leaked 581 instances!\n"
+    ' - leaked instance 0x7963c645b700 of type "ttnn._ttnn.operations.unary.elu_t"\n'
+    " - ... skipped remainder\n"
+    "nanobind: this is likely caused by a reference counting issue in the binding code.\n"
+    "See https://nanobind.readthedocs.io/en/latest/refleaks.html\n"
+)
+
+
+# Options that take a value. click hands one the next word whatever it looks like.
+VALUE_OPTIONS = {
+    "--out_dir",
+    "--cache",
+    "--checkpoint",
+    "--model",
+    "--devices",
+    "--device_ids",
+    "--num_devices",
+    "--device_i",
+    "--chips",
+    "--mesh",
+    "--num_designs",
+    "--save_trajectory_every",
+    "--recycling_steps",
+    "--sampling_steps",
+    "--msa_db_path",
+}
+
+
+def asks_for_help(argv: list[str]) -> bool:
+    """Whether this line asks for help, read as click reads it."""
+    value_next = False
+    for arg in argv:
+        if value_next:
+            value_next = False
+            continue
+        if arg in VALUE_OPTIONS or arg.startswith("--device_") and "=" not in arg:
+            value_next = True
+            continue
+        if arg in ("--help", "--help-all") or (arg == "-h" and argv[:1] == ["gen"]):
+            return True
+    return False
+
+
+def usage_error(command: str, message: str) -> tuple[int, str, str]:
+    return (
+        2,
+        "",
+        f"Usage: tt-bio {command} [OPTIONS]\n"
+        f"Try 'tt-bio {command} --help' for help.\n\n"
+        f"Error: {message}\n",
+    )
+
+
+def gen_help(argv: list[str]) -> tuple[int, str, str]:
+    steps = [arg for arg in argv[1:] if not arg.startswith("-")]
+    if not steps:
+        return 0, GEN_HELP, GEN_DEPRECATED + LEAK_REPORT
+    if steps[0] not in GEN_STEPS:
+        choices = ", ".join(repr(step) for step in GEN_STEPS)
+        error = (
+            f"boltzgen: error: argument command: invalid choice: {steps[0]!r} "
+            f"(choose from {choices})\n"
+        )
+        return 2, "", GEN_DEPRECATED + GEN_USAGE + error + LEAK_REPORT
+    return 0, GEN_STEP_HELP.format(step=steps[0]), GEN_DEPRECATED + LEAK_REPORT
+
+
+def help_text(argv: list[str]) -> tuple[int, str, str]:
+    """(exit code, stdout, stderr) for an invocation that asks for help."""
+    mode = os.environ.get("FAKE_TT_BIO_HELP")
+    if mode == "broken":
+        return (
+            1,
+            "",
+            "Traceback (most recent call last):\n"
+            '  File "/opt/tt-bio/bin/tt-bio", line 5, in <module>\n'
+            "    from tt_bio.main import cli\n"
+            "ImportError: libtt_metal.so: cannot open shared object file\n",
+        )
+    if mode == "empty":
+        return 0, "", LEAK_REPORT
+    if mode == "half":
+        # A page on stdout and a failure all the same: what a tt-bio that dies
+        # part-way through writing its help looks like.
+        return 1, TOP_LEVEL_HELP.format(rows="  predict      Fold a structure.\n"), (
+            "Error: the controller went away\n"
+        )
+    if mode == "advise":
+        return 1, "", (
+            "Error: no weights for boltz2; run tt-bio preflight boltz2 --download first.\n"
+            "See https://example.invalid/weights for the full list.\n"
+        )
+    width = f"  (terminal: {os.environ['COLUMNS']} columns)\n" if "COLUMNS" in os.environ else ""
+    if argv[0] == "--help":
+        lacks = os.environ.get("FAKE_TT_BIO_LACKS")
+        rows = "\n".join(
+            f"  {name:<13}{text}" for name, text in COMMANDS.items() if name != lacks
+        )
+        return 0, TOP_LEVEL_HELP.format(rows=rows), ""
+    command = argv[0]
+    if command == "gen":
+        return gen_help(argv)
+    if command not in COMMANDS or command == os.environ.get("FAKE_TT_BIO_LACKS"):
+        return (
+            2,
+            "",
+            "Usage: tt-bio [OPTIONS] COMMAND [ARGS]...\n"
+            "Try 'tt-bio --help' for help.\n\n"
+            f"Error: No such command '{command}'.\n",
+        )
+    # click parses the whole line before it answers `--help`.
+    bad = unknown_chip_option(argv)
+    if bad is not None:
+        return usage_error(command, f"No such option: {bad}")
+    if "--help-all" in argv and command != "train":
+        return usage_error(command, "No such option: --help-all")
+    text = COMMAND_HELP.format(command=command, summary=COMMANDS[command]) + width
+    if command == "train":
+        text += TRAIN_HELP_ALL if "--help-all" in argv else TRAIN_HELP_TAIL
+    return 0, text, ""
+
+
 def unknown_chip_option(argv: list[str]) -> str | None:
     """The first chip option this command does not have, if any."""
     accepted = CHIP_OPTIONS.get(argv[0]) if argv else None
@@ -191,6 +428,7 @@ def main() -> int:
                     {
                         "argv": argv,
                         "lease_cards": os.environ.get("TT_BIO_LEASE_CARDS"),
+                        "columns": os.environ.get("COLUMNS"),
                     }
                 )
                 + "\n"
@@ -198,6 +436,11 @@ def main() -> int:
     if argv[:1] == ["--version"]:
         print(f"tt-bio, version {VERSION}")
         return 0
+    if asks_for_help(argv):
+        code, out, err = help_text(argv)
+        sys.stdout.write(out)
+        sys.stderr.write(err)
+        return code
     bad = unknown_chip_option(argv)
     refusal = f"No such option: {bad}" if bad is not None else one_card_refusal(argv)
     if refusal is None and argv[:1] == ["train"]:

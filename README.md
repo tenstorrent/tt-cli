@@ -172,6 +172,7 @@ use at the version `tt` pins, so there is no environment to build.
 tt bio status                                   # what is installed, and which chips are free
 tt bio preflight boltz2                         # can this machine run it right now?
 tt bio predict prot.yaml --model boltz2         # fold, on chips nothing else is using
+tt bio predict targets/ --model esmfold2-fast   # a directory: every target, across the free chips
 tt bio design binder.yaml --num_designs 10      # design binders against a target
 tt bio embed proteins.fasta --model esmc-600m   # protein embeddings
 tt bio affinity ligands/                        # binding affinity for a folder of ligands
@@ -194,7 +195,13 @@ tt-bio's own environment, so a cell can import `tt_bio` and render a fold from o
 interpreter. An existing `start-here.ipynb` is never overwritten.
 
 Options `tt` does not read are passed straight through, so every tt-bio flag works here the day
-upstream ships it.
+upstream ships it. `tt bio <command> --help` is answered the same way: it asks the installed
+tt-bio for that command's options, so they are a real tt-bio's and never a copy that went
+stale, and prints what `tt` adds (which chips the run gets) underneath. Before tt-bio is
+installed it says so, rather than installing several gigabytes to answer a question, and when
+the installed tt-bio is older than the one the next run will install (a `tt` upgrade moved the
+pin) the help says whose options it is showing. `tt bio run --help` lists the tt-bio commands
+that `tt bio` does not have under their own name.
 
 **Why go through `tt` at all:** tt-bio opens a card directly and guards it with its own lease,
 while a model served by `tt serve` holds its chips through a container. Neither mechanism can
