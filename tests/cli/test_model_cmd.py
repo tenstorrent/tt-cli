@@ -37,9 +37,10 @@ SMALL_SUPPORT = (
 
 
 @pytest.fixture(autouse=True)
-def small_spec(monkeypatch):
+def small_spec(monkeypatch, served_catalog_only):
     """Pin the catalog to the 4-model fixture so exact assertions stay stable when
-    the shipped model_support.json is regenerated."""
+    the shipped model_support.json is regenerated. The tt-bio entries go with it
+    (`served_catalog_only`); `test_model_bio.py` is where those are asserted."""
     monkeypatch.setenv("TT_MODEL_SUPPORT_PATH", str(SMALL_SUPPORT))
 
 

@@ -36,6 +36,7 @@ from ..backends.serving.model_manager import (
     ModelManagerBackend,
     looks_like_bundle_id,
 )
+from ..backends.bio import catalogue as bio
 from ..backends.serving.studio import StudioBackend
 from .._compat import confirm, prompt
 from ..cli import JsonFlag, NoColorFlag, QuietFlag, VerboseFlag, handle_tt_errors
@@ -373,6 +374,23 @@ def _resolve_backend(
             next_step=f"Run `tt model list` to see what {backend.value} serves, or drop "
             f"{_BACKEND_FLAGS[backend]}.",
             exit_code=ExitCode.UNSUPPORTED,
+        )
+    if bio.is_bio(entry):
+        # Before the backend flags are read: no flag changes the answer, and
+        # "not served through studio" would be a true sentence about the wrong
+        # thing. These models are in the catalogue so people can find them
+        # (backends/bio/catalogue.py), not so they can be served.
+        runs = bio.BY_NAME.get(entry.name)
+        how = f"\n  {runs.command}" if runs else f"\n  tt bio predict <input> --model {entry.name}"
+        raise TTError(
+            f"{entry.name} is not a served model.",
+            why="tt-bio models run as a command on this host, not as a server in a "
+            "container: there is no endpoint to start and nothing to send requests to.",
+            next_step=f"Run it with:{how}\n"
+            f"`tt model info {entry.name}` says what it does, and `tt bio example` "
+            "writes an input to try it on.",
+            exit_code=ExitCode.UNSUPPORTED,
+            reason="serve.bio_model",
         )
     if backend is Backend.auto:
         return (

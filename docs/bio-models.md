@@ -1,0 +1,152 @@
+# The tt-bio models in `tt model`
+
+`tt model list` is where somebody looks to find out what a box can run. Until this
+change the biomolecular models were not in it: they were reachable only through
+`tt bio` and chosen with `--model`, so a user who ran `tt model list` on a QuietBox
+never learned the machine could fold a protein.
+
+They are there now. This page says what an entry means, what it deliberately does
+not do, and — the part that is a recommendation rather than a decision — where the
+code behind these models should live and how it should be versioned.
+
+## What an entry is
+
+One `ModelInfo`, from the same catalogue every other row comes from, built by
+`BioModelsSource` in [`backends/bio/catalogue.py`](../src/tenstorrent/backends/bio/catalogue.py).
+That means the device filter, `--type`, `--cached`, `tt model info` and the `--json`
+shape all work on them with no second code path.
+
+| field | what it holds for a tt-bio model |
+| --- | --- |
+| `name` | exactly what `tt bio … --model` takes (`boltz2`, `esmc-600m`) |
+| `source` | `tt-bio` — not tt-inference-server, not TT-Studio |
+| `engines` | `tt-bio`: a host process, not vLLM and not a container |
+| `backends` | `["tt-bio"]`, which is what `tt serve` reads to refuse |
+| devices | every board `tt` can detect except `e150`: tt-bio runs on Blackhole and Wormhole, not Grayskull |
+| weights | read from disk, including the repos a model cannot run without |
+
+`tt model info <name>` prints the `tt bio` command that runs the model under the
+table, and points at `tt bio example` for something to run it on. That is the
+ticket's "a user can go from a catalogue entry to running it without knowing in
+advance that `tt bio` exists".
+
+## What it is not
+
+**Not a serving path.** `tt serve boltz2` exits `UNSUPPORTED` and names the
+`tt bio` command instead of trying. These models have no endpoint: they are a
+process that reads a file and writes a file. Building a server for them was out of
+scope here and should stay a separate decision — it is a product question (is there
+a request/response shape worth standardising for folding?) long before it is a
+plumbing one.
+
+**Not tt-bio's whole model list.** Ten entries, covering the six families
+DEVSTACK-672 names. Protenix, Mol-1, OpenFold3, OpenBind, RFdiffusion3,
+RFD4-Proteina, PXDesign, OpenDDE and DiffDock are models tt-bio can run and this
+table does not claim. Each row is a promise tt has checked; adding one is a row in
+`MODELS`.
+
+**Not a question asked of tt-bio.** The table is static. Shelling out to tt-bio for
+it costs 1.8 s — essentially all of it importing tt-bio, measured on a QuietBox 2 —
+which is twice what the whole listing costs, and it would only answer on a box where
+tt-bio is already installed. The box where it is *not* installed is the one this
+ticket is about. So what cannot change between runs is written down here, pinned to
+the tt-bio version in `tools/supplement.toml`, and what can — which weights are on
+disk — is read from disk directly, the way the rest of the catalogue reads the
+Hugging Face cache.
+
+The cost of that choice is honest duplication: `MODELS` names repo ids and cache
+paths that belong to tt-bio, and a tt-bio release that moves one of them makes a row
+wrong until this file follows. The pin is what bounds it — tt already decides which
+tt-bio a box gets, and bumping that pin is already a job with a checklist.
+
+## Weight status, and the one lie it could tell
+
+Two of these models keep their checkpoints outside the Hugging Face cache: Boltz-2
+and BoltzGen live under tt-bio's cache root (`$TT_BIO_CACHE`, `$BOLTZ_CACHE`, else
+`~/.boltz`), which is upstream Boltz's layout. A Hugging Face cache scan reports them
+missing while 14 GB sits on disk.
+
+Most of them also need more than the repo their entry names. ESMFold2-Fast's own
+weights are 0.70 GiB and will not fold without ESMFold2's chemical-component
+dictionary; Nesso-1 reads sequences with ESM-2, which is four times its own size. A
+weights column that ticked those on their own repo alone would promise a run that
+begins with a multi-gigabyte download — the one thing this column must not do. So a
+model counts as cached only when everything it needs is there, and the size shown is
+the total.
+
+`tt bio weights` remains the detailed view: per artifact, with verification, and the
+`--download` that fetches what is missing. `tt model pull <name>` runs exactly that
+rather than a Hugging Face snapshot download, because a snapshot would put two of
+these models where nothing reads them and would skip putting the compiler tt-bio's
+kernels need in place.
+
+## Recommendation: where the bring-up code should live
+
+**This section is a recommendation. It is not a decision anyone has taken.**
+
+### Where it is today
+
+The bring-up code is the `tt_bio/` package of
+[moritztng/tt-bio](https://github.com/moritztng/tt-bio), published to PyPI, and tt
+reaches it through a single pinned version in
+[`tools/supplement.toml`](../src/tenstorrent/tools/supplement.toml). Two facts about
+that arrangement are worth stating plainly, because they are easy to miss:
+
+1. **It is a personal repository.** Not a Tenstorrent org repo, not under a
+   Tenstorrent CI, with no Tenstorrent release process gating what a `tt bio` user
+   installs. `tt` pins a version, which bounds *when* a change arrives but not *what*
+   is in it.
+2. **So are some of the weights.** Boltz-2 and BoltzGen are fetched from
+   `moritztng/boltz-2` and `moritztng/boltzgen` on Hugging Face — republications under
+   a personal account, not the upstream projects' own repos. A `tt model pull boltz2`
+   on a Tenstorrent box downloads from there.
+
+Neither is an argument that the code is bad; by every measure here it is good, and
+the per-model work in it is substantial and specific to these chips. They are
+arguments that the *dependency shape* does not match what `tt model list` now implies
+— that these are models Tenstorrent stands behind on this hardware.
+
+### The options
+
+| option | what it buys | what it costs |
+| --- | --- | --- |
+| Leave it as it is, pinned | Nothing to do. Upstream keeps moving fast — it releases most days. | tt's catalogue vouches for software and weights Tenstorrent neither builds nor hosts. A pin bump is the only review gate, and it is a human one. |
+| Fork into a Tenstorrent org repo | Control of the release, CI on real boards, a weights mirror Tenstorrent hosts. | A fork that is not merged back is a second codebase within months, at this release rate. Somebody has to own it. |
+| Upstream it: move the repo (or mirror it) into the Tenstorrent org, with its author continuing to maintain it | The same control, without the divergence. | Needs the author's agreement, and a maintainer arrangement nobody has yet proposed. |
+| Vendor the parts tt depends on | tt stops depending on an outside release for its own behaviour. | Only addresses tt's coupling, not the models or the weights. The coupling is thin already. |
+
+### What I would do
+
+**Pursue the third, and do the cheap half of the second now.** Concretely:
+
+- Open the conversation about moving or mirroring `tt-bio` into the Tenstorrent org
+  with its author. This is the only option that fixes the dependency shape without
+  creating a fork to maintain, and the longer `tt model list` lists these models the
+  more it is worth having.
+- Independently of that, **mirror the weights.** `moritztng/boltz-2` and
+  `moritztng/boltzgen` are a single point of failure for two of the six families, and
+  mirroring them under a Tenstorrent Hugging Face org is a day of work that does not
+  need anyone's agreement about the code. Point `MODELS` at the mirror when it exists.
+- Do not fork the code pre-emptively. At this release cadence a fork diverges faster
+  than it pays for itself, and the pin already bounds what reaches a user.
+
+### Version policy
+
+Today: one `golden_version` in `supplement.toml`, bumped by hand, with the bio
+workloads re-run on a QuietBox 2 each time. The comment there explains why it is by
+hand — `tt bio` depends on how each tt-bio command spells its chip flags and on what
+it prints, so a release can break tt without changing any API.
+
+The recommendation is to keep it by hand and write the checklist down, because
+"re-run the workloads" is currently knowledge rather than a document. A bump should
+be gated on, at minimum: every model in `MODELS` still accepted by the `--model` it
+belongs to; `tt bio weights` still parses into the same artifact→model shape;
+`tt bio status`, `tt bio preflight` and a one-target fold still behave; and the ttnn
+version in the new release's `tenstorrent` extra still matching a compiler tt knows
+how to fetch (`backends/bio/compiler.py` reads that from the wheel, so a surprise
+there is caught rather than guessed).
+
+Two automatable pieces are worth having before the catalogue grows: a test that every
+`name` in `MODELS` appears in the corresponding `--model` enum of the installed
+tt-bio, and one that every `hf_repo` resolves. Both need tt-bio present, so they
+belong in the hardware suite (`tests/hardware/`), not the fake one.
