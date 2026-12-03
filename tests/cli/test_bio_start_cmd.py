@@ -12,7 +12,7 @@ import pytest
 
 from tenstorrent.backends.bio import compiler
 from tenstorrent.cli import app
-from tenstorrent.commands.bio import GRANT_ENV
+from tenstorrent.commands.bio import GRANT_ENV, bio_app
 from tenstorrent.commands.bio_notebook import (
     STARTER_NAME,
     starter_notebook,
@@ -85,6 +85,48 @@ def test_write_starter_never_clobbers_an_edited_notebook(tmp_path):
     path.write_text('{"cells": ["my own work"]}')
     assert write_starter(path, [0]) is False
     assert "my own work" in path.read_text()
+
+
+# -- what the notebook tells the reader to type ----------------------------------------
+def _text(chips=(0,)) -> str:
+    return "".join(
+        "".join(cell["source"]) for cell in starter_notebook(list(chips))["cells"]
+    )
+
+
+def test_nothing_in_it_tells_the_reader_to_run_tt_bio():
+    """Someone who came in through `tt bio` has no `tt-bio` on their PATH outside
+    this notebook, so every command it gives them is a `tt bio` one (DEVSTACK-668).
+
+    The name may still appear as a name -- "the tt-bio tt installed" is prose, and
+    true. What must not appear is `tt-bio` spelled as something to run: in backticks,
+    after a `!`, or as the first word of a command the notebook itself builds.
+    """
+    text = _text()
+    for spelling in ("`tt-bio", "!tt-bio", '"tt-bio"', "'tt-bio'", "$ tt-bio"):
+        assert spelling not in text, spelling
+
+
+def test_the_closing_section_shows_the_multi_chip_screen():
+    """DEVSTACK-664: the strongest thing this box does with tt-bio was invisible from
+    the CLI. One line, and it runs as written -- `tt bio example` writes the inputs."""
+    closing = _text().split("## Where to go next")[1]
+    # The path is the one `tt bio example` really writes to -- it makes its own
+    # directory rather than filling the one you are standing in, and a line that
+    # does not run as written is the whole complaint the ticket is about.
+    assert "tt bio example ligands && tt bio affinity tt-bio-example/ligands/" in closing
+    assert "one job per chip" in closing
+
+
+def test_every_command_the_closing_section_names_is_one_tt_has():
+    """"Runs as written" is the definition of done, and a name that is not a `tt bio`
+    command does not run as written."""
+    import re
+
+    closing = _text().split("## Where to go next")[1]
+    named = set(re.findall(r"tt bio ([a-z-]+)", closing))
+    known = {command.name for command in bio_app.registered_commands}
+    assert named <= known | {"--help"}, named - known
 
 
 # -- the command -----------------------------------------------------------------------
