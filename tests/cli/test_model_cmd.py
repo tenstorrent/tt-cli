@@ -2276,6 +2276,62 @@ def test_model_login_without_a_token_hands_over_the_terminal(
     assert not fake_model_manager.exists()  # exec'd, never spawned
 
 
+# Stands in for a token left in the file. Deliberately not token-shaped, so secret
+# scanners do not mistake the fixture for a credential.
+STORED_TOKEN_PLACEHOLDER = "placeholder-standing-in-for-a-stored-token"
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        f"{STORED_TOKEN_PLACEHOLDER}\n",  # a bare token, no section header
+        f"[work]\nhf_token = hf_ok\n{STORED_TOKEN_PLACEHOLDER}\n",  # stray line
+    ],
+)
+def test_model_login_stops_before_a_broken_token_store_can_be_printed(
+    runner, fake_model_manager, isolated_dirs, monkeypatch, contents
+):
+    """huggingface_hub logs configparser's error for an unparseable stored_tokens
+    file, and that error quotes the file's lines. tt must not start the login."""
+    store = isolated_dirs / "hf" / "stored_tokens"
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text(contents)
+    execs = []
+    monkeypatch.setattr(
+        "tenstorrent.tools.runner.os.execvpe", lambda *args: execs.append(args)
+    )
+    for argv in (["model", "login"], ["model", "login", "--token", "hf_abc"]):
+        result = runner.invoke(app, argv)
+        assert result.exit_code == ExitCode.CONFIG, result.output
+        assert STORED_TOKEN_PLACEHOLDER not in result.output
+        assert str(store) in result.output.replace("\n", "")
+    assert not execs
+    assert not fake_model_manager.exists()  # neither exec'd nor spawned
+
+
+@pytest.mark.fakes_only
+def test_model_login_accepts_a_well_formed_token_store(
+    runner, fake_model_manager, isolated_dirs
+):
+    store = isolated_dirs / "hf" / "stored_tokens"
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text("[work]\nhf_token = hf_ok\n")
+    result = runner.invoke(app, ["model", "login", "--token", "hf_abc"])
+    assert result.exit_code == 0, result.output
+    assert _last_argv(fake_model_manager) == ["login", "--token", "hf_abc"]
+
+
+def test_stored_tokens_path_follows_hf_token_path(isolated_dirs, monkeypatch, tmp_path):
+    from tenstorrent.config.paths import get_paths
+    from tenstorrent.config.store import ConfigStore
+    from tenstorrent.modelhub import hub
+
+    config = ConfigStore(get_paths())
+    assert hub.hf_stored_tokens_path(config) == isolated_dirs / "hf" / "stored_tokens"
+    monkeypatch.setenv("HF_TOKEN_PATH", str(tmp_path / "elsewhere" / "token"))
+    assert hub.hf_stored_tokens_path(config) == tmp_path / "elsewhere" / "stored_tokens"
+
+
 def test_model_login_offline_is_refused(runner, isolated_dirs):
     assert runner.invoke(app, ["--offline", "model", "login"]).exit_code == ExitCode.OFFLINE
 
