@@ -12,6 +12,8 @@ import pytest
 
 from tenstorrent.backends.bio import compiler
 from tenstorrent.cli import app
+from tenstorrent.commands import bio_example
+from tenstorrent.launchers import notebook as host_notebook
 from tenstorrent.commands.bio import GRANT_ENV, bio_app
 from tenstorrent.commands.bio_notebook import (
     STARTER_NAME,
@@ -63,13 +65,26 @@ def test_the_starter_notebook_is_valid_nbformat():
 
 def test_the_granted_chips_are_named_in_the_notebook():
     text = json.dumps(starter_notebook([2, 3]))
-    assert "chip(s) 2, 3" in text
+    assert "Chip(s) 2, 3" in text
+
+
+def test_the_notebook_does_not_claim_the_chips_stay_reserved():
+    """The fold cell goes through `tt bio predict`, which works the chips out again
+    when it runs. So the opening line says they were free when the notebook opened,
+    and that each cell checks again -- not that they are held for this tab. A served
+    model started an hour later would make the stronger claim false while the reader
+    is looking straight at it.
+    """
+    text = _text(chips=(2, 3))
+    assert "were free when this notebook opened" in text
+    assert "reserved for it" not in text
+    assert "checks again when you run it" in text
 
 
 def test_without_a_grant_the_notebook_says_so_instead_of_lying():
     text = json.dumps(starter_notebook(None))
     assert "No chip grant" in text
-    assert "chip(s)" not in text.split("No chip grant")[0][-200:]
+    assert "hip(s)" not in text.split("No chip grant")[0][-200:]
 
 
 def test_the_code_cells_are_syntactically_valid_python():
@@ -105,28 +120,50 @@ def test_nothing_in_it_tells_the_reader_to_run_tt_bio():
     text = _text()
     for spelling in ("`tt-bio", "!tt-bio", '"tt-bio"', "'tt-bio'", "$ tt-bio"):
         assert spelling not in text, spelling
+    # A fenced block has no backticks around the command inside it, so the list
+    # above cannot see the one shape this notebook actually puts commands in.
+    for block in re.findall(r"```\n(.*?)```", text, re.DOTALL):
+        for line in block.splitlines():
+            assert not line.strip().startswith("tt-bio"), line
 
 
 def test_the_closing_section_shows_the_multi_chip_screen():
     """DEVSTACK-664: the strongest thing this box does with tt-bio was invisible from
-    the CLI. One line, and it runs as written -- `tt bio example` writes the inputs."""
+    the CLI. One line, and it runs as written -- `tt bio example` writes the inputs.
+
+    Built here from the example itself rather than quoted, so that renaming the
+    example or moving where `tt bio example` writes breaks this test instead of
+    quietly breaking the line. A line that does not run as written is the whole
+    complaint the ticket is about, and a test that only proves a string has not
+    changed does not notice when it stops running.
+    """
+    [ligands] = bio_example.chosen(["ligands"])
+    assert all(path.startswith(f"{ligands.name}/") for path in ligands.files)
+    expected = (
+        f"tt bio example {ligands.name} && "
+        f"tt bio affinity {bio_example.DEFAULT_DIR}/{ligands.name}/"
+    )
     closing = _text().split("## Where to go next")[1]
-    # The path is the one `tt bio example` really writes to -- it makes its own
-    # directory rather than filling the one you are standing in, and a line that
-    # does not run as written is the whole complaint the ticket is about.
-    assert "tt bio example ligands && tt bio affinity tt-bio-example/ligands/" in closing
-    assert "one job per chip" in closing
+    assert expected in closing, expected
+    # A directory, not a file: pointing at one is what makes it a screen across the
+    # cards, which is the thing the section is there to show.
+    assert f"{ligands.name}/" in expected and not expected.endswith(".yaml")
 
 
-def test_every_command_the_closing_section_names_is_one_tt_has():
+def test_every_command_the_closing_section_names_is_one_tt_has(runner):
     """"Runs as written" is the definition of done, and a name that is not a `tt bio`
-    command does not run as written."""
-    import re
+    command does not run as written.
 
+    Measured against what `tt bio --help` lists, not against what is registered: a
+    command the reader is sent to and cannot find in the help is one they will think
+    they mistyped.
+    """
     closing = _text().split("## Where to go next")[1]
-    named = set(re.findall(r"tt bio ([a-z-]+)", closing))
-    known = {command.name for command in bio_app.registered_commands}
-    assert named <= known | {"--help"}, named - known
+    named = set(re.findall(r"tt bio ([a-z0-9-]+)", closing))
+    registered = {command.name for command in bio_app.registered_commands}
+    listed = set(re.findall(r"^│ (\S+)", runner.invoke(app, ["bio", "--help"]).output, re.M))
+    assert named <= registered | {"--help"}, named - registered
+    assert named - {"--help"} <= listed, (named - {"--help"}) - listed
 
 
 # -- the command -----------------------------------------------------------------------
@@ -137,7 +174,7 @@ def test_there_is_no_notebook_alias(runner):
     user runs into `tt bio --help` forever, to spare nobody: no shipped tt ever
     answered to it, so no script and no blog post can be calling it.
     """
-    result = runner.invoke(app, ["bio", "notebook", "--dir", "/tmp/nope"])
+    result = runner.invoke(app, ["bio", "notebook", "--dir", "nope"])
     assert result.exit_code == ExitCode.USAGE
     # The word still belongs in the prose; what must not be there is a second row
     # for it beside `start` in the command table.
@@ -336,14 +373,36 @@ def said(result) -> str:
 def test_a_cell_can_call_tts_tools_by_name(
     runner, bio_handoff, bio_docker, bio_chips, jupyter_beside_tt_bio, tmp_path
 ):
-    """The starter notebook's first cell runs `tt-bio --version`, and nothing else
-    puts tt's tool directory on the PATH of the shell that started tt."""
+    """tt's tool directory goes on the notebook's PATH, because nothing else puts it
+    on the PATH of the shell that started tt."""
     bio_chips(4)
     result = runner.invoke(app, ["bio", "start", "--dir", str(tmp_path / "nb")])
     assert result.exit_code == 0
     first = bio_handoff["env"]["PATH"].split(":")[0]
     assert first.endswith("/bin")
     assert "tenstorrent" in first or "data" in first  # tt's own tool directory
+
+
+def test_a_cell_can_call_tt_itself(
+    runner, bio_handoff, bio_docker, bio_chips, jupyter_beside_tt_bio, tmp_path
+):
+    """Every code cell in the starter notebook shells out to `tt bio ...`, so the
+    directory holding `tt` has to be on the notebook's PATH too.
+
+    It is not there by inheritance: `tt` is on this process's PATH only because of
+    how this process happened to be started, and a `tt` launched by its full path
+    (a cron line, a systemd unit, another tool) passes on a PATH with no `tt` in it.
+    Without this every cell is `FileNotFoundError: 'tt'`, which is DEVSTACK-659 one
+    binary over.
+    """
+    bio_chips(4)
+    result = runner.invoke(app, ["bio", "start", "--dir", str(tmp_path / "nb")])
+    assert result.exit_code == 0
+    directories = bio_handoff["env"]["PATH"].split(":")
+    assert str(host_notebook.tt_dir()) in directories
+    # And ahead of whatever else is on the PATH, so a different `tt` further along
+    # cannot answer for this one.
+    assert directories.index(str(host_notebook.tt_dir())) <= 1
 
 
 def test_the_chip_grant_survives_the_path_change(

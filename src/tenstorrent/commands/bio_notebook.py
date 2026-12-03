@@ -53,16 +53,26 @@ def _code(text: str) -> dict:
 
 def starter_cells(chips: list[int] | None) -> list[dict]:
     """The cells of the seeded notebook, in order."""
+    # What this says has to stay true for as long as the tab is open, which rules
+    # out "reserved for it". The fold cell goes through `tt bio predict`, and tt
+    # works the chips out again at that moment: if a served model takes one while
+    # you are reading, the fold runs on what is left and says so on its first
+    # line. Naming the chips that were free at launch is still worth doing -- it
+    # is how you tell a box with four from a box with one -- but as a reading
+    # taken then, not a promise held since.
     if chips:
         granted = (
-            f"This notebook was started with **chip(s) {', '.join(map(str, chips))}** "
-            "reserved for it — the chips no served model was holding."
+            f"**Chip(s) {', '.join(map(str, chips))}** were free when this notebook "
+            "opened — the ones no served model was holding. Each `tt bio` cell below "
+            "checks again when you run it and prints the chips it got, so you can see "
+            "if that changed."
         )
     else:
         granted = (
-            "No chip grant was recorded for this notebook, so tt-bio will choose for "
-            "itself. If something else on this box is serving a model, stop it first "
-            "or pass `--devices` below."
+            "No chip grant was recorded when this notebook opened. The `tt bio` cells "
+            "below work the chips out for themselves and print what they got; if "
+            "something else on this box is serving a model, stop it first or pass "
+            "`--devices` below."
         )
 
     return [
@@ -77,21 +87,26 @@ def starter_cells(chips: list[int] | None) -> list[dict]:
         _md(
             "## 1. What am I running on?\n"
             "\n"
-            "`tt bio status` is the same command you would type in a terminal. It is on\n"
-            "this notebook's PATH because tt put it there, along with the tt-bio it\n"
-            "installed and pinned.\n"
+            "Two commands you could type in a terminal: `tt bio run --version` for the\n"
+            "tt-bio tt installed and pinned, and `tt bio status` for where it is, which\n"
+            "compiler it will use, and which chips are free this second. Both are on this\n"
+            "notebook's PATH because tt put them there.\n"
         ),
         _code(
             "import os, subprocess\n"
             "\n"
-            'grant = os.environ.get("TT_BIO_LEASE_CARDS") or "(none recorded)"\n'
-            'print("chips reserved for this notebook:", grant)\n'
+            'opened_with = os.environ.get("TT_BIO_LEASE_CARDS") or "(none recorded)"\n'
+            'print("chips free when this notebook opened:", opened_with)\n'
             "\n"
             "def tt(*args):\n"
             '    """Run a `tt` command and show what it printed, as a terminal would."""\n'
-            '    done = subprocess.run(["tt", *args], capture_output=True, text=True)\n'
-            '    print(done.stdout, done.stderr, sep="", end="")\n'
-            "    return done.returncode\n"
+            "    done = subprocess.run(\n"
+            '        ["tt", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,\n'
+            "        text=True,\n"
+            "    )\n"
+            '    print(done.stdout, end="")\n'
+            "    if done.returncode:\n"
+            '        print(f"[tt exited {done.returncode}]")\n'
             "\n"
             'tt("bio", "run", "--version")\n'
             'tt("bio", "status")\n'
@@ -180,7 +195,11 @@ def starter_cells(chips: list[int] | None) -> list[dict]:
             "tt bio example ligands && tt bio affinity tt-bio-example/ligands/\n"
             "```\n"
             "\n"
-            "On a four-chip QuietBox that is about ten seconds, three cards at once.\n"
+            "With the weights already on disk that is about ten seconds on a four-chip\n"
+            "QuietBox, three cards at once. The first time, it fetches a few gigabytes of\n"
+            "Nesso-1 first; `tt bio preflight nesso1 --download` gets that out of the way\n"
+            "beforehand, and `tt bio weights` says what is already here.\n"
+            "\n"
             "`tt bio example` with no name writes the rest too — a protein to fold and a\n"
             "binder to design — and a README saying what each one is for.\n"
             "\n"

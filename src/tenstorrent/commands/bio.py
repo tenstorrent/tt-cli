@@ -75,8 +75,8 @@ from ..backends.serving import chips
 from ..cli import NoColorFlag, QuietFlag, VerboseFlag, handle_tt_errors
 from ..context import AppContext, get_app_context
 from ..errors import ExitCode, TTError, render_error
-from ..launchers import notebook as host_notebook  # `notebook` here is this file's command
-from . import bio_help
+from ..launchers import notebook as host_notebook  # aliased: `notebook` reads as a command here
+from . import bio_example, bio_help
 
 TOOL = "tt-bio"
 
@@ -1512,10 +1512,13 @@ def start(
     starter = workdir / STARTER_NAME
     created = write_starter(starter, chips)
 
-    # tt's own tools on PATH, so `!tt-bio ...` in a cell finds them: nothing else
-    # puts them on the PATH of the shell that started tt, and the starter notebook's
-    # first cell calls one. The token is tt's, so the URL below is known before the
-    # server is up rather than fished out of its log.
+    # `tt` itself, and tt's tool directory, on the notebook's PATH. Every code cell
+    # in the starter notebook shells out to `tt bio ...`, and nothing else would put
+    # either directory there: tt's tools are not on anyone's PATH, and `tt` is only
+    # on this process's by accident of how it was started -- not when something
+    # launches it by its full path. Without this the first cell is
+    # `FileNotFoundError: 'tt'`. The token is tt's, so the URL below is known before
+    # the server is up rather than fished out of its log.
     env = host_notebook.with_tools_on_path(
         {**os.environ, **env}, appctx.paths.tool_bin_dir, host_notebook.tt_dir()
     )
@@ -1585,7 +1588,7 @@ def example(
         None,
         "--dir",
         "-d",
-        help="Where to write them (default: ./tt-bio-example).",
+        help=f"Where to write them (default: ./{bio_example.DEFAULT_DIR}).",
     ),
     list_only: bool = typer.Option(
         False, "--list", help="Say what there is and write nothing."
@@ -1617,8 +1620,6 @@ def example(
     from rich.table import Table
     from rich.text import Text
 
-    from . import bio_example
-
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
 
@@ -1634,7 +1635,7 @@ def example(
             details={"name": unknown.args[0], "examples": list(bio_example.NAMES)},
         ) from None
 
-    where = Path(directory).expanduser() if directory else Path("tt-bio-example")
+    where = Path(directory).expanduser() if directory else Path(bio_example.DEFAULT_DIR)
     written: list[str] = []
     kept: list[str] = []
     not_mine: list[str] = []
