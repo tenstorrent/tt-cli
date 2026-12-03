@@ -21,14 +21,18 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
 
 from tenstorrent.backends.serving import boot as serving_boot
+from tenstorrent.backends.serving.bare_metal import SERVE_PID_FILE
 from tenstorrent.telemetry.env import CI_ENV_VARS
 from tenstorrent.tools import registry as registry_module
 
@@ -325,6 +329,49 @@ def no_verified_copies(monkeypatch):
     monkeypatch.setattr(
         "tenstorrent.modelhub.bundles.search_verified_copies", lambda **kw: []
     )
+
+
+@pytest.fixture
+def thin_bundle(isolated_dirs, tmp_path):
+    """A v6 thin bundle tt-model has installed. `serve(port)` starts a stand-in
+    server and records its PID the way `tt-model serve` does."""
+    repo_id = "acme/thin"
+    install = tmp_path / "bundles" / "acme__thin"
+    install.mkdir(parents=True)
+    (install / "tt_kernel_manifest.json").write_text(
+        json.dumps({
+            "schema_version": "6",
+            "deps": {"python": "3.12"},
+            "weights": {"repo_id": "acme/Thin-Weights"},
+        })
+    )
+    index = tmp_path / "xdg-cache" / "tt-model" / "installed.json"
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.write_text(json.dumps(
+        {repo_id: {"repo_id": repo_id, "self_contained": True, "install_dir": str(install)}}
+    ))
+    procs: list[subprocess.Popen] = []
+
+    def serve(port: int = 20005) -> subprocess.Popen:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)", str(install), "--port", str(port)],
+            env={**os.environ, "TT_VISIBLE_DEVICES": "0,1"},
+        )
+        procs.append(proc)
+        (install / SERVE_PID_FILE).write_text(str(proc.pid))
+        return proc
+
+    yield SimpleNamespace(repo_id=repo_id, install=install, serve=serve)
+    for proc in procs:
+        proc.kill()
+        proc.wait()
+
+
+@pytest.fixture(autouse=True)
+def no_hub_manifests(monkeypatch):
+    """The suite never fetches a bundle's manifest from the Hub: tests that need
+    one stub it themselves."""
+    monkeypatch.setattr("tenstorrent.modelhub.bundles.hub_manifest", lambda repo_id: None)
 
 
 @pytest.fixture(autouse=True)

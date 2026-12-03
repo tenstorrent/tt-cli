@@ -210,7 +210,9 @@ def _detail_device(line: str) -> Optional[str]:
     match = re.search(r"multidevice with (\d+) devices? and grid \(([^)]*)\)", line)
     if match:
         return f"{_chips(match.group(1))} · mesh ({match.group(2)})"
-    match = re.search(r"Fabric initialized on (\d+) devices", line)
+    match = re.search(r"Fabric initialized on (\d+) devices", line) or re.search(
+        r"(\d+) chips x \d+ workers", line  # qwen-tt
+    )
     if match:
         return _chips(match.group(1))
     return None
@@ -218,7 +220,10 @@ def _detail_device(line: str) -> Optional[str]:
 
 def _detail_kv(line: str) -> Optional[str]:
     match = re.search(r"KV cache size:\s*([\d,]+) tokens", line)
-    return f"{match.group(1)} tokens" if match else None
+    if match:
+        return f"{match.group(1)} tokens"
+    match = re.search(r"PagedKV: (\d+) x (\d+)-tok", line)  # qwen-tt: pages x page size
+    return f"{int(match.group(1)) * int(match.group(2)):,} tokens" if match else None
 
 
 def _detail_warmup(line: str) -> Optional[str]:
@@ -234,38 +239,43 @@ VLLM_PHASES: tuple[Phase, ...] = (
         "engine", "starting the engine", "engine started",
         start=_rx(r"Available plugins for group vllm\.platform_plugins",
                   r"Platform plugin tt is activated", r"vLLM (?:API )?server version",
-                  r"Initializing a V\d LLM engine"),
+                  r"Initializing a V\d LLM engine",
+                  # qwen-tt / gemma4-tt, the bare-metal engines some v6 bundles serve with
+                  r"^serve: JSON vocab trie ready"),
         detail=_detail_engine,
     ),
-    # Only when the container fetches its own weights. tt serve passes
-    # --host-hf-cache, so on that path the host has them already and this row
-    # never appears — a missing row is honest, an empty one is noise.
+    # Only when the server fetches its own weights (a container without
+    # --host-hf-cache, or a v6 bundle's run.sh); otherwise the host has them
+    # already and this row never appears — a missing row is honest, an empty one
+    # is noise. Worded like the host-side download so both read the same.
     Phase(
-        "fetch", "fetching weights into the container", "weights fetched",
+        "fetch", "downloading weights", "weights ready",
         start=_rx(r"Downloading weights from \S+ to", r"Fetching \d+ files"),
         planned=False,
     ),
     Phase(
         "device", "opening the Tenstorrent device", "Tenstorrent device opened",
         start=_rx(r"Opening user mode device driver", r"Attempting to open mesh device",
-                  r"Starting devices in cluster"),
+                  r"Starting devices in cluster", r"^serve: .* \d+ chips x \d+ workers"),
         done=_rx(r"multidevice with \d+ devices? and grid .* is created"),
         detail=_detail_device,
     ),
     # Some model demos fetch only once the device is open.
     Phase(
-        "fetch_late", "fetching weights into the container", "weights fetched",
+        "fetch_late", "downloading weights", "weights ready",
         start=_rx(r"Fetching \d+ files"),
         planned=False,
     ),
     Phase(
         "weights", "loading weights", "weights loaded",
         start=_rx(r"Checkpoint directory:", r"Loading checkpoint shards",
-                  r"Loading safetensors", r"Loading weights:", r"Loading layers:"),
+                  r"Loading safetensors", r"Loading weights:", r"Loading layers:",
+                  r"^Loaded .* in [\d.]+s$", r"^\S+ decode: [\d.]+ GB per chip of weights"),
     ),
     Phase(
         "kv", "configuring the KV cache", "KV cache configured",
-        start=_rx(r"KV cache size", r"Allocating TT kv caches", r"num_gpu_blocks"),
+        start=_rx(r"KV cache size", r"Allocating TT kv caches", r"num_gpu_blocks",
+                  r"^PagedKV: "),
         detail=_detail_kv,
     ),
     # Deliberately anchored so that a bare "warming up" does not also match the server
@@ -280,7 +290,8 @@ VLLM_PHASES: tuple[Phase, ...] = (
     ),
     Phase(
         "server", "starting the API server", "API server started",
-        start=_rx(r"Starting vLLM API server", r"Warming up chat template"),
+        start=_rx(r"Starting vLLM API server", r"Warming up chat template",
+                  r"^serve: accepting requests"),
     ),
 )
 

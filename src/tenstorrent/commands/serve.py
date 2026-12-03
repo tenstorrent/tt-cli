@@ -45,6 +45,7 @@ from ..models.model import ModelInfo
 from ..modelhub import bundles
 from ..modelhub.catalog import ModelCatalog, unknown_model_error
 from ..modelhub.completions import complete_model
+from ..tools.registry import env_var_for
 
 
 PANEL_BUNDLE = "tt-model bundles"
@@ -693,6 +694,18 @@ _UNVERIFIED_RISKS = (
 )
 
 
+def _tt_model_build(appctx) -> str:
+    """The tt-model that will run: the golden pin for the managed install, else
+    where the env var or config override points, since that build is the user's."""
+    found = appctx.registry._resolve_or_none("tt-model")
+    if found is not None and found[1] in ("env", "override"):
+        path, source = found
+        origin = env_var_for("tt-model") if source == "env" else "tools.override.tt-model"
+        return f"{path} (from {origin})"
+    pin = appctx.registry.spec("tt-model").golden_version or ""
+    return pin[:7] if re.fullmatch(r"[0-9a-f]{40}", pin) else pin
+
+
 def _check_verified(appctx, model: str) -> bool:
     """Whether `model` is a verified community bundle; warns when it is not.
     Fails closed: an unreadable catalog counts as unverified."""
@@ -774,22 +787,27 @@ def _serve_with_tt_model_manager(
     ui = appctx.output.ui
     if local:
         ui.note(f"Serving the local package {model} through tt-model")
+    elif verified:
+        ui.note(f"{model} is in the community catalog — serving it with tt-model")
     else:
         origin = f" ({catalog_origin})" if appctx.output.verbose else ""
         ui.note(f"{model} is not in the model catalog{origin} — serving it as a tt-model bundle")
     ui.register_phases(PHASES)
+    thin = bundles.is_thin(model, offline=offline)
     with ui.phase("Checks"):
         with ui.step("Container runtime") as step:
-            backend.preflight()
-            step.detail("docker")
+            if thin:
+                step.detail("not needed: the bundle runs from its own venv")
+            else:
+                backend.preflight()
+                step.detail("docker")
     with ui.phase("Prepare"):
         with ui.step("Resolving tt-model") as step:
             launch = backend.prepare(
                 model, offline=offline, port=port, serve_flags=serve_flags,
-                extra_args=extra_args,
+                extra_args=extra_args, thin=thin,
             )
-            pin = appctx.registry.spec("tt-model").golden_version or ""
-            step.detail(pin[:7] if re.fullmatch(r"[0-9a-f]{40}", pin) else pin)
+            step.detail(_tt_model_build(appctx))
     code = backend.launch(launch)
     if code:
         raise typer.Exit(code)
