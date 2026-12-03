@@ -20,10 +20,12 @@ directory.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import os
 import re
 import selectors
+import signal
 import socket
 import subprocess
 import time
@@ -175,6 +177,133 @@ def raw_log_path(logs_dir: Path, model_name: str) -> Path:
     """Where this serve's full output is teed, one file per run."""
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     return logs_dir / f"serve-{model_name}-{stamp}.log"
+
+
+def newest_raw_log(logs_dir: Path, model_name: str) -> Path | None:
+    """The latest raw_log_path() written for `model_name`, or None."""
+    pattern = re.compile(rf"serve-{re.escape(model_name)}-\d{{8}}-\d{{6}}\.log")
+    logs = [p for p in logs_dir.glob(f"serve-{model_name}-*.log") if pattern.fullmatch(p.name)]
+    return max(logs, key=lambda p: p.stat().st_mtime, default=None)
+
+
+def start_detached(
+    runner: Runner, argv: Sequence[str], *, env: dict[str, str], raw_log: Path, tool: str
+) -> subprocess.Popen:
+    """Start a serve that outlives tt, its output going straight to `raw_log`."""
+    with open_secure_file(raw_log, "wb") as sink:
+        return runner.popen_detached(argv, log=sink, env=env, tool=tool)
+
+
+#: The line tt-model prints as a self-contained bundle hands over to its run.sh.
+_SERVER_START_RE = re.compile(r"^\[vLLM self-contained: ")
+#: Engine rows that download weights; their bytes land in the host cache.
+_FETCH_KEYS = ("fetch", "fetch_late")
+
+
+def watch_detached_serve(
+    *,
+    runner: Runner,
+    output: OutputManager,
+    prepare: Preparation,
+    argv: Sequence[str],
+    env: dict[str, str],
+    tool: str,
+    model_name: str,
+    engines: Sequence[str],
+    port: int,
+    raw_log: Path,
+    weights: WeightsProgress | None = None,
+    weights_repo: str | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> BootResult:
+    """Start a bare-metal serve in the background and follow its log file to ready.
+
+    The server writes the log itself, so it keeps running after tt exits. The
+    preparation drives the checklist until the engine's own log takes over. A
+    weights download the server makes itself is measured in the host cache, as
+    bytes, like any other.
+    """
+    if not port_is_free(port):
+        raise TTError(
+            f"{model_name} could not start: port {port} is already taken.",
+            next_step=f"Serve it elsewhere: `tt serve {model_name} --port <other>`.",
+            exit_code=ExitCode.TOOL_FAILED,
+        )
+    started = time.monotonic()
+    deadline = started + ready_timeout_s()
+    base_url = f"http://127.0.0.1:{port}/v1"
+    engine = PhaseTracker(phases_for(engines))
+    proc = start_detached(runner, argv, env=env, raw_log=raw_log, tool=tool)
+    lines = LineSplitter()
+    serving = fatal = False
+    next_probe = next_weigh = 0.0
+    weighed = 0  # bytes of the server's own weights download seen so far
+
+    def fetching() -> bool:
+        phase = engine.current
+        return weights is not None and phase is not None and phase.key in _FETCH_KEYS
+
+    with open(raw_log, "rb") as log, Checklist(output) as view:
+        view.plan([*prepare.planned, *_boot_steps(engines)])
+        view.begin(prepare.label, placeholder=True)
+
+        def read() -> bool:
+            nonlocal serving, fatal, weighed
+            chunk = log.read(_CHUNK * _MAX_CHUNKS_PER_PASS)
+            for line in lines.feed(chunk):
+                output.raw(line)
+                prepared = prepare.feed(line)
+                was_fetching = fetching()
+                booted = engine.feed(line)
+                if was_fetching or fetching():
+                    # Its own bar counts files; the bytes are measured instead.
+                    booted = [
+                        dataclasses.replace(e, detail=fmt_bytes(weighed))
+                        if e.kind == "done" and weighed else e
+                        for e in booted if e.kind != "progress"
+                    ]
+                if not serving and (booted or _SERVER_START_RE.match(line)):
+                    serving = True
+                    _apply(view, prepare.finish())
+                _apply(view, booted if serving else prepared)
+                fatal = fatal or bool(_FATAL_RE.search(line))
+            return bool(chunk)
+
+        def fail(exited: bool) -> TTError:
+            read()
+            view.fail(detail=fmt_bytes(weighed) if fetching() and weighed else None)
+            return _boot_error(
+                model_name,
+                engine if serving and engine.evidence() else prepare,
+                raw_log=raw_log,
+                exited=exited,
+                deadline_s=int(deadline - started),
+                verbose=output.verbose,
+                diagnosis=getattr(prepare, "diagnosis", None),
+            )
+
+        while True:
+            if not read():
+                sleep(_TAIL_POLL_S)
+            if proc.poll() is not None:
+                raise fail(exited=True)
+            if fatal:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGTERM)
+                raise fail(exited=True)
+            now = time.monotonic()
+            if fetching() and now >= next_weigh:
+                next_weigh = now + _WEIGH_INTERVAL_S
+                weights.track(weights_repo)
+                weighed = _show_weights(view, weights) or weighed
+            if now >= next_probe:
+                next_probe = now + _PROBE_INTERVAL_S
+                if discovery.probe(base_url, timeout_s=_PROBE_TIMEOUT_S) and _healthy(base_url):
+                    _apply(view, engine.finish() if serving else prepare.finish())
+                    view.instant(READY_ROW)
+                    return BootResult(True, base_url, None, raw_log, now - started)
+            if now >= deadline:
+                raise fail(exited=False)
 
 
 def watch_serve(
@@ -381,16 +510,7 @@ def _watch(
         if prepare.weights_repo is None or now < state["next_weigh"]:
             return
         state["next_weigh"] = now + _WEIGH_INTERVAL_S
-        sample = weights.sample()
-        if sample is None:
-            return
-        done, total = sample
-        if total > 0:
-            view.progress(done, total, is_bytes=True)
-        elif done:
-            # No total from the Hub: say what has landed rather than guess at a
-            # percentage of something we do not know.
-            view.detail(fmt_bytes(done))
+        _show_weights(view, weights)
 
     def show_container_weights() -> None:
         """What has landed of a download the container makes itself, measured
@@ -610,6 +730,21 @@ def _release(proc: subprocess.Popen) -> None:
     proc.poll()
 
 
+def _show_weights(view: Checklist, weights: WeightsProgress) -> int:
+    """Draw what has landed; returns the bytes on disk."""
+    sample = weights.sample()
+    if sample is None:
+        return 0
+    done, total = sample
+    if total > 0:
+        view.progress(done, total, is_bytes=True)
+    elif done:
+        # No total from the Hub: say what has landed rather than guess at a
+        # percentage of something we do not know.
+        view.detail(fmt_bytes(done))
+    return done
+
+
 def _apply(view: Checklist, events) -> None:
     for event in events:
         if event.kind == "start":
@@ -634,6 +769,7 @@ _CONTAINER_FETCH_RE = re.compile(
 )
 _RESET_RE = re.compile(
     r"Try resetting the board|Timed out while waiting for active ethernet core"
+    r"|reset chips first"  # qwen-tt, on chips a tt-metal model left its fabric firmware on
 )
 # A device that will not open: servers stay up after it (the media server,
 # tt-model's image servers answering /health 500), so the log has to say so.
@@ -725,7 +861,7 @@ def _boot_error(
         )
     return TTError(
         f"{model_name} did not report ready within {deadline_s // 60} minutes.",
-        why="The container is still running — a cold boot compiles kernels and can "
+        why="The server is still running — a cold boot compiles kernels and can "
         "simply be slow.",
         next_step=f"Keep watching with `tt model logs {model_name} --follow`, raise the "
         f"bound with {READY_TIMEOUT_ENV}=<seconds>, or stop it with "
