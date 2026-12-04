@@ -232,6 +232,7 @@ def _register_commands() -> None:
     from .commands.model import model_app
     from .commands.self_cmd import self_app
     from .commands.report import report_app
+    from .commands.robotics import robotics_app
     from .commands.serve import SERVE_CONTEXT_SETTINGS, serve
     from .commands.stubs import compile_, train
     from .commands.update import update
@@ -248,6 +249,7 @@ def _register_commands() -> None:
         context_settings=SERVE_CONTEXT_SETTINGS,
     )(serve)
     app.add_typer(launch_app, name="launch", rich_help_panel=PANEL_WORKLOADS)
+    app.add_typer(robotics_app, name="robotics", rich_help_panel=PANEL_WORKLOADS)
     app.command(
         "agent",
         rich_help_panel=PANEL_WORKLOADS,
