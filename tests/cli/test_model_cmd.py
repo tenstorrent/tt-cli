@@ -1922,6 +1922,17 @@ def _studio_model(cid, name, image="ghcr.io/tenstorrent/tt-inference-server/vllm
     }
 
 
+@pytest.fixture(autouse=True)
+def studio_host_models(monkeypatch):
+    """Models studio runs on the host, as its backend lists them; none unless a
+    test sets some, so no test asks a studio that happens to run on the box."""
+    found: list[str] = []
+    from tenstorrent.backends.serving.studio import StudioBackend
+
+    monkeypatch.setattr(StudioBackend, "_host_models", lambda self: list(found))
+    return found
+
+
 @pytest.fixture
 def studio_gone(monkeypatch, tmp_path):
     """Let the fake studio's `--stop-model` remove the container from fake docker."""
@@ -1954,6 +1965,24 @@ def test_stop_studio_stops_each_model_through_studio_then_its_services(
     ]
     assert not stop_log.exists()  # studio stopped them, and the other one is untouched
     assert "Stopped TT-Studio (2 model(s), and its services)." in result.output
+
+
+@pytest.mark.fakes_only
+def test_stop_studio_stops_a_model_it_runs_on_the_host(
+    runner, studio_bin, fake_docker, studio_gone, studio_host_models
+):
+    """A v6 bundle runs on the host, where docker cannot see it: studio's own
+    deployment list names it, and it is stopped before studio's services."""
+    set_containers, stop_log = fake_docker
+    set_containers([_studio_service("eeeeeeeeeeee01", "tt_studio_backend_api_prod")])
+    studio_host_models.append("tt-model-qwen3.8-27b-qb2-regen-default")
+    result = runner.invoke(app, ["model", "stop", "--studio"])
+    assert result.exit_code == 0, result.output
+    assert _studio_calls(studio_bin) == [
+        ["--stop-model", "tt-model-qwen3.8-27b-qb2-regen-default"],
+        ["--stop"],
+    ]
+    assert not stop_log.exists()
 
 
 @pytest.mark.fakes_only
