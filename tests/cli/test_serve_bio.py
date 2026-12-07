@@ -255,6 +255,17 @@ def test_ps_lists_each_of_them(runner, box, paths, monkeypatch, fake_docker):
     assert {("boltz2", first.port), ("esmc-600m", second.port)} <= rows
 
 
+def test_ps_shows_the_chips_each_holds(runner, box, paths, monkeypatch, fake_docker):
+    """The devices column is one column for every kind of served model: a
+    container's chips, a bundle process's, and a controller's."""
+    first, second, _ = _two(runner, box, paths, monkeypatch)
+    rows = {r["name"]: r for r in json.loads(
+        runner.invoke(app, ["model", "ps", "--json"]).stdout
+    )["served"]}
+    assert rows["boltz2"]["devices"] == [0] and rows["esmc-600m"]["devices"] == [2]
+    assert rows["boltz2"]["pid"] == first.pid and rows["boltz2"]["container"] is None
+
+
 def test_stopping_one_leaves_the_other(runner, box, paths, monkeypatch, fake_docker):
     """The reason to give each its own: `tt model stop esmc-600m` used to take
     boltz2 down with it."""

@@ -2340,11 +2340,10 @@ def ps_models(
     if missing_runtime is not None and not any(r.pid for r in rows):
         raise missing_runtime
     if names and not json_mode:
-        # Only rows tt can stop: a container, a bundle's process, or tt-bio's
-        # controller. A server found by probing alone has nothing to stop.
-        for name in dict.fromkeys(
-            r.name for r in rows if r.container or r.pid or r.backend == bio.BACKEND
-        ):
+        # Only rows tt can stop: a container, or a process tt started (a bundle
+        # served on the host, tt-bio's controller). A server found by probing
+        # alone has nothing to stop.
+        for name in dict.fromkeys(r.name for r in rows if r.container or r.pid):
             typer.echo(name)
         return
     appctx.output.emit(

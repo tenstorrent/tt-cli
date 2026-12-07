@@ -518,6 +518,10 @@ def served_rows(
                 uptime_s=uptime,
                 profile=None,
                 served_id=None,
+                # The same two columns a bare-metal bundle server fills: the chips
+                # it holds, and the process there is instead of a container.
+                devices=list(controller.chips) or None,
+                pid=controller.pid,
             )
         )
     return rows
