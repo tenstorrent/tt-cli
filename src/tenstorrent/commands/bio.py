@@ -1361,6 +1361,21 @@ def _hand_off(ctx: typer.Context, command: str, extra: list[str] | None = None) 
     _forward(get_app_context(ctx), command, [*(extra or []), *ctx.args])
 
 
+def download_weights(appctx: AppContext, model: str) -> None:
+    """Fetch one tt-bio model's weights, exactly as `tt bio weights --download` does.
+
+    `tt model pull` calls this instead of the Hugging Face snapshot download the
+    rest of the catalogue uses (`modelhub/hub.py`). Three reasons, any one of
+    them enough: a model is several artifacts and not always one repo; Boltz-2
+    and BoltzGen are stored in tt-bio's own cache root rather than the Hugging
+    Face cache, so a snapshot download would put them where nothing reads them;
+    and this path also puts the compiler tt-bio's kernels need in place. A
+    `tt model pull` that skipped it would leave a model that looks downloaded
+    and cannot run.
+    """
+    _forward(appctx, "weights", ["--download", model])
+
+
 def _passthrough(name: str, panel: str) -> None:
     """Register one forwarding subcommand. Declared through one function because
     every one of them is the same handful of lines, and a typo in the eleventh is a

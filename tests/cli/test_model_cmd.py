@@ -37,9 +37,10 @@ SMALL_SUPPORT = (
 
 
 @pytest.fixture(autouse=True)
-def small_spec(monkeypatch):
+def small_spec(monkeypatch, served_catalog_only):
     """Pin the catalog to the 4-model fixture so exact assertions stay stable when
-    the shipped model_support.json is regenerated."""
+    the shipped model_support.json is regenerated. The tt-bio entries go with it
+    (`served_catalog_only`); `test_model_bio.py` is where those are asserted."""
     monkeypatch.setenv("TT_MODEL_SUPPORT_PATH", str(SMALL_SUPPORT))
 
 
@@ -1861,6 +1862,24 @@ def test_model_info_for_a_model_both_paths_offer(runner):
     assert result.exit_code == 0, result.output
     assert "inference-server, studio" in result.output
     assert "--studio" in result.output
+
+
+def test_model_info_still_says_every_board_a_model_runs_on(runner):
+    """Boards whose entry reads identically now share a row, so that a model that
+    runs the same way everywhere stops printing ten copies of one line. A board
+    that is on the box and absent from this table reads as one the model does not
+    run on, so the sharing must name all of them and must not merge two entries
+    that differ."""
+    result = runner.invoke(app, ["model", "info", "Llama-3.1-8B-Instruct"])
+    assert result.exit_code == 0, result.output
+    # p300 and p300x2 say the same thing: one row, both named.
+    assert "on p300, p300x2" in result.output
+    # n150's context and p150x4's serve_overrides differ from it and from each
+    # other, so all three rows are still there.
+    assert "on n150" in result.output
+    assert "COMPLETE, max context 65536" in result.output
+    assert result.output.count("max context 131072") == 2
+    assert "served as p300x2" in result.output
 
 
 @pytest.mark.fakes_only

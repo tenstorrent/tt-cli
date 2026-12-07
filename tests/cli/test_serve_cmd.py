@@ -20,9 +20,10 @@ SMALL_SUPPORT = (
 
 
 @pytest.fixture(autouse=True)
-def small_spec(monkeypatch):
+def small_spec(monkeypatch, served_catalog_only):
     """Pin the catalog to the fixture: these tests assert on the exact flags a
-    model's support entry produces."""
+    model's support entry produces, and none of them is a tt-bio model
+    (`served_catalog_only`)."""
     monkeypatch.setenv("TT_MODEL_SUPPORT_PATH", str(SMALL_SUPPORT))
 
 

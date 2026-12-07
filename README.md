@@ -60,11 +60,11 @@ This is not an exhaustive list. For the full list of commands and options in eac
 
 | Model serving | Functionality |
 |---|---|
-| `tt model list` | Models that run on this machine's detected hardware, from two sources: the released catalog (models Tenstorrent ships and tests via tt-inference-server) and community bundles (`--all` for every device; `--cached`, `--type`, `--hw` filters) |
-| `tt model list --catalog` / `--community` | Narrow to one source: `--catalog` for the released catalog only; `--community` for bundles anyone has published with tt-model-manager on the Hugging Face Hub, not tested or maintained by Tenstorrent (served with `tt serve <namespace>/<name>`); `--community --cached` for the ones installed here |
+| `tt model list` | Models that run on this machine's detected hardware, from three sources: the released catalog (models Tenstorrent ships and tests via tt-inference-server), community bundles, and the biomolecular models `tt bio` runs — which are not served, see [The tt-bio models in `tt model`](/docs/bio-models.md) (`--all` for every device; `--cached`, `--type`, `--hw` filters) |
+| `tt model list --catalog` / `--community` | Narrow to one source: `--catalog` for the released catalog and the tt-bio models; `--community` for bundles anyone has published with tt-model-manager on the Hugging Face Hub, not tested or maintained by Tenstorrent (served with `tt serve <namespace>/<name>`); `--community --cached` for the ones installed here |
 | `tt model search [QUERY]` | Search the Hub for published tt-model bundles (`--catalog` for community-catalog listings only; `--arch`, `--limit`) |
 | `tt model info NAME` | Model metadata: engines, per-device support/status, requirements, cache state; for a tt-model bundle id, its manifest and compatibility verdict (or catalog row) |
-| `tt model pull NAME` | Download a catalog model's weights, a tt-model bundle, or any HuggingFace repo's weights (`--bundle` / `--weights-only` override detection; `--offline`; bundles: `--force`, `--no-weights`) |
+| `tt model pull NAME` | Download a catalog model's weights, a tt-model bundle, or any HuggingFace repo's weights (`--bundle` / `--weights-only` override detection; `--offline`; bundles: `--force`, `--no-weights`); for a tt-bio model it runs `tt bio weights --download`, which puts them where tt-bio reads them |
 | `tt model profiles NAME` | A pulled bundle's serve profiles and its default |
 | `tt serve [NAME] [-- ARGS…]` | Serve a model via tt-inference-server, TT-Studio, or tt-model-manager for a community bundle id (`--inference-server`, `--studio` or `--model-manager` forces a path; with no NAME, pick from what that backend serves; bundles: `--profile`, `--detach`, `--print`, `--refresh`, `--no-update-check`, `--no-weights`) — see [Serving backends](#serving-backends) |
 | `tt model check [PROMPT]` | Send the served model a request suited to its task (chat, tool call, image, embedding); unknown options go into the request body (`--max-tokens 40`), `--print` shows the curl instead |
@@ -211,6 +211,30 @@ That installs tt-bio if it is missing, reserves the chips nothing else is holdin
 per-residue pLDDT — edit the sequence and re-run. JupyterLab and py3Dmol are installed into
 tt-bio's own environment, so a cell can import `tt_bio` and render a fold from one
 interpreter. An existing `start-here.ipynb` is never overwritten.
+
+**They are in `tt model list` too.** Somebody who runs `tt model list` to find out what this
+machine can do should not have to already know that `tt bio` exists, so the biomolecular
+models are rows there beside the served ones, marked `tt-bio` in the source column:
+
+```console
+$ tt model list --type protein-structure
+┃ name          ┃ source ┃ engine ┃ serving profiles ┃ weights  ┃
+│ boltz2        │ tt-bio │ tt-bio │ p100, p150       │ ✓ 5.7 GB │
+│ esmfold2-fast │ tt-bio │ tt-bio │ p100, p150       │ ✓ 1.1 GB │
+```
+
+`tt model list --bio` lists only them. Their kinds are `protein-structure`, `protein-design`,
+`binding-affinity` and `protein-embedding`, so `--type embedding` still means a text-embedding
+model to serve and never a protein language model.
+
+They are not served models, so `tt serve boltz2` says so rather than trying, and names the
+`tt bio` command instead; the profiles column holds the same board tags it does for every
+other row, read here as where the command runs rather than where a server would. `tt model
+info boltz2` says what it does, which boards, whether its weights are here, and the command
+that runs it. `tt model pull boltz2` fetches those weights by running `tt bio weights --download`,
+which puts them where tt-bio looks and brings what else the model needs — a plain Hugging Face
+download would do neither. What a row promises, how "the weights are here" is decided, and
+where the bring-up code should live are in [docs/bio-models.md](/docs/bio-models.md).
 
 Options `tt` does not read are passed straight through, so every tt-bio flag works here the day
 upstream ships it. `tt bio <command> --help` is answered the same way: it asks the installed

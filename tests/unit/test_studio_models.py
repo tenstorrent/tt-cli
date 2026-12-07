@@ -21,7 +21,7 @@ SMALL_SUPPORT = DATA / "model_support_small.json"
 
 
 @pytest.fixture
-def small_support(monkeypatch):
+def small_support(monkeypatch, served_catalog_only):
     monkeypatch.setenv("TT_MODEL_SUPPORT_PATH", str(SMALL_SUPPORT))
 
 
@@ -82,7 +82,9 @@ def test_the_support_list_wins_and_studio_is_kept_as_a_second_path(small_support
     tt-inference-server's models too, and `tt serve X --studio` has to be able
     to ask for that. inference-server is listed first, as the default."""
     catalog = ModelCatalog()
-    assert catalog.origin.endswith("model_support_small.json")
+    # `origin` names every source, so an unknown-model error can say where tt
+    # looked. The support list is one of them; it is no longer the last.
+    assert "model_support_small.json" in catalog.origin
     models = _by_name(catalog.list(cached_sizes={}))
     llama = models["Llama-3.1-8B-Instruct"]
     assert llama.backends == ["inference-server", "studio"]

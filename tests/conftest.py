@@ -799,3 +799,17 @@ def served():
     yield start
     for server in servers:
         server.shutdown()
+
+
+@pytest.fixture
+def served_catalog_only(monkeypatch):
+    """The model catalogue with its tt-bio entries dropped.
+
+    `tt model list` carries ten tt-bio models (`backends/bio/catalogue.py`) that
+    no support list produces and `tt serve` cannot start. A test pinning what the
+    *served* catalogue holds is not about them, and naming all ten in every such
+    assertion would make each one break the next time that table gains a row.
+
+    Tests that are about the tt-bio entries do not take this fixture.
+    """
+    monkeypatch.setattr("tenstorrent.backends.bio.catalogue.MODELS", ())
