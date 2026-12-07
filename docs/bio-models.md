@@ -20,6 +20,7 @@ shape all work on them with no second code path.
 | --- | --- |
 | `name` | exactly what `tt bio … --model` takes (`boltz2`, `esmc-600m`) |
 | `source` | `tt-bio` — not tt-inference-server, not TT-Studio |
+| `model_type` | `protein-structure`, `protein-design`, `binding-affinity` or `protein-embedding`. Never a bare `embedding`, `structure` or `design`: `--type embedding` is how somebody finds a text-embedding model to serve, and the other two say nothing outside biology. `tt model list --bio` lists every one of them without knowing the names |
 | `engines` | `tt-bio`: a host process, not vLLM and not a container |
 | `backends` | `["tt-bio"]`, which is what `tt serve` reads to refuse |
 | devices | every board `tt` can detect except `e150`: tt-bio runs on Blackhole and Wormhole, not Grayskull |

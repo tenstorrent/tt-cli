@@ -117,7 +117,7 @@ SEQUENCE_INPUT = (
 MODELS = (
     BioModel(
         name="boltz2",
-        model_type="structure",
+        model_type="protein-structure",
         hf_repo="moritztng/boltz-2",
         summary="Boltz-2: structure prediction with optional binding affinity.",
         command="tt bio predict <input.yaml> --model boltz2",
@@ -130,7 +130,7 @@ MODELS = (
     ),
     BioModel(
         name="boltzgen",
-        model_type="design",
+        model_type="protein-design",
         hf_repo="moritztng/boltzgen",
         summary="BoltzGen: design binders against a target.",
         command="tt bio design <binder.yaml> --model boltzgen",
@@ -147,7 +147,7 @@ MODELS = (
     ),
     BioModel(
         name="esmfold2-fast",
-        model_type="structure",
+        model_type="protein-structure",
         hf_repo="biohub/ESMFold2-Fast",
         summary="ESMFold2-Fast: single-sequence folding, no MSA to search.",
         command="tt bio predict <input.yaml> --model esmfold2-fast",
@@ -157,7 +157,7 @@ MODELS = (
     ),
     BioModel(
         name="nesso1",
-        model_type="affinity",
+        model_type="binding-affinity",
         hf_repo="recursionpharma/nesso",
         summary="Nesso-1: protein-ligand binding affinity without folding.",
         command="tt bio affinity <ligands/>",
@@ -168,7 +168,7 @@ MODELS = (
     ),
     BioModel(
         name="esmc-300m",
-        model_type="embedding",
+        model_type="protein-embedding",
         hf_repo="biohub/esmc-300m-2024-12",
         summary="ESMC 300M: protein language-model embeddings.",
         command="tt bio embed <input.fasta> --model esmc-300m",
@@ -176,7 +176,7 @@ MODELS = (
     ),
     BioModel(
         name="esmc-600m",
-        model_type="embedding",
+        model_type="protein-embedding",
         hf_repo="biohub/esmc-600m-2024-12",
         summary="ESMC 600M: protein language-model embeddings (the default).",
         command="tt bio embed <input.fasta> --model esmc-600m",
@@ -184,7 +184,7 @@ MODELS = (
     ),
     BioModel(
         name="esmc-6b",
-        model_type="embedding",
+        model_type="protein-embedding",
         hf_repo="biohub/ESMC-6B",
         summary="ESMC 6B: the largest ESMC, and what ESMFold2 reads sequences with.",
         command="tt bio embed <input.fasta> --model esmc-6b",
@@ -192,7 +192,7 @@ MODELS = (
     ),
     BioModel(
         name="saprot-35m",
-        model_type="embedding",
+        model_type="protein-embedding",
         hf_repo="westlake-repl/SaProt_35M_AF2",
         summary="SaProt 35M: structure-aware embeddings and variant-effect scoring.",
         command="tt bio saprot <input> --model saprot-35m",
@@ -200,7 +200,7 @@ MODELS = (
     ),
     BioModel(
         name="saprot-650m",
-        model_type="embedding",
+        model_type="protein-embedding",
         hf_repo="westlake-repl/SaProt_650M_AF2",
         summary="SaProt 650M: structure-aware embeddings (the default).",
         command="tt bio saprot <input> --model saprot-650m",
@@ -208,7 +208,7 @@ MODELS = (
     ),
     BioModel(
         name="saprot-1.3b",
-        model_type="embedding",
+        model_type="protein-embedding",
         hf_repo="westlake-repl/SaProt_1.3B_AF2",
         summary="SaProt 1.3B: the largest SaProt.",
         command="tt bio saprot <input> --model saprot-1.3b",

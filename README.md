@@ -217,11 +217,15 @@ machine can do should not have to already know that `tt bio` exists, so the biom
 models are rows there beside the served ones, marked `tt-bio` in the source column:
 
 ```console
-$ tt model list --type structure
+$ tt model list --type protein-structure
 ┃ name          ┃ source ┃ engine ┃ serving profiles ┃ weights  ┃
 │ boltz2        │ tt-bio │ tt-bio │ p100, p150       │ ✓ 5.7 GB │
 │ esmfold2-fast │ tt-bio │ tt-bio │ p100, p150       │ ✓ 1.1 GB │
 ```
+
+`tt model list --bio` lists only them. Their kinds are `protein-structure`, `protein-design`,
+`binding-affinity` and `protein-embedding`, so `--type embedding` still means a text-embedding
+model to serve and never a protein language model.
 
 They are not served models, so `tt serve boltz2` says so rather than trying, and names the
 `tt bio` command instead; the profiles column holds the same board tags it does for every

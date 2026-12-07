@@ -87,9 +87,63 @@ def test_grayskull_does_not_see_them(runner):
 
 
 def test_the_kinds_they_are_filed_under_are_filterable(runner):
-    result = runner.invoke(app, ["model", "list", "--all", "--type", "structure", "--json"])
+    result = runner.invoke(
+        app, ["model", "list", "--all", "--type", "protein-structure", "--json"]
+    )
     assert result.exit_code == 0, result.output
     assert set(_names(result)) == {"boltz2", "esmfold2-fast"}
+
+
+def test_every_kind_names_its_field(runner):
+    """`embedding`, `structure` and `design` mean something else, or nothing, to a
+    reader who is here to serve a model. Each tt-bio kind says protein or binding."""
+    assert {m.model_type for m in bio.MODELS} == {
+        "protein-structure",
+        "protein-design",
+        "binding-affinity",
+        "protein-embedding",
+    }
+
+
+def test_a_served_kind_does_not_return_them(runner):
+    """`--type embedding` is how somebody finds a text-embedding model to serve.
+    A protein language model in that answer is one `tt serve` would refuse."""
+    result = runner.invoke(app, ["model", "list", "--all", "--type", "embedding", "--json"])
+    assert result.exit_code == 0, result.output
+    assert not set(_names(result)) & set(bio.BY_NAME)
+
+
+@pytest.mark.parametrize("spelling", ["protein_embedding", "Protein-Embedding"])
+def test_a_kind_matches_however_it_is_spelled(runner, spelling):
+    result = runner.invoke(app, ["model", "list", "--all", "--type", spelling, "--json"])
+    assert result.exit_code == 0, result.output
+    assert "esmc-600m" in _names(result)
+
+
+def test_bio_lists_them_and_nothing_else(runner, monkeypatch):
+    def boom(**kw):  # pragma: no cover - the Hub must not be reached
+        raise AssertionError("the Hub was queried under --bio")
+
+    monkeypatch.setattr("tenstorrent.modelhub.bundles.search_community", boom)
+    result = runner.invoke(app, ["model", "list", "--all", "--bio", "--json"])
+    assert result.exit_code == 0, result.output
+    assert set(_names(result)) == set(bio.BY_NAME)
+    assert json.loads(result.output)["scope"] == "bio"
+
+
+def test_bio_narrows_with_the_other_filters(runner):
+    result = runner.invoke(
+        app, ["model", "list", "--all", "--bio", "--type", "protein-design", "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    assert _names(result) == ["boltzgen"]
+
+
+@pytest.mark.parametrize("other", ["--community", "--include-unverified"])
+def test_bio_refuses_the_community_flags(runner, other):
+    result = runner.invoke(app, ["model", "list", "--bio", other])
+    assert result.exit_code == ExitCode.USAGE
+    assert "--bio" in result.output and other in " ".join(result.output.split())
 
 
 def test_the_table_says_they_are_not_served(runner):
