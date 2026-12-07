@@ -728,48 +728,78 @@ def _grant_training(
     return [*args, *_chip_argv("train", chosen)], {GRANT_ENV: _listed(chosen)}
 
 
+def _and(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
+
+
 def _held_by_the_controller(
     appctx: AppContext, err: TTError, command: str | None, args: list[str]
 ) -> None:
-    """Say so when the chips a run could not have belong to controllers `tt serve`
+    """Say so when chips a run could not have belong to controllers `tt serve`
     started. A controller holds tt-bio's lease like any run, but it does not end
     by itself, and unlike any run it will take this one's work."""
     from ..backends.bio import serving
 
     held = set(err.details.get("held") or [])
     holders = [c for c in serving.all_running(appctx.paths) if held & set(c.chips)]
-    if not held or not held <= {chip for c in holders for chip in c.chips}:
+    if not holders:
         return
-    names = " and ".join(f"`tt serve {c.model}`" for c in holders)
+    theirs = sorted(held & {chip for c in holders for chip in c.chips})
     one = len(holders) == 1
+    started = _and([f"`tt serve {c.model}`" for c in holders])
+    stop = (
+        f"`tt model stop {holders[0].model}` stops it and frees them."
+        if one
+        else "`tt model stop <name>` stops one and frees its chips."
+    )
+    # Which URL takes the work: the only one, or each with the name it has.
+    where = (
+        f"`--controller {holders[0].url}`"
+        if one
+        else "`--controller <url>` with one of "
+        + _and([f"{c.url} ({c.model})" for c in holders])
+    )
+    takes_work = command == "controller" or (
+        command in catalogue.CONTROLLER_VERBS and not _flag_value(args, "--controller")
+    )
+    err.details["controller"] = holders[0].url
+    err.details["controllers"] = [c.url for c in holders]
+    if set(theirs) != held:
+        # Something else has the rest (a served container, a plain run), and what
+        # is already said about those stands. Add what is different about these.
+        chips_ = f"Chip{'s' if len(theirs) != 1 else ''} {_listed(theirs)}"
+        extra = (
+            f"{chips_} {'are' if len(theirs) != 1 else 'is'} held by tt-bio's "
+            f"controller{'' if one else 's'} ({started}), which "
+            f"{'does' if one else 'do'} not end by "
+            f"{'itself' if one else 'themselves'}: {stop}"
+        )
+        if takes_work:
+            extra += (
+                f" A controller takes work for any tt-bio model: add {where} to the "
+                "`tt bio` command."
+            )
+        err.next_step = f"{err.next_step or ''} {extra}".strip()
+        return
     err.what = (
         f"{_sentence(_in_use(sorted(held)))[:-1]} by tt-bio's "
-        f"controller{'' if one else 's'}, which {names} started."
+        f"controller{'' if one else 's'}, which {started} started."
     )
     err.why = (
         f"A controller keeps its chips open until it is stopped, so "
         f"{'another server' if command == 'controller' else 'a run that opens a chip itself'} "
         "cannot have one of them."
     )
-    stop = (
-        f"`tt model stop {holders[0].model}` stops it and frees them."
-        if one
-        else "`tt model stop <name>` stops one and frees its chips."
-    )
-    urls = " or ".join(c.url for c in holders)
     if command == "controller":
-        # `tt serve` for another model: the one that is up will run its jobs too.
+        # `tt serve` for another model: one that is up will run its jobs too.
         err.next_step = (
             f"{stop[0].upper()}{stop[1:]} Or use what is running: a controller takes "
-            f"work for any tt-bio model, so add `--controller {urls}` to the "
-            "`tt bio` command."
+            f"work for any tt-bio model, so add {where} to the `tt bio` command."
         )
-    elif command in catalogue.CONTROLLER_VERBS and not _flag_value(args, "--controller"):
-        err.next_step = f"Send this run to it by adding `--controller {urls}`. Or {stop}"
+    elif takes_work:
+        err.next_step = f"Send this run to it by adding {where}. Or {stop}"
     else:
         err.next_step = stop[0].upper() + stop[1:]
-    err.details["controller"] = holders[0].url
-    err.details["controllers"] = [c.url for c in holders]
 
 
 def _grant(

@@ -304,6 +304,47 @@ def test_a_second_model_with_no_chip_left_is_pointed_at_the_first(
     assert [c.model for c in serving.all_running(paths)] == ["boltz2"]
 
 
+def test_several_controllers_holding_every_chip_are_each_named(
+    runner, box, paths, monkeypatch
+):
+    first, second, _ = _two(runner, box, paths, monkeypatch)
+    monkeypatch.setattr("tenstorrent.commands.bio.chips.free", lambda *a, **kw: [1, 3])
+    monkeypatch.setattr(
+        "tenstorrent.commands.bio.chips.leased", lambda held, *a, **kw: set(held)
+    )
+    result = runner.invoke(app, ["bio", "predict", "prot.yaml", "--device_ids", "0,2"])
+    assert result.exit_code == ExitCode.TOOL_FAILED, result.output
+    said = _said(result)
+    assert "by tt-bio's controllers, which `tt serve boltz2` and `tt serve esmc-600m` started" in said
+    assert (
+        f"`--controller <url>` with one of {first.url} (boltz2) and {second.url} (esmc-600m)"
+        in said
+    )
+    assert "`tt model stop <name>` stops one and frees its chips" in said
+
+
+def test_chips_held_by_a_container_and_a_controller_say_both(
+    runner, box, paths, monkeypatch, bio_docker, bio_container_on
+):
+    """A served LLM on one chip and a controller on another. What is said about
+    the container stands; the controller is not "a run that frees its chips when
+    it ends", so that is added."""
+    _serve(runner, box)
+    first = _one(paths)
+    bio_docker(bio_container_on(1))
+    monkeypatch.setattr("tenstorrent.commands.bio.chips.free", lambda *a, **kw: [])
+    monkeypatch.setattr(
+        "tenstorrent.commands.bio.chips.leased", lambda held, *a, **kw: {0} & set(held)
+    )
+    result = runner.invoke(app, ["serve", "esmc-600m", "--", "--device_ids", "0,1"])
+    assert result.exit_code == ExitCode.TOOL_FAILED, result.output
+    said = _said(result)
+    assert "by a running container" in said
+    assert "Chip 0 is held by tt-bio's controller (`tt serve boltz2`)" in said
+    assert "which does not end by itself" in said
+    assert f"`--controller {first.url}`" in said
+
+
 def test_a_port_another_model_has_is_refused(runner, box, paths):
     _serve(runner, box)
     result = runner.invoke(app, ["serve", "esmc-600m", "--port", str(box)])
