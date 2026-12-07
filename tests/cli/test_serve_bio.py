@@ -528,11 +528,68 @@ def test_tt_bio_is_never_asked_about_options_first(runner, box, paths, bio_bin):
     assert "--new-in-a-later-tt-bio" in started
 
 
-def test_a_dry_run_runs_nothing(runner, box, bio_bin, monkeypatch):
+def test_a_dry_run_asks_tt_bio_and_gives_the_same_error(runner, box, paths, bio_bin, monkeypatch):
+    """A dry run starts nothing that could refuse an option, so it is the one
+    place tt asks. The card is the one a real serve gives."""
     monkeypatch.setenv("FAKE_TT_BIO_UNKNOWN", "--max-model-len")
     result = _serve(runner, box, "--dry-run", "--max-model-len", "4096")
+    assert result.exit_code == ExitCode.USAGE, result.output
+    said = _said(result)
+    for phrase in (
+        "tt-bio's controller did not accept its options: No such option '--max-model-len'.",
+        "Nothing was started",
+        "Drop or correct the option",
+        "`tt bio controller --help`",
+    ):
+        assert phrase in said, phrase
+    assert _calls(bio_bin) == [["controller", "--help", "--max-model-len", "4096"]]
+    assert serving.running(paths) is None
+
+
+def test_a_dry_run_says_the_options_were_accepted(runner, box, bio_bin):
+    result = _serve(runner, box, "--dry-run", "--", "--lease-s", "30")
+    assert result.exit_code == 0, result.output
+    assert "accepted by the installed tt-bio" in _said(result)
+    assert _calls(bio_bin) == [["controller", "--help", "--lease-s", "30"]]
+
+
+def test_a_dry_run_with_nothing_passed_through_asks_nothing(runner, box, bio_bin):
+    result = _serve(runner, box, "--dry-run", "--device", "p300")
     assert result.exit_code == 0, result.output
     assert _calls(bio_bin) == []
+    assert "controller options" not in _said(result)
+
+
+def test_a_dry_run_without_tt_bio_says_it_did_not_check(runner, box, bio_bin, monkeypatch):
+    """It installs nothing, so it cannot ask; it must not read as a pass."""
+    from tenstorrent.errors import TTError
+    from tenstorrent.tools.registry import ToolRegistry
+
+    def absent(self, name):
+        raise TTError("tt-bio is not installed.")
+
+    monkeypatch.setattr(ToolRegistry, "resolve", absent)
+    result = _serve(runner, box, "--dry-run", "--", "--bogus")
+    assert result.exit_code == 0, result.output
+    assert "not checked: tt-bio is not installed yet" in _said(result)
+    assert _calls(bio_bin) == []
+
+
+def test_only_a_usage_error_is_an_answer_about_the_options(tmp_path):
+    def tt_bio(body: str):
+        script = tmp_path / "tt-bio"
+        script.write_text("#!/bin/sh\n" + body)
+        script.chmod(0o755)
+        return script
+
+    usage = "echo \"Error: Option '--lease-s' requires an argument.\" >&2; exit 2\n"
+    assert serving.dry_run_refusal(tt_bio(usage), ["--lease-s"]) == (
+        "Option '--lease-s' requires an argument."
+    )
+    assert serving.dry_run_refusal(tt_bio("exit 0\n"), ["--debug"]) is None
+    # A tt-bio that crashes has said nothing about the options.
+    assert serving.dry_run_refusal(tt_bio("echo 'Error: boom' >&2; exit 1\n"), ["x"]) is None
+    assert serving.dry_run_refusal(tmp_path / "missing", ["x"]) is None
 
 
 def test_another_failure_with_the_same_status_keeps_its_own_message(tmp_path):

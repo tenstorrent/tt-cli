@@ -232,18 +232,70 @@ def _log_tail(path: Path) -> str:
 _USAGE_STATUS = 2
 
 
-def _usage_error(path: Path) -> str | None:
-    """The `Error:` line of a usage error in the controller's output, if any."""
-    try:
-        lines = path.read_text(errors="replace").splitlines()
-    except OSError:
-        return None
+def _error_line(text: str) -> str | None:
+    """The `Error:` line of click's usage error in `text`, if there is one."""
     errors = [
         line.split("Error:", 1)[1].strip()
-        for line in lines
+        for line in text.splitlines()
         if line.lstrip().startswith("Error:")
     ]
     return errors[-1] if errors else None
+
+
+def _usage_error(path: Path) -> str | None:
+    """The `Error:` line of a usage error in the controller's output, if any."""
+    try:
+        return _error_line(path.read_text(errors="replace"))
+    except OSError:
+        return None
+
+
+def options_refused(said: str, *, started: bool, details: dict | None = None) -> TTError:
+    """The one error for options the controller will not take: the same card
+    whether the controller refused them on start or a dry run asked first."""
+    outcome = (
+        "which refused it and exited before it opened a chip."
+        if started
+        else "which refuses it. Nothing was started."
+    )
+    return TTError(
+        f"tt-bio's controller did not accept its options: {said}",
+        why="For a tt-bio model, anything `tt serve` does not recognize is passed to "
+        f"tt-bio's controller, {outcome} Options for an LLM server (vLLM's, a "
+        "bundle's) have nothing to configure here.",
+        next_step="Drop or correct the option and run it again. "
+        "`tt bio controller --help` lists what the controller takes; "
+        "`--device` and `--port` are `tt serve`'s own.",
+        exit_code=ExitCode.USAGE,
+        reason="serve.bio.unknown_option",
+        details={"tt_bio_said": said, **(details or {})},
+    )
+
+
+def dry_run_refusal(binary: Path, args: list[str], *, timeout_s: float = 60.0) -> str | None:
+    """What tt-bio says is wrong with `args` as controller options, or None.
+
+    For `tt serve --dry-run` only: a real serve asks nothing and lets the
+    controller refuse on start, because this costs a couple of seconds of
+    importing tt-bio. `tt-bio controller --help <args>` parses the whole line
+    before it answers, so a wrong option is click's usage error (exit 2) and
+    nothing is started; `--help` goes first, where no option can take it as a
+    value. Anything other than a usage error is not an answer about the options.
+    """
+    try:
+        asked = subprocess.run(
+            [str(binary), "controller", "--help", *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if asked.returncode != _USAGE_STATUS:
+        return None
+    return _error_line(asked.stderr + asked.stdout)
 
 
 def _group_alive(pgid: int) -> bool:
@@ -339,18 +391,8 @@ def start(
                 # Its own argument parser turned the line down, before a worker
                 # was started or a chip opened. tt keeps no list of its options
                 # to check against first, so this is where a wrong one is caught.
-                raise TTError(
-                    f"tt-bio's controller did not accept its options: {said}",
-                    why="For a tt-bio model, anything `tt serve` does not recognize "
-                    "is passed to tt-bio's controller, which refused it and exited "
-                    "before it opened a chip. Options for an LLM server (vLLM's, a "
-                    "bundle's) have nothing to configure here.",
-                    next_step="Drop or correct the option and run it again. "
-                    "`tt bio controller --help` lists what the controller takes; "
-                    "`--device` and `--port` are `tt serve`'s own.",
-                    exit_code=ExitCode.USAGE,
-                    reason="serve.bio.unknown_option",
-                    details={"tt_bio_said": said, "status": code, "log": str(log)},
+                raise options_refused(
+                    said, started=True, details={"status": code, "log": str(log)}
                 )
             raise TTError(
                 "tt-bio's controller stopped before it was ready.",

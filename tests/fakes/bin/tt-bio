@@ -46,7 +46,8 @@ FAKE_TT_BIO_SERVE makes `controller` a real listener on 127.0.0.1 that answers
 
 FAKE_TT_BIO_UNKNOWN names an option the controller does not have, the way a vLLM
 option passed through `tt serve` is one: the controller prints click's usage
-error and exits 2 without listening.
+error and exits 2 without listening, and so does `controller --help` with it on
+the line, which is how `tt serve --dry-run` asks.
 
 FAKE_TT_BIO_LACKS names a command this tt-bio does not have (an older release).
 FAKE_TT_BIO_HELP=broken makes it fail to start (exit 1, a traceback), =empty makes
@@ -394,6 +395,9 @@ def help_text(argv: list[str]) -> tuple[int, str, str]:
     bad = unknown_chip_option(argv)
     if bad is not None:
         return usage_error(command, f"No such option: {bad}")
+    foreign = os.environ.get("FAKE_TT_BIO_UNKNOWN")
+    if foreign and foreign in argv:
+        return usage_error(command, f"No such option '{foreign}'.")
     if "--help-all" in argv and command != "train":
         return usage_error(command, "No such option: --help-all")
     text = COMMAND_HELP.format(command=command, summary=COMMANDS[command]) + width

@@ -139,6 +139,12 @@ reports that on the terminal in tt-bio's words, with what to do next (drop or
 correct it; `tt bio controller --help` lists what it takes). So nothing here goes
 stale when the tt-bio pin moves, and a serve with good options pays nothing.
 
+`--dry-run` is the exception, because it starts nothing that could refuse an
+option: when options are passed through, it asks the installed tt-bio
+(`tt-bio controller --help <options>`, about two seconds, nothing started) and
+gives the same error. On a box where tt-bio is not installed yet it cannot ask,
+and the plan says the options were not checked.
+
 ## What it is not
 
 **Not an OpenAI-compatible endpoint.** `tt serve boltz2` does serve the model, but

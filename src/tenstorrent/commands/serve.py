@@ -776,11 +776,29 @@ def _serve_with_bio(
         wanted, defaulted = 1, True
     else:
         defaulted = False
+    # What the caller typed for the controller, before tt adds a chip count to it.
+    passed = list(extra_args)
     if wanted is not None:
         # A count in tt-bio's own spelling. `_grant` turns it into the first that
         # many free chips, by id, exactly as it does for `tt bio controller`.
         extra_args = [*extra_args, "--num_devices", str(wanted)]
     if dry_run:
+        # A dry run is the one place tt asks tt-bio about the options, since it
+        # starts nothing that could refuse them. It installs nothing either, so
+        # a box without tt-bio yet gets a plan that says they were not checked.
+        options_checked = None
+        if passed:
+            try:
+                installed = appctx.registry.resolve(bio_cmd.TOOL)
+            except TTError:
+                installed = None
+            options_checked = installed is not None
+            if installed is not None:
+                said = serving.dry_run_refusal(installed, passed)
+                if said is not None:
+                    raise serving.options_refused(
+                        said, started=False, details={"options": passed}
+                    )
         url = current.url if current else f"http://{serving.HOST}:{port}"
         appctx.output.emit(
             {
@@ -792,6 +810,7 @@ def _serve_with_bio(
                 "device": device,
                 "chip_count": wanted,
                 "argv": ["tt-bio", "controller", "--port", str(port), *extra_args],
+                "options_checked": options_checked,
                 "submit": bio.submit_command(model, url),
             },
             renderer=_plan_renderer,
@@ -910,6 +929,15 @@ def _plan_renderer(plan: dict) -> Group:
             if plan.get("chip_count")
             else "[dim]named by the controller options below[/dim]",
         )
+        if plan.get("options_checked") is not None:
+            table.add_row(
+                "controller options",
+                "accepted by the installed tt-bio"
+                if plan["options_checked"]
+                else "not checked: tt-bio is not installed yet, and a dry run "
+                "installs nothing. The first `tt serve` installs it, and reports "
+                "an option the controller refuses.",
+            )
         table.add_row("send it work", plan["submit"])
     elif plan.get("backend") == "tt-model":
         table.add_row("backend", "tt-model (bundle)")
