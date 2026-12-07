@@ -43,10 +43,10 @@ the end of this section). The code is
 
 ```console
 $ tt serve boltz2
-✓ Chips  0, 1, 2, 3
+✓ Chips  0
 ✓ Resolving tt-bio
-✓ Starting tt-bio's controller  4 of 4 workers ready
-boltz2 is served by tt-bio's controller at http://127.0.0.1:8765 on chips 0, 1, 2, 3.
+✓ Starting tt-bio's controller  1 of 1 workers ready
+boltz2 is served by tt-bio's controller at http://127.0.0.1:8765 on chip 0.
 Send it work with:
   tt bio predict <input.yaml> --model boltz2 --controller http://127.0.0.1:8765
 ```
@@ -59,9 +59,15 @@ What that is, and how it differs from every other served model:
 | endpoint | OpenAI-compatible, `/v1` | tt-bio's job protocol on 127.0.0.1 only, no authentication |
 | client | anything; `tt launch` | `tt bio predict\|embed\|saprot --controller URL` |
 | which model | the one named | any tt-bio model; each chip keeps the last one it ran loaded |
-| chips | `--device`: a board configuration | every free chip; `--device` sizes it the same way; `-- --device_ids 0,1` names them |
+| chips | `--device`: a board configuration; one chip by default on a multi-chip box | one free chip by default; `--device` sizes it the same way; `-- --device_ids 0,1` names them |
 | `tt model ps` | a row with a container | a row with backend `tt-bio` and no container |
 | `tt model stop` | stops the container | stops the controller and its workers; any tt-bio name finds it |
+
+With no option it serves on one free chip. That is where a catalogue model lands on
+a multi-chip box, and it is not tt-bio's own default: `tt-bio controller` by itself
+opens every chip on the machine, which on a shared box leaves nothing for the next
+`tt serve`. More chips are asked for, and each is a worker that takes jobs in
+parallel.
 
 `--device` means what it means for every other model, a board configuration, and
 tt picks the chips: `--device p150` is one free chip, `p300` two, `p300x2` four. A

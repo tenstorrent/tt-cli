@@ -70,24 +70,35 @@ def _serve(runner, port, *args):
 
 
 # -- starting it ------------------------------------------------------------------------
-def test_serve_starts_the_controller_on_every_free_chip(runner, box, paths, bio_bin):
+def test_serve_starts_the_controller_on_one_free_chip(runner, box, paths, bio_bin):
+    """One chip unless asked for more, as a catalogue model gets on a multi-chip
+    box. tt-bio's own default is every chip on the machine."""
     result = _serve(runner, box)
     assert result.exit_code == 0, result.output
     controller = serving.running(paths)
     assert controller is not None and controller.model == "boltz2"
-    assert controller.chips == [0, 1, 2, 3]
+    assert controller.chips == [0]
     assert serving.healthy(controller.url)
-    # What tt-bio was handed: tt's port, the chips in the controller's own spelling,
-    # and the grant that keeps it on them.
+    # What tt-bio was handed: tt's port, the chip named in the controller's own
+    # spelling (tt-bio reads a bare count as the first N chips, held or not), and
+    # the grant that keeps it there.
     call = [json.loads(line) for line in bio_bin.read_text().splitlines()][-1]
-    assert call["argv"] == ["controller", "--port", str(box), "--device_ids", "0,1,2,3"]
-    assert call["lease_cards"] == "0,1,2,3"
+    assert call["argv"][:3] == ["controller", "--port", str(box)]
+    assert call["argv"][-2:] == ["--device_ids", "0"]
+    assert call["lease_cards"] == "0"
+
+
+def test_the_one_chip_is_a_free_one(runner, box, paths, bio_docker, bio_container_on):
+    bio_docker(bio_container_on(0))
+    result = _serve(runner, box)
+    assert result.exit_code == 0, result.output
+    assert serving.running(paths).chips == [1]
 
 
 def test_serve_says_how_to_send_it_work(runner, box):
     said = _said(_serve(runner, box))
     url = f"http://127.0.0.1:{box}"
-    assert f"boltz2 is served by tt-bio's controller at {url} on chips 0, 1, 2, 3" in said
+    assert f"boltz2 is served by tt-bio's controller at {url} on chip 0." in said
     assert f"tt bio predict <input.yaml> --model boltz2 --controller {url}" in said
     assert "tt model stop boltz2" in said
 
@@ -170,6 +181,11 @@ def test_dry_run_says_how_many_chips_a_device_is(runner, box):
     assert "2 free chips, tt's choice (--device p300)" in said
 
 
+def test_dry_run_says_the_default_is_one_chip_and_how_to_get_more(runner, box):
+    said = _said(_serve(runner, box, "--dry-run"))
+    assert "one free chip, tt's choice (--device p300x2 for more" in said
+
+
 def test_a_held_chip_is_refused_before_anything_starts(
     runner, box, paths, bio_docker, bio_container_on
 ):
@@ -186,7 +202,7 @@ def test_json_carries_the_endpoint_and_the_command(runner, box):
     payload = json.loads(result.stdout)
     assert payload["backend"] == "tt-bio"
     assert payload["url"] == f"http://127.0.0.1:{box}"
-    assert payload["chips"] == [0, 1, 2, 3]
+    assert payload["chips"] == [0]
     assert payload["already_running"] is False
     assert payload["submit"].startswith("tt bio embed <input.fasta> --model esmc-600m --controller")
 
@@ -259,7 +275,7 @@ def test_every_other_model_is_served(box):
 def test_a_design_run_is_not_pointed_at_the_controller(runner, box, paths, monkeypatch):
     """`design` has a `--controller` option and fails through it, so the way out
     offered is stopping the controller, not adding the option."""
-    _serve(runner, box)
+    _serve(runner, box, "--device", "p300x2")
     monkeypatch.setattr("tenstorrent.commands.bio.chips.free", lambda *a, **kw: [])
     monkeypatch.setattr(
         "tenstorrent.commands.bio.chips.leased", lambda held, *a, **kw: set(held)
@@ -321,7 +337,7 @@ def test_a_controller_missing_a_worker_is_stopped_not_left_half_up(
     """Three of four chips open is not the server that was asked for."""
     monkeypatch.setenv("FAKE_TT_BIO_SERVE", "3")
     monkeypatch.setattr(serving, "READY_TIMEOUT_S", 1.5)
-    result = _serve(runner, box)
+    result = _serve(runner, box, "--device", "p300x2")
     assert result.exit_code == ExitCode.TOOL_FAILED
     assert "3 of 4 workers had opened their chip" in _said(result)
     assert serving.running(paths) is None
@@ -357,9 +373,7 @@ def test_stop_takes_it_down_and_frees_the_port(runner, box, paths, fake_docker):
     pid = serving.running(paths).pid
     result = runner.invoke(app, ["model", "stop", "boltz2"])
     assert result.exit_code == 0, result.output
-    assert f"Stopped tt-bio's controller on port {box}; chips 0, 1, 2, 3 are free." in _said(
-        result
-    )
+    assert f"Stopped tt-bio's controller on port {box}; chip 0 is free." in _said(result)
     assert serving.running(paths) is None
     assert not serving.port_in_use(box)
     with pytest.raises(ProcessLookupError):
@@ -423,7 +437,7 @@ def test_a_run_that_wants_its_chips_is_pointed_at_it(runner, box, paths, monkeyp
     """The controller holds tt-bio's lease like any run, but it does not end, and it
     will take the work. "Another tt-bio run frees its chips when it ends" is the
     wrong thing to say about it."""
-    _serve(runner, box)
+    _serve(runner, box, "--device", "p300x2")
     controller = serving.running(paths)
     # What the chip check reads once the controller's workers hold their leases.
     monkeypatch.setattr("tenstorrent.commands.bio.chips.free", lambda *a, **kw: [])
@@ -442,4 +456,4 @@ def test_status_shows_it_only_when_there_is_one(runner, box):
     assert "controller" not in runner.invoke(app, ["bio", "status"]).output
     _serve(runner, box)
     said = _said(runner.invoke(app, ["bio", "status"]))
-    assert f"http://127.0.0.1:{box}, chips 0, 1, 2, 3 (`tt serve boltz2`)" in said
+    assert f"http://127.0.0.1:{box}, chips 0 (`tt serve boltz2`)" in said
