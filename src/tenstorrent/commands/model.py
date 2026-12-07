@@ -140,8 +140,7 @@ def _validate_hardware(hardware: str) -> str:
 
 _MODEL_CAPTION = (
     "source: tt-inference-server/tt-studio catalog vs. HuggingFace/local community "
-    "vs. `tt bio`; tt-bio rows run under `tt bio`, not `tt serve`, and their "
-    "profiles column is the same board tags read as where the command runs. "
+    "vs. tt-bio. "
     "profiles: smallest board/mesh tag per capability. "
     "`tt model list --help` for details."
 )
@@ -332,9 +331,10 @@ def list_models(
     asks for confirmation before it serves.
 
     Serving profiles are the smallest board or mesh each capability needs.
-    Serve any row with `tt serve <name>`, except a tt-bio row, which runs as a
-    command instead; `tt model info <name>` has details, and for a tt-bio model
-    the command that runs it. --bio lists only those, and their kinds say
+    Serve any row with `tt serve <name>`. For a tt-bio row that starts tt-bio's
+    controller, which the model's own `tt bio` command sends work to; the same
+    command also runs it with nothing served. `tt model info <name>` has
+    details, and for a tt-bio model the command that runs it. --bio lists only those, and their kinds say
     protein or binding so that `--type embedding` means a served text-embedding
     model and nothing else."""
     appctx = get_app_context(ctx)
@@ -572,10 +572,16 @@ def _info_renderer(payload: dict) -> RenderableType:
     table.add_row("via", ", ".join(m["backends"]))
     entry = bio.BY_NAME.get(m["name"]) if bio.BACKEND in m["backends"] else None
     if entry is not None:
-        # Not a shortcoming to report as one: this model is a host process. The
-        # command itself goes under the table, where it has the width to stay on
-        # one line and be copied.
-        servable = "no — it runs as a command, below"
+        # A host process either way. The command itself goes under the table,
+        # where it has the width to stay on one line and be copied.
+        if bio.served(entry):
+            servable = (
+                f"yes — `tt serve {m['name']}` starts tt-bio's controller; the "
+                "command below also runs it with nothing served"
+            )
+        else:
+            # Not a shortcoming to report as one.
+            servable = "no — it runs as a command, below"
     elif m["tt_model_id"] and "studio" in m["backends"]:
         servable = f"yes — `tt serve {m['name']}` (`--studio` deploys it with TT-Studio)"
     elif m["tt_model_id"]:
@@ -1180,6 +1186,17 @@ def stop_model(
                 ModelManagerBackend(
                     appctx.registry, appctx.runner, appctx.config, appctx.output
                 ).stop(_running_bundle_id(appctx, bundle), profile=profile)
+            elif bio.is_bio(model):
+                if profile is not None:
+                    raise TTError(
+                        f"--profile does not apply to {model.name}, a tt-bio model.",
+                        why="Profiles belong to tt-model bundles. A served tt-bio "
+                        "model is one tt-bio controller, so there is only one "
+                        "thing to stop.",
+                        next_step=f"Drop --profile: `tt model stop {model.name}`.",
+                        exit_code=ExitCode.USAGE,
+                    )
+                _stop_bio(appctx, model)
             elif studio_only(model) or _studio_is_serving(appctx, model):
                 # Deployed by studio, so studio stops it (and resets its chips).
                 StudioBackend(
@@ -1216,6 +1233,50 @@ def _stop_studio(appctx, *, names: list[str], profile: str | None) -> None:
         return f"Stopped TT-Studio ({models}{', and its services' if d['services_stopped'] else ''})."
 
     appctx.output.emit(result, renderer=render)
+
+
+def _stop_bio(appctx, model) -> None:
+    """Stop the controller `tt serve <model>` started, and only that one: another
+    tt-bio model served beside it has its own."""
+    from ..backends.bio import serving
+
+    controller = serving.running(appctx.paths, model.name)
+    if controller is None:
+        others = [c.model for c in serving.all_running(appctx.paths)]
+        appctx.output.emit(
+            {"model": model.name, "stopped": [], "still_served": others},
+            renderer=lambda d: f"Nothing running for {d['model']}."
+            + (
+                f" Still served by tt-bio: {', '.join(d['still_served'])}."
+                if d["still_served"]
+                else ""
+            ),
+        )
+        return
+    dropped = serving.jobs_running(controller.url)
+    serving.stop(appctx.paths, controller)
+    appctx.output.emit(
+        {
+            "model": model.name,
+            "stopped": [{"id": str(controller.pid), "name": "tt-bio controller"}],
+            "port": controller.port,
+            "chips": controller.chips,
+            "jobs_dropped": dropped,
+        },
+        renderer=lambda d: f"Stopped {d['model']}: tt-bio's controller on port {d['port']}"
+        + (
+            f"; chip{'s' if len(d['chips']) != 1 else ''} "
+            f"{', '.join(str(c) for c in d['chips'])} "
+            f"{'are' if len(d['chips']) != 1 else 'is'} free."
+            if d["chips"]
+            else "."
+        )
+        + (
+            f" {d['jobs_dropped']} job(s) were on a chip and did not finish."
+            if d["jobs_dropped"]
+            else ""
+        ),
+    )
 
 
 def _studio_is_serving(appctx, model) -> bool:
@@ -1318,6 +1379,8 @@ def logs_model(
     try:
         if bundle is not None:
             _logs_bundle(appctx, bundle, follow=follow, since=since, tail=tail, profile=profile)
+        elif bio.is_bio(model):
+            _logs_bio(appctx, model, follow=follow, since=since, tail=tail, profile=profile)
         else:
             _logs_catalog_model(
                 appctx, model, follow=follow, since=since, tail=tail, profile=profile
@@ -1325,6 +1388,50 @@ def logs_model(
     except KeyboardInterrupt:
         # Ctrl-C is how --follow ends; nothing went wrong.
         return
+
+
+def _logs_bio(appctx, model, *, follow: bool, since, tail, profile) -> None:
+    """tt-bio's controller writes to a file tt opened for it: print that."""
+    from ..backends.bio import serving
+
+    for flag, value in (("--since", since), ("--profile", profile)):
+        if value is not None:
+            raise TTError(
+                f"{flag} does not apply to a tt-bio model.",
+                why="Its server is tt-bio's controller, a host process whose output "
+                "is one plain file: no container to ask for a time range, and no "
+                "profiles.",
+                next_step=f"Drop {flag}; --tail and --follow work.",
+                exit_code=ExitCode.USAGE,
+            )
+    controller = serving.running(appctx.paths, model.name)
+    path = Path(controller.log) if controller else serving.last_log(appctx.paths, model.name)
+    if path is None or not path.is_file():
+        raise TTError(
+            f"No log for {model.name}.",
+            why="It is not being served, and no earlier serve of it has left a log "
+            "behind.",
+            next_step=f"`tt serve {model.name}` starts it.",
+            exit_code=ExitCode.ERROR,
+        )
+    if controller is None:
+        # Said on stderr, so the log itself is still all that is on stdout.
+        appctx.output.status(
+            f"{model.name} is not being served; this is what its last run wrote. "
+            f"`tt serve {model.name}` starts it."
+        )
+    with open(path, errors="replace") as log:
+        lines = log.read().splitlines()
+        for line in lines[-tail:] if tail else lines:
+            typer.echo(line)
+        while follow:
+            line = log.readline()
+            if line:
+                typer.echo(line.rstrip("\n"))
+            elif controller is None or serving.running(appctx.paths, model.name) is None:
+                return
+            else:
+                time.sleep(0.5)
 
 
 def _logs_bundle(appctx, bundle: str, *, follow: bool, since, tail, profile) -> None:
@@ -1550,8 +1657,36 @@ def rm_model(
             keep_cache=keep_cache, dry_run=dry_run, yes=yes,
         )
         return
+    if bio.is_bio(model):
+        _rm_bio(appctx, model, include_weights=include_weights)
+        return
     _rm_catalog_model(
         appctx, model, include_weights=include_weights, dry_run=dry_run, yes=yes
+    )
+
+
+def _rm_bio(appctx, model, *, include_weights: bool) -> None:
+    """Nothing of a tt-bio model is tt's to remove. There is no container, image or
+    volume, and its weights are in tt-bio's cache, shared between its models (the
+    chemical-component dictionary, a language model two of them read with), so
+    deleting one model's Hugging Face repo here would break another."""
+    if include_weights:
+        raise TTError(
+            f"`tt model rm --include-weights` does not remove {model.name}'s weights.",
+            why="It is a tt-bio model. tt-bio keeps its weights in its own cache, and "
+            "several models share files there, so tt-bio is what knows which are "
+            "safe to delete.",
+            next_step="`tt bio weights` lists what is on disk, and `tt bio weights "
+            f"--prune {model.name}` removes this model's (it asks first).",
+            exit_code=ExitCode.UNSUPPORTED,
+            reason="model.rm.bio_weights",
+        )
+    appctx.output.emit(
+        {"model": model.name, "artifacts": [], "weights_managed_by": "tt-bio"},
+        renderer=lambda d: f"Nothing to remove for {d['model']}: a tt-bio model has no "
+        "container, image or volume. Its weights are tt-bio's to manage — "
+        f"`tt bio weights` lists them, `tt bio weights --prune {d['model']}` removes "
+        "this model's.",
     )
 
 
@@ -1682,6 +1817,17 @@ def _bundle_only(appctx, name: str, verb: str, *, catalog_hint: str) -> str:
     """The bundle id for a verb that only exists for tt-model bundles. A catalog
     model gets told which tt command answers the same question instead."""
     model, bundle = _dispatch(appctx, name)
+    if bundle is None and bio.is_bio(model):
+        raise TTError(
+            f"`tt model {verb}` applies to tt-model bundles; {model.name} is a "
+            "tt-bio model.",
+            why="A tt-bio model has no bundle manifest: it is run by the tt-bio "
+            "tool, and served by tt-bio's controller.",
+            next_step=f"`tt model info {model.name}` shows where it runs and the "
+            f"command that runs it; `tt serve {model.name} --device <board>` sizes "
+            "the server, which is what a profile would have chosen.",
+            exit_code=ExitCode.USAGE,
+        )
     if bundle is None:
         raise TTError(
             f"`tt model {verb}` applies to tt-model bundles; {model.name} is a "
@@ -1773,6 +1919,16 @@ def _served_base_url(appctx, *, port: int | None, url: str | None) -> str:
     from .launch import _local_candidate_ports
 
     ports = sorted(set(_local_candidate_ports(appctx)))
+    if not ports:
+        from ..backends.bio import serving
+
+        controllers = serving.all_running(appctx.paths)
+        if controllers:
+            raise serving.not_openai_error(
+                controllers,
+                "There is no server here for `tt model check` to ask.",
+                wanted="`tt model check`",
+            )
     if len(ports) > 1:
         raise TTError(
             f"Several model servers are running (ports {', '.join(map(str, ports))}).",
@@ -2113,9 +2269,10 @@ def _ps_table(payload: dict) -> Table | str:
     table = Table(
         title="Served models",
         caption=(
-            "health: healthy answers GET /v1/models; starting is running but not "
-            "answering yet (docker logs -f <container>); stopped appears only with "
-            "--all; unknown means not probed or no published port."
+            "health: healthy answers GET /v1/models (GET /healthz for tt-bio); "
+            "starting is running but not answering yet (docker logs -f <container>); "
+            "stopped appears only with --all; unknown means not probed or no "
+            "published port."
         ),
     )
     table.add_column("name", overflow="fold")
@@ -2161,8 +2318,9 @@ def ps_models(
 ) -> None:
     """List the model servers on this machine: name, backend, container, port, devices, health, uptime.
 
-    Covers tt-inference-server containers (`tt serve`), tt-model bundles and
-    TT-Studio model containers. Exits 0 with an empty list when nothing is served.
+    Covers tt-inference-server containers (`tt serve`), tt-model bundles,
+    TT-Studio model containers and tt-bio's controller, which is a host process
+    and so has no container. Exits 0 with an empty list when nothing is served.
     """
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
@@ -2176,12 +2334,15 @@ def ps_models(
             raise
         runtime, missing_runtime = None, exc  # thin bundle servers need no docker
     rows = list_served(
-        appctx.runner, runtime, include_stopped=all_, probe=not (no_probe or names)
+        appctx.runner, runtime, include_stopped=all_, probe=not (no_probe or names),
+        paths=appctx.paths,
     )
     if missing_runtime is not None and not any(r.pid for r in rows):
         raise missing_runtime
     if names and not json_mode:
-        # Only rows tt can stop: a server found by probing alone has no container or pid.
+        # Only rows tt can stop: a container, or a process tt started (a bundle
+        # served on the host, tt-bio's controller). A server found by probing
+        # alone has nothing to stop.
         for name in dict.fromkeys(r.name for r in rows if r.container or r.pid):
             typer.echo(name)
         return

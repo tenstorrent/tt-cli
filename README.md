@@ -138,6 +138,7 @@ tt launch jupyter                      # a notebook here — the one client need
 - **inference-server** — every model `tt model list` shows with source `tt-inference-server`, driven through tt-inference-server's `run.py`. Preferred whenever it knows the model.
 - **studio** — [TT-Studio](https://github.com/tenstorrent/tt-studio), with its own web UI. `tt serve NAME --studio` picks it. tt installs studio's pinned PyPI release (`tt-studio`) on first use and runs `tt-studio run NAME`, which brings the stack up, deploys the model and reports the endpoint; `tt model stop NAME` runs its `--stop-model` for anything studio deployed, then `--stop` to take studio's containers and services down with it; a deploy that fails is followed by the same `--stop`, so a broken deploy leaves nothing of studio's running. Single-chip models (a `P150` entry) are listed for the multi-card Blackhole boards too, the way studio runs them — one chip of a P300. Studio allocates chips and ports itself, so `--device` and `--port` are ignored there with a warning. Its files live in `~/.tt-studio` (set `TT_STUDIO_HOME` to move them); it will not stage into a directory that is a git clone, so a developer checkout belongs elsewhere.
 - **model-manager** — tt-model bundles (`namespace/name`) neither catalog knows.
+- **tt-bio** — the biomolecular models (`tt model list --bio`). No container: `tt serve boltz2` starts tt-bio's controller on this host, and the model's own command sends it work (`tt bio predict … --controller URL`). No path flag selects it; the model's name does. It serves on one free chip; `--device` sizes it as it does any model (`p300x2` is four chips), and `-- --device_ids 0,1` names the chips.
 
 `tt model info` shows the paths a model is served by (`inference-server, studio` for a model both offer). `--inference-server`, `--studio` or `--model-manager` forces a path and refuses one the model does not offer. With no model, `tt serve --studio` (or `--inference-server`, `--model-manager`) lists what that path serves on this machine and asks for a number; the picker needs a terminal and is off under `--json`/`--quiet`.
 
@@ -227,9 +228,13 @@ $ tt model list --type protein-structure
 `binding-affinity` and `protein-embedding`, so `--type embedding` still means a text-embedding
 model to serve and never a protein language model.
 
-They are not served models, so `tt serve boltz2` says so rather than trying, and names the
-`tt bio` command instead; the profiles column holds the same board tags it does for every
-other row, read here as where the command runs rather than where a server would. `tt model
+`tt serve boltz2` serves one: it starts tt-bio's controller, a process on this host rather
+than a container, which keeps models loaded on the chips and takes work from
+`tt bio predict … --controller http://127.0.0.1:8765`. Each tt-bio model served gets a
+controller of its own, on its own chip and port; `tt model ps` lists it and `tt model stop
+boltz2` stops it and no other. It is not an
+OpenAI-compatible endpoint, so `tt launch` cannot use it, and it covers the structure and
+embedding models: Nesso-1 and BoltzGen still run only as commands, and `tt serve` says why. `tt model
 info boltz2` says what it does, which boards, whether its weights are here, and the command
 that runs it. `tt model pull boltz2` fetches those weights by running `tt bio weights --download`,
 which puts them where tt-bio looks and brings what else the model needs — a plain Hugging Face
