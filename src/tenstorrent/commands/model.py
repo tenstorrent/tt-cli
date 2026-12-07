@@ -1190,9 +1190,9 @@ def stop_model(
                 if profile is not None:
                     raise TTError(
                         f"--profile does not apply to {model.name}, a tt-bio model.",
-                        why="Profiles belong to tt-model bundles. One tt-bio "
-                        "controller serves every tt-bio model, so there is only "
-                        "one thing to stop.",
+                        why="Profiles belong to tt-model bundles. A served tt-bio "
+                        "model is one tt-bio controller, so there is only one "
+                        "thing to stop.",
                         next_step=f"Drop --profile: `tt model stop {model.name}`.",
                         exit_code=ExitCode.USAGE,
                     )
@@ -1236,15 +1236,21 @@ def _stop_studio(appctx, *, names: list[str], profile: str | None) -> None:
 
 
 def _stop_bio(appctx, model) -> None:
-    """Stop tt-bio's controller. Any tt-bio model name finds it: one controller
-    serves them all, so there is never a second one to mean."""
+    """Stop the controller `tt serve <model>` started, and only that one: another
+    tt-bio model served beside it has its own."""
     from ..backends.bio import serving
 
-    controller = serving.running(appctx.paths)
+    controller = serving.running(appctx.paths, model.name)
     if controller is None:
+        others = [c.model for c in serving.all_running(appctx.paths)]
         appctx.output.emit(
-            {"model": model.name, "stopped": []},
-            renderer=lambda d: f"Nothing running for {d['model']}.",
+            {"model": model.name, "stopped": [], "still_served": others},
+            renderer=lambda d: f"Nothing running for {d['model']}."
+            + (
+                f" Still served by tt-bio: {', '.join(d['still_served'])}."
+                if d["still_served"]
+                else ""
+            ),
         )
         return
     dropped = serving.jobs_running(controller.url)
@@ -1257,7 +1263,7 @@ def _stop_bio(appctx, model) -> None:
             "chips": controller.chips,
             "jobs_dropped": dropped,
         },
-        renderer=lambda d: f"Stopped tt-bio's controller on port {d['port']}"
+        renderer=lambda d: f"Stopped {d['model']}: tt-bio's controller on port {d['port']}"
         + (
             f"; chip{'s' if len(d['chips']) != 1 else ''} "
             f"{', '.join(str(c) for c in d['chips'])} "
@@ -1398,19 +1404,20 @@ def _logs_bio(appctx, model, *, follow: bool, since, tail, profile) -> None:
                 next_step=f"Drop {flag}; --tail and --follow work.",
                 exit_code=ExitCode.USAGE,
             )
-    controller = serving.running(appctx.paths)
-    path = Path(controller.log) if controller else serving.last_log(appctx.paths)
+    controller = serving.running(appctx.paths, model.name)
+    path = Path(controller.log) if controller else serving.last_log(appctx.paths, model.name)
     if path is None or not path.is_file():
         raise TTError(
             f"No log for {model.name}.",
-            why="tt-bio's controller is not running, and has left no log behind.",
+            why="It is not being served, and no earlier serve of it has left a log "
+            "behind.",
             next_step=f"`tt serve {model.name}` starts it.",
             exit_code=ExitCode.ERROR,
         )
     if controller is None:
         # Said on stderr, so the log itself is still all that is on stdout.
         appctx.output.status(
-            f"tt-bio's controller is not running; this is what its last run wrote. "
+            f"{model.name} is not being served; this is what its last run wrote. "
             f"`tt serve {model.name}` starts it."
         )
     with open(path, errors="replace") as log:
@@ -1421,7 +1428,7 @@ def _logs_bio(appctx, model, *, follow: bool, since, tail, profile) -> None:
             line = log.readline()
             if line:
                 typer.echo(line.rstrip("\n"))
-            elif controller is None or serving.running(appctx.paths) is None:
+            elif controller is None or serving.running(appctx.paths, model.name) is None:
                 return
             else:
                 time.sleep(0.5)
@@ -1915,10 +1922,10 @@ def _served_base_url(appctx, *, port: int | None, url: str | None) -> str:
     if not ports:
         from ..backends.bio import serving
 
-        controller = serving.running(appctx.paths)
-        if controller is not None:
+        controllers = serving.all_running(appctx.paths)
+        if controllers:
             raise serving.not_openai_error(
-                controller,
+                controllers,
                 "There is no server here for `tt model check` to ask.",
                 wanted="`tt model check`",
             )

@@ -714,7 +714,11 @@ def _serve_with_bio(
     extra_args: list[str],
     dry_run: bool,
 ) -> None:
-    """Start tt-bio's controller for a tt-bio model, or say it is already up.
+    """Start a tt-bio controller for a tt-bio model, or say it is already served.
+
+    One controller per model served, on its own chips and port, so a second
+    tt-bio model beside the first is a second row in `tt model ps` that stops by
+    itself, as it is for any other model.
 
     The chips, the compiler and the refusals are `tt bio controller`'s own
     (`commands/bio.py`): this is that command, detached, waited for and recorded,
@@ -764,8 +768,10 @@ def _serve_with_bio(
                 else "Drop it.",
                 exit_code=ExitCode.USAGE,
             )
-    port = port or serving.DEFAULT_PORT
-    current = serving.running(appctx.paths)
+    current = serving.running(appctx.paths, entry.name)
+    asked_port = port
+    # tt-bio's default for the first, the next free one for a model served beside it.
+    port = port or serving.free_port(appctx.paths)
     if wanted is None and not any(
         bio_cmd._flag_value(extra_args, f) for f in _BIO_CHIP_FLAGS
     ):
@@ -799,13 +805,15 @@ def _serve_with_bio(
                     raise serving.options_refused(
                         said, started=False, details={"options": passed}
                     )
-        url = current.url if current else f"http://{serving.HOST}:{port}"
+        if current is not None:
+            port = current.port
+        url = f"http://{serving.HOST}:{port}"
         appctx.output.emit(
             {
                 "model": entry.name,
                 "backend": serving.BACKEND,
                 "url": url,
-                "port": current.port if current else port,
+                "port": port,
                 "running": current is not None,
                 "device": device,
                 "chip_count": wanted,
@@ -817,23 +825,25 @@ def _serve_with_bio(
         )
         return
     if current is not None:
-        # One controller serves every tt-bio model, so a second `tt serve` is a
-        # question about the first, not a second server on the same chips.
-        if not defaulted:
-            # Asked for particular chips, and not given them: say so, rather than
-            # report a server as if it were the one described.
+        # Served already: a second `tt serve` of it is a question about the
+        # first, not a second server.
+        if not defaulted or asked_port not in (None, current.port):
+            # Asked for particular chips or a port, and not given them: say so,
+            # rather than report a server as if it were the one described.
             appctx.output.warn(
-                "The controller that is running keeps the chips it has. To change "
-                f"them: `tt model stop {current.model}`, then `tt serve` again."
+                f"{entry.name} is already served, and keeps the chips and port it "
+                f"has. To change them: `tt model stop {entry.name}`, then `tt serve` "
+                "again."
             )
         _emit_bio_served(appctx, model, current, already=True)
         return
     if serving.port_in_use(port):
         raise TTError(
             f"Port {port} is already in use.",
-            why="Something tt did not start is listening there, so tt-bio's "
-            "controller cannot.",
-            next_step=f"Pick another: `tt serve {entry.name} --port <n>`.",
+            why="Something else is listening there, so tt-bio's controller cannot.",
+            next_step=f"Pick another: `tt serve {entry.name} --port <n>`, or drop "
+            "--port and tt takes the next free one. `tt model ps` shows what is "
+            "serving where.",
             exit_code=ExitCode.ERROR,
             reason="serve.bio.port_in_use",
         )
@@ -877,7 +887,6 @@ def _emit_bio_served(appctx, model, controller, *, already: bool) -> None:
         "chips": controller.chips,
         "log": controller.log,
         "already_running": already,
-        "started_for": controller.model,
         "submit": bio.submit_command(model, controller.url),
     }
     appctx.output.emit(payload, renderer=_bio_served_renderer)
@@ -887,22 +896,14 @@ def _bio_served_renderer(d: dict) -> str:
     on = f" on chip{'s' if len(d['chips']) != 1 else ''} " + ", ".join(
         str(c) for c in d["chips"]
     ) if d["chips"] else ""
-    if d["already_running"] and d["started_for"] == d["model"]:
-        first = f"{d['model']} is already served by tt-bio's controller at {d['url']}{on}."
-    elif d["already_running"]:
-        first = (
-            f"tt-bio's controller is already serving at {d['url']}{on} (started for "
-            f"{d['started_for']}). It takes {d['model']} too."
-        )
-    else:
-        first = f"{d['model']} is served by tt-bio's controller at {d['url']}{on}."
+    already = "already " if d["already_running"] else ""
     return (
-        f"{first}\n"
+        f"{d['model']} is {already}served by tt-bio's controller at {d['url']}{on}.\n"
         f"Send it work with:\n  {d['submit']}\n"
-        "One controller takes every tt-bio model that has `--controller`; each chip "
-        "keeps the last model it ran loaded, so the next run of it skips the load.\n"
-        f"`tt model ps` shows it, `tt model logs {d['started_for']}` its output, and "
-        f"`tt model stop {d['started_for']}` stops it and frees the chips."
+        "Each chip keeps the model it last ran loaded, so the next run of it skips "
+        "the load.\n"
+        f"`tt model ps` shows it, `tt model logs {d['model']}` its output, and "
+        f"`tt model stop {d['model']}` stops it and frees the chips."
     )
 
 

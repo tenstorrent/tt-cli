@@ -126,12 +126,12 @@ def _discover_local(appctx) -> list[RunningModel]:
     if not served:
         from ..backends.bio import serving
 
-        controller = serving.running(appctx.paths)
-        if controller is not None:
+        controllers = serving.all_running(appctx.paths)
+        if controllers:
             # Something *is* being served, which is why "serve one" would be the
             # wrong advice: say what it is, and that no client here can use it.
             raise serving.not_openai_error(
-                controller,
+                controllers,
                 "There is no server here for a client to connect to.",
                 wanted="every `tt launch` client",
             ) from last_error

@@ -14,11 +14,14 @@ Three things are different from a container and are handled here rather than
 hidden:
 
 * **It is a host process.** Nothing restarts it and no runtime lists it, so tt
-  writes down what it started (`<data>/bio/controller.json`) and checks the process
-  behind the record is still the one it started before believing it.
-* **It is not one model.** The controller folds, designs and embeds with whichever
-  model a job names. The name given to `tt serve` is recorded so `tt model ps` and
-  `tt model stop` have something to call it, and any tt-bio model name finds it.
+  writes down what it started (`<data>/bio/controllers/<port>.json`) and checks the
+  process behind a record is still the one it started before believing it.
+* **It is not one model.** A controller folds and embeds with whichever model a
+  job names. tt starts one per `tt serve <model>`, on its own chips and port, and
+  records the name it was started for: that is the name `tt model ps` shows and
+  the one `tt model stop` and `tt model logs` find it by, so serving a second
+  model beside the first, and stopping one of them, is what it is for any other
+  model. Nothing stops a job for another model being sent to it.
 * **It speaks tt-bio's protocol, not OpenAI's.** Health is `GET /healthz`, and the
   client is the `tt bio` command with `--controller`. `tt launch` cannot use it.
 
@@ -76,19 +79,32 @@ class Controller:
         return f"http://{HOST}:{self.port}"
 
 
-def state_file(paths: Paths) -> Path:
-    return paths.data_dir / "bio" / "controller.json"
+def state_dir(paths: Paths) -> Path:
+    """One record per controller, named for its port. A file each, so that two
+    `tt serve` at once never rewrite the other's record."""
+    return paths.data_dir / "bio" / "controllers"
 
 
-def log_file(paths: Paths, port: int) -> Path:
-    return paths.logs_dir / f"bio-controller-{port}.log"
+def state_file(paths: Paths, port: int) -> Path:
+    return state_dir(paths) / f"{port}.json"
 
 
-def last_log(paths: Paths) -> Path | None:
-    """The newest controller log, whichever port it served on. For after a stop,
-    when the record that named the log is gone."""
+def log_file(paths: Paths, model: str, port: int) -> Path:
+    return paths.logs_dir / f"bio-controller-{model}-{port}.log"
+
+
+def last_log(paths: Paths, model: str) -> Path | None:
+    """The newest log of a controller started for `model`, whichever port it
+    served on. For after a stop, when the record that named the log is gone."""
     logs = sorted(
-        paths.logs_dir.glob("bio-controller-*.log"), key=lambda p: p.stat().st_mtime
+        (
+            path
+            for path in paths.logs_dir.glob(f"bio-controller-{model}-*.log")
+            # `esmc-300m` must not find `esmc-300m-<something>`'s: what follows the
+            # name is the port and nothing else.
+            if path.stem.removeprefix(f"bio-controller-{model}-").isdigit()
+        ),
+        key=lambda p: p.stat().st_mtime,
     )
     return logs[-1] if logs else None
 
@@ -130,29 +146,41 @@ def _is_ours(controller: Controller) -> bool:
     return controller.started_tick is None or tick is None or tick == controller.started_tick
 
 
-def running(paths: Paths) -> Controller | None:
-    """The controller tt started, if its process is still that process.
+def all_running(paths: Paths) -> list[Controller]:
+    """Every controller tt started whose process is still that process, oldest
+    first.
 
     A record whose process is gone is removed: the controller was killed, or the
-    machine restarted, and either way nothing is being served.
+    machine restarted, and either way it is serving nothing.
     """
-    path = state_file(paths)
+    found: list[Controller] = []
     try:
-        raw = json.loads(path.read_text())
-        controller = Controller(**raw)
-    except (OSError, ValueError, TypeError):
-        return None
-    if _is_ours(controller):
-        return controller
-    try:
-        path.unlink()
+        records = sorted(state_dir(paths).glob("*.json"))
     except OSError:
-        pass
-    return None
+        return found
+    for path in records:
+        try:
+            controller = Controller(**json.loads(path.read_text()))
+        except (OSError, ValueError, TypeError):
+            continue
+        if _is_ours(controller):
+            found.append(controller)
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    found.sort(key=lambda c: (c.started_at, c.port))
+    return found
+
+
+def running(paths: Paths, model: str) -> Controller | None:
+    """The controller `tt serve <model>` started, if it is still running."""
+    return next((c for c in all_running(paths) if c.model == model), None)
 
 
 def _write_state(paths: Paths, controller: Controller) -> None:
-    path = state_file(paths)
+    path = state_file(paths, controller.port)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(asdict(controller), indent=1) + "\n")
@@ -192,30 +220,51 @@ def port_in_use(port: int) -> bool:
         return probe.connect_ex((HOST, port)) == 0
 
 
-def not_openai_error(controller: Controller, what: str, *, wanted: str) -> TTError:
-    """The one server on this machine is the controller, and `wanted` needs an
-    OpenAI-compatible one. Says what is running, why it cannot be used for this,
+def free_port(paths: Paths, *, first: int | None = None, tries: int = 50) -> int:
+    """The first port from tt-bio's default up that nothing is listening on and no
+    controller of tt's has. The first model served gets 8765, the next 8766."""
+    first = DEFAULT_PORT if first is None else first
+    taken = {c.port for c in all_running(paths)}
+    for port in range(first, first + tries):
+        if port not in taken and not port_in_use(port):
+            return port
+    return first
+
+
+def not_openai_error(controllers: list[Controller], what: str, *, wanted: str) -> TTError:
+    """The only servers on this machine are tt-bio controllers, and `wanted` needs
+    an OpenAI-compatible one. Says what is running, why it cannot be used for this,
     and the two ways on: use it the way it can be used, or serve something else."""
     from . import catalogue
 
-    model = catalogue.BY_NAME.get(controller.model)
-    how = (
-        catalogue.submit_command(model, controller.url)
-        if model is not None
-        else f"tt bio predict <input> --controller {controller.url}"
-    )
+    def how(controller: Controller) -> str:
+        model = catalogue.BY_NAME.get(controller.model)
+        return (
+            catalogue.submit_command(model, controller.url)
+            if model is not None
+            else f"tt bio predict <input> --controller {controller.url}"
+        )
+
+    one = len(controllers) == 1
+    served = " and ".join(f"{c.model} (at {c.url})" for c in controllers)
     return TTError(
         what,
-        why=f"What is being served here is {controller.model}, by tt-bio's controller "
-        f"at {controller.url}. It takes folding and embedding jobs from the `tt bio` "
-        f"command; it has no OpenAI-compatible API, which is what {wanted} talks to.",
-        next_step=f"Send the controller work with:\n  {how}\n"
-        "`tt bio example` writes an input to try. For a chat or embedding endpoint, "
-        "serve a catalog model beside it: `tt model list` shows them, and the "
-        "controller's chips stay its own.",
+        why=f"What is being served here is {served}, by tt-bio's controller. "
+        f"{'It takes' if one else 'They take'} folding and embedding jobs from the "
+        f"`tt bio` command; {'it has' if one else 'they have'} no OpenAI-compatible "
+        f"API, which is what {wanted} talks to.",
+        next_step=f"Send {'it' if one else 'one'} work with:\n"
+        + "\n".join(f"  {how(c)}" for c in controllers)
+        + "\n`tt bio example` writes an input to try. For a chat or embedding "
+        "endpoint, serve a catalog model beside it: `tt model list` shows them, and "
+        "a controller's chips stay its own.",
         exit_code=ExitCode.UNSUPPORTED,
         reason="serve.bio.not_openai",
-        details={"controller": controller.url, "model": controller.model},
+        details={
+            "controller": controllers[0].url,
+            "model": controllers[0].model,
+            "controllers": [{"url": c.url, "model": c.model} for c in controllers],
+        },
     )
 
 
@@ -353,7 +402,7 @@ def start(
     chips spelled for it, and the grant that keeps it on them. `on_wait(online,
     expected)` is called while workers register, for a progress line.
     """
-    log = log_file(paths, port)
+    log = log_file(paths, model, port)
     log.parent.mkdir(parents=True, exist_ok=True)
     argv = [str(binary), "controller", "--port", str(port), *args]
     child_env = {**os.environ, **env}
@@ -428,45 +477,47 @@ def start(
 def stop(paths: Paths, controller: Controller, *, timeout_s: float = STOP_TIMEOUT_S) -> None:
     _kill_group(controller.pid, timeout_s)
     try:
-        state_file(paths).unlink()
+        state_file(paths, controller.port).unlink()
     except OSError:
         pass
 
 
 # -- `tt model ps` ----------------------------------------------------------------------
-def served_row(
+def served_rows(
     paths: Paths, *, probe: bool = True, now: datetime | None = None
-) -> ServedModel | None:
-    """The controller as a `tt model ps` row, or None when tt is not running one."""
-    controller = running(paths)
-    if controller is None:
-        return None
+) -> list[ServedModel]:
+    """Each controller tt is running, as a `tt model ps` row."""
     now = now or datetime.now(timezone.utc)
-    try:
-        started = datetime.strptime(controller.started_at, "%Y-%m-%dT%H:%M:%SZ").replace(
-            tzinfo=timezone.utc
+    rows = []
+    for controller in all_running(paths):
+        try:
+            started = datetime.strptime(
+                controller.started_at, "%Y-%m-%dT%H:%M:%SZ"
+            ).replace(tzinfo=timezone.utc)
+            uptime = int((now - started).total_seconds())
+        except ValueError:
+            uptime = None
+        if not probe:
+            health = "unknown"
+        else:
+            health = "healthy" if healthy(controller.url) else "starting"
+        rows.append(
+            ServedModel(
+                name=controller.model,
+                backend=BACKEND,
+                container=None,
+                container_id=None,
+                image=None,
+                port=controller.port,
+                # Not `/v1`: there is no OpenAI API here, and a URL that claimed one
+                # would be handed to a client that cannot use it.
+                base_url=controller.url,
+                status="running",
+                health=health,
+                started_at=controller.started_at,
+                uptime_s=uptime,
+                profile=None,
+                served_id=None,
+            )
         )
-        uptime = int((now - started).total_seconds())
-    except ValueError:
-        uptime = None
-    if not probe:
-        health = "unknown"
-    else:
-        health = "healthy" if healthy(controller.url) else "starting"
-    return ServedModel(
-        name=controller.model,
-        backend=BACKEND,
-        container=None,
-        container_id=None,
-        image=None,
-        port=controller.port,
-        # Not `/v1`: there is no OpenAI API here, and a URL that claimed one would
-        # be handed to a client that cannot use it.
-        base_url=controller.url,
-        status="running",
-        health=health,
-        started_at=controller.started_at,
-        uptime_s=uptime,
-        profile=None,
-        served_id=None,
-    )
+    return rows

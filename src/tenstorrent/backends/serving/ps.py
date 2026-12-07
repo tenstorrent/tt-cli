@@ -88,8 +88,8 @@ def list_served(
     """Every model server on this machine, running rows first. With no container
     runtime, only bare-metal bundle servers are listed.
 
-    `paths` adds tt-bio's controller, which is a host process tt keeps a record
-    of rather than a container the runtime can list."""
+    `paths` adds tt-bio's controllers, which are host processes tt keeps a record
+    of rather than containers the runtime can list."""
     now = now or datetime.now(UTC)
     rows: list[ServedModel] = []
     catalog = _Catalog()
@@ -106,9 +106,7 @@ def list_served(
         # no OpenAI API and is asked for its own /healthz instead.
         from ..bio import serving as bio_serving
 
-        controller = bio_serving.served_row(paths, probe=probe, now=now)
-        if controller is not None:
-            rows.append(controller)
+        rows += bio_serving.served_rows(paths, probe=probe, now=now)
     rows.sort(key=lambda r: (r.status != "running", r.port or 0, r.name.lower()))
     return rows
 

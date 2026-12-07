@@ -230,8 +230,9 @@ model to serve and never a protein language model.
 
 `tt serve boltz2` serves one: it starts tt-bio's controller, a process on this host rather
 than a container, which keeps models loaded on the chips and takes work from
-`tt bio predict … --controller http://127.0.0.1:8765`. One controller takes every tt-bio
-model, `tt model ps` lists it and `tt model stop boltz2` stops it. It is not an
+`tt bio predict … --controller http://127.0.0.1:8765`. Each tt-bio model served gets a
+controller of its own, on its own chip and port; `tt model ps` lists it and `tt model stop
+boltz2` stops it and no other. It is not an
 OpenAI-compatible endpoint, so `tt launch` cannot use it, and it covers the structure and
 embedding models: Nesso-1 and BoltzGen still run only as commands, and `tt serve` says why. `tt model
 info boltz2` says what it does, which boards, whether its weights are here, and the command

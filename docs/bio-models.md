@@ -58,10 +58,10 @@ What that is, and how it differs from every other served model:
 | what runs | a container | a host process, in a session of its own, that outlives `tt serve` |
 | endpoint | OpenAI-compatible, `/v1` | tt-bio's job protocol on 127.0.0.1 only, no authentication |
 | client | anything; `tt launch` | `tt bio predict\|embed\|saprot --controller URL` |
-| which model | the one named | any tt-bio model; each chip keeps the last one it ran loaded |
+| which model | the one named | the one named, by the row's label; the controller itself runs a job for any tt-bio model, and each chip keeps the last one it ran loaded |
 | chips | `--device`: a board configuration; one chip by default on a multi-chip box | one free chip by default; `--device` sizes it the same way; `-- --device_ids 0,1` names them |
 | `tt model ps` | a row with a container | a row with backend `tt-bio` and no container |
-| `tt model stop` | stops the container | stops the controller and its workers; any tt-bio name finds it |
+| `tt model stop` | stops the container | stops that model's controller and its workers, and no other model's |
 
 With no option it serves on one free chip. That is where a catalogue model lands on
 a multi-chip box, and it is not tt-bio's own default: `tt-bio controller` by itself
@@ -73,19 +73,31 @@ parallel.
 tt picks the chips: `--device p150` is one free chip, `p300` two, `p300x2` four. A
 tt-bio model has no per-board specification, so the configuration is only a size;
 it is still refused when the model does not run on that board, when the machine
-has fewer chips than it names, or when fewer than that are free. A controller that
-is already running keeps its chips, and a second `tt serve` that asks for others
-says so.
+has fewer chips than it names, or when fewer than that are free. A model that is
+already served keeps its chips and port, and a second `tt serve` of it that asks
+for others says so.
 
-Because one controller takes every model, a second `tt serve <another bio model>`
-starts nothing: it reports the one that is running and prints that model's command.
-The name given to the first `tt serve` is only what `tt model ps` calls the row.
+A second `tt serve <another bio model>` starts a second controller, as a second
+catalogue model is a second container: its own free chip, the next free port
+(8765 for the first, 8766 for the next, or `--port`), its own row in `tt model ps`,
+its own log, and a `tt model stop` that leaves the other running. tt-bio needs
+nothing for this; two controllers on one box share no state. Measured on a
+QuietBox 2: a second controller on another chip was ready in about four seconds,
+and an embedding job sent to each at once finished in 5.4 s and 5.8 s, each on
+its own chip.
+
+A controller is still model-agnostic underneath, so the name is a label: a job
+for another model sent to its URL runs. tt does not advertise that, except in
+the one place it is the useful answer — when a second model cannot be served
+because every chip is held by the first, the refusal names the URL that will
+take its work.
 
 The chips need no new bookkeeping. Each worker holds tt-bio's lease on its card for
 as long as the controller runs, which `tt serve` and `tt bio` already read, so a
 served LLM is not placed on them and a plain `tt bio predict` is refused with the
-`--controller` URL to add. tt records the controller in `<data>/bio/controller.json`
-and checks that the process behind the record is still the one it started, so a
+`--controller` URL to add. tt records each controller in
+`<data>/bio/controllers/<port>.json` and checks that the process behind a record is
+still the one it started, so a
 controller that was killed, or a machine that restarted, does not leave a row behind.
 
 What keeping a model loaded is worth, measured on a QuietBox 2 (tt-bio 0.49.0, the

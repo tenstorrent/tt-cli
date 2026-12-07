@@ -731,31 +731,45 @@ def _grant_training(
 def _held_by_the_controller(
     appctx: AppContext, err: TTError, command: str | None, args: list[str]
 ) -> None:
-    """Say so when the chips a run could not have belong to the controller `tt serve`
-    started. It holds tt-bio's lease like any run, but it does not end by itself,
-    and unlike any run it will take this one's work."""
+    """Say so when the chips a run could not have belong to controllers `tt serve`
+    started. A controller holds tt-bio's lease like any run, but it does not end
+    by itself, and unlike any run it will take this one's work."""
     from ..backends.bio import serving
 
-    held = err.details.get("held") or []
-    controller = serving.running(appctx.paths)
-    if controller is None or not held or not set(held) <= set(controller.chips):
+    held = set(err.details.get("held") or [])
+    holders = [c for c in serving.all_running(appctx.paths) if held & set(c.chips)]
+    if not held or not held <= {chip for c in holders for chip in c.chips}:
         return
+    names = " and ".join(f"`tt serve {c.model}`" for c in holders)
+    one = len(holders) == 1
     err.what = (
-        f"{_sentence(_in_use(sorted(held)))[:-1]} by tt-bio's controller, which "
-        f"`tt serve {controller.model}` started."
+        f"{_sentence(_in_use(sorted(held)))[:-1]} by tt-bio's "
+        f"controller{'' if one else 's'}, which {names} started."
     )
     err.why = (
-        "The controller keeps its chips open until it is stopped, so a run that "
-        "opens a chip itself cannot have one of them."
+        f"A controller keeps its chips open until it is stopped, so "
+        f"{'another server' if command == 'controller' else 'a run that opens a chip itself'} "
+        "cannot have one of them."
     )
-    stop = f"`tt model stop {controller.model}` stops it and frees them."
-    if command in catalogue.CONTROLLER_VERBS and not _flag_value(args, "--controller"):
+    stop = (
+        f"`tt model stop {holders[0].model}` stops it and frees them."
+        if one
+        else "`tt model stop <name>` stops one and frees its chips."
+    )
+    urls = " or ".join(c.url for c in holders)
+    if command == "controller":
+        # `tt serve` for another model: the one that is up will run its jobs too.
         err.next_step = (
-            f"Send this run to it by adding `--controller {controller.url}`. Or {stop}"
+            f"{stop[0].upper()}{stop[1:]} Or use what is running: a controller takes "
+            f"work for any tt-bio model, so add `--controller {urls}` to the "
+            "`tt bio` command."
         )
+    elif command in catalogue.CONTROLLER_VERBS and not _flag_value(args, "--controller"):
+        err.next_step = f"Send this run to it by adding `--controller {urls}`. Or {stop}"
     else:
         err.next_step = stop[0].upper() + stop[1:]
-    err.details["controller"] = controller.url
+    err.details["controller"] = holders[0].url
+    err.details["controllers"] = [c.url for c in holders]
 
 
 def _grant(
@@ -1884,7 +1898,7 @@ def status(
             "check": {**check.to_dict(), "summary": unknown, "next_step": unguarded},
         },
         "grant_env": GRANT_ENV,
-        "controller": _controller_status(appctx),
+        "controllers": _controller_status(appctx),
     }
 
     def render(data: dict) -> RenderableType:
@@ -1902,13 +1916,21 @@ def status(
         else:
             table.add_row("chips free", ", ".join(map(str, chip["free"])) or "none")
             table.add_row("chips held", ", ".join(map(str, chip["held"])) or "none")
-        served = data["controller"]
-        if served is not None:
+        if data["controllers"]:
             # Only when there is one: most boxes never start it, and a row saying
             # so would be noise on every one of them.
-            on = f", chips {', '.join(map(str, served['chips']))}" if served["chips"] else ""
             table.add_row(
-                "controller", f"{served['url']}{on} (`tt serve {served['model']}`)"
+                "controller" if len(data["controllers"]) == 1 else "controllers",
+                "\n".join(
+                    f"{served['url']}"
+                    + (
+                        f", chips {', '.join(map(str, served['chips']))}"
+                        if served["chips"]
+                        else ""
+                    )
+                    + f" (`tt serve {served['model']}`)"
+                    for served in data["controllers"]
+                ),
             )
         advice = [
             (data["compiler"] or {}).get("next_step"),
@@ -1922,19 +1944,19 @@ def status(
     appctx.output.emit(payload, renderer=render)
 
 
-def _controller_status(appctx: AppContext) -> dict | None:
-    """The controller `tt serve` started, for `tt bio status`. None when there is none."""
+def _controller_status(appctx: AppContext) -> list[dict]:
+    """The controllers `tt serve` started, for `tt bio status`."""
     from ..backends.bio import serving
 
-    controller = serving.running(appctx.paths)
-    if controller is None:
-        return None
-    return {
-        "url": controller.url,
-        "model": controller.model,
-        "chips": controller.chips,
-        "pid": controller.pid,
-    }
+    return [
+        {
+            "url": controller.url,
+            "model": controller.model,
+            "chips": controller.chips,
+            "pid": controller.pid,
+        }
+        for controller in serving.all_running(appctx.paths)
+    ]
 
 
 @handle_tt_errors
