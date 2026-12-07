@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import json
+import os
 
+import pytest
 import yaml
 
 from tenstorrent.cli import app
@@ -375,6 +377,7 @@ def test_a_file_where_the_directory_should_be_is_a_usage_error(runner, isolated_
     assert "is a file, not a directory" in said(result)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write anywhere")
 def test_somewhere_unwritable_says_what_landed(runner, isolated_dirs, tmp_path):
     wall = tmp_path / "wall"
     wall.mkdir(mode=0o500)
