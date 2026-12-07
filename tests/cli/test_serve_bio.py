@@ -492,23 +492,57 @@ def test_detach_is_told_it_is_already_what_happens(runner, box):
     )
 
 
-def test_an_llm_option_is_refused_before_anything_starts(runner, box, paths, bio_bin):
-    """Passed through, it would be a usage error in a log file, found after the
-    chips were taken and the steps had run."""
-    _refused(
-        runner.invoke(app, ["serve", "boltz2", "--max-model-len", "4096"]),
-        "--max-model-len is not an option of `tt serve` or of tt-bio's controller",
-        "--device_ids",
+def _calls(bio_bin) -> list[list[str]]:
+    if not bio_bin.exists():
+        return []
+    return [json.loads(line)["argv"] for line in bio_bin.read_text().splitlines()]
+
+
+def test_an_llm_option_is_reported_in_tt_bios_words(runner, box, paths, bio_bin, monkeypatch):
+    """The controller turns it down when it is started, and tt says so on the
+    terminal: what was refused, why it was passed on, and what to do. Without
+    this it is a usage error in a log file."""
+    monkeypatch.setenv("FAKE_TT_BIO_UNKNOWN", "--max-model-len")
+    result = _serve(runner, box, "--max-model-len", "4096")
+    assert result.exit_code == ExitCode.USAGE, result.output
+    said = _said(result)
+    for phrase in (
+        "tt-bio's controller did not accept its options: No such option '--max-model-len'.",
+        "is passed to tt-bio's controller",
+        "before it opened a chip",
+        "Drop or correct the option",
         "`tt bio controller --help`",
-    )
+    ):
+        assert phrase in said, phrase
     assert serving.running(paths) is None
-    assert not bio_bin.exists() or "controller" not in bio_bin.read_text()
 
 
-def test_the_controller_options_tt_names_are_the_ones_the_fake_takes(runner, box, paths):
-    result = _serve(runner, box, "--", "--lease-s", "30", "--debug")
+def test_tt_bio_is_never_asked_about_options_first(runner, box, paths, bio_bin):
+    """tt keeps no list of the controller's options and does not ask for one: an
+    option tt has never heard of costs nothing extra and is passed on. A list
+    would be wrong the day tt-bio adds one; a question is two seconds a serve."""
+    result = _serve(runner, box, "--", "--new-in-a-later-tt-bio", "7")
     assert result.exit_code == 0, result.output
-    assert serving.running(paths) is not None
+    (started,) = _calls(bio_bin)
+    assert started[:3] == ["controller", "--port", str(box)]
+    assert "--new-in-a-later-tt-bio" in started
+
+
+def test_a_dry_run_runs_nothing(runner, box, bio_bin, monkeypatch):
+    monkeypatch.setenv("FAKE_TT_BIO_UNKNOWN", "--max-model-len")
+    result = _serve(runner, box, "--dry-run", "--max-model-len", "4096")
+    assert result.exit_code == 0, result.output
+    assert _calls(bio_bin) == []
+
+
+def test_another_failure_with_the_same_status_keeps_its_own_message(tmp_path):
+    """Status 2 alone is not a usage error; the `Error:` line is what says so."""
+    log = tmp_path / "controller.log"
+    log.write_text("Traceback (most recent call last):\nRuntimeError: no device\n")
+    assert serving._usage_error(log) is None
+    log.write_text("Usage: tt-bio controller [OPTIONS]\n\nError: Option '--lease-s' requires an argument.\n")
+    assert serving._usage_error(log) == "Option '--lease-s' requires an argument."
+    assert serving._usage_error(tmp_path / "missing") is None
 
 
 def test_a_workflow_says_what_to_run_instead(runner, box):

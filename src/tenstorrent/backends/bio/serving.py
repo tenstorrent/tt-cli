@@ -228,6 +228,24 @@ def _log_tail(path: Path) -> str:
     return "\n".join(line for line in lines[-_LOG_TAIL_LINES:] if line.strip())
 
 
+# click's exit status for a command line it could not parse.
+_USAGE_STATUS = 2
+
+
+def _usage_error(path: Path) -> str | None:
+    """The `Error:` line of a usage error in the controller's output, if any."""
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return None
+    errors = [
+        line.split("Error:", 1)[1].strip()
+        for line in lines
+        if line.lstrip().startswith("Error:")
+    ]
+    return errors[-1] if errors else None
+
+
 def _group_alive(pgid: int) -> bool:
     """Whether anything is left in the process group: the controller or a worker."""
     try:
@@ -316,6 +334,24 @@ def start(
     while time.monotonic() < deadline:
         code = proc.poll()
         if code is not None:
+            said = _usage_error(log) if code == _USAGE_STATUS else None
+            if said is not None:
+                # Its own argument parser turned the line down, before a worker
+                # was started or a chip opened. tt keeps no list of its options
+                # to check against first, so this is where a wrong one is caught.
+                raise TTError(
+                    f"tt-bio's controller did not accept its options: {said}",
+                    why="For a tt-bio model, anything `tt serve` does not recognize "
+                    "is passed to tt-bio's controller, which refused it and exited "
+                    "before it opened a chip. Options for an LLM server (vLLM's, a "
+                    "bundle's) have nothing to configure here.",
+                    next_step="Drop or correct the option and run it again. "
+                    "`tt bio controller --help` lists what the controller takes; "
+                    "`--device` and `--port` are `tt serve`'s own.",
+                    exit_code=ExitCode.USAGE,
+                    reason="serve.bio.unknown_option",
+                    details={"tt_bio_said": said, "status": code, "log": str(log)},
+                )
             raise TTError(
                 "tt-bio's controller stopped before it was ready.",
                 why=f"It exited with status {code}. Its last words:\n{_log_tail(log)}".rstrip(),

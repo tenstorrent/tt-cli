@@ -44,6 +44,10 @@ FAKE_TT_BIO_SERVE makes `controller` a real listener on 127.0.0.1 that answers
 `/healthz` and `/cluster` until SIGTERM (`serve_controller`), which is what
 `tt serve <bio model>` starts and waits for.
 
+FAKE_TT_BIO_UNKNOWN names an option the controller does not have, the way a vLLM
+option passed through `tt serve` is one: the controller prints click's usage
+error and exits 2 without listening.
+
 FAKE_TT_BIO_LACKS names a command this tt-bio does not have (an older release).
 FAKE_TT_BIO_HELP=broken makes it fail to start (exit 1, a traceback), =empty makes
 it print nothing and exit 0, =half writes a page but still fails (exit 1), and
@@ -486,6 +490,10 @@ def serve_controller(argv: list[str]) -> int:
     if mode == "dies":
         print("RuntimeError: could not open device 0", flush=True)
         return 3
+    foreign = os.environ.get("FAKE_TT_BIO_UNKNOWN")
+    if foreign and foreign in argv:
+        print(usage_error("controller", f"No such option '{foreign}'.")[2], file=sys.stderr)
+        return 2
     port = int(argv[argv.index("--port") + 1])
     named = chips_named(argv)
     online = int(mode) if mode.isdigit() and mode != "1" else len(named or [0])

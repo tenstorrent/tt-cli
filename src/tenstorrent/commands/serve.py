@@ -626,23 +626,6 @@ def _serve_with_studio(
 _BIO_OWN_FLAGS = ("--port", "--no-local-workers")
 
 
-# `tt-bio controller`'s options at the pinned 0.49.0 (`tt bio controller --help`).
-# A copy, so that a mistyped or foreign option is refused before anything starts
-# rather than as a usage error in a log; re-read it when the pin moves.
-_BIO_CONTROLLER_OPTIONS = frozenset(
-    {
-        "--port",
-        "--lease-s",
-        "--max-leases",
-        "--accelerator",
-        "--num_devices",
-        "--device_ids",
-        "--no-local-workers",
-        "--state-dir",
-        "--debug",
-    }
-)
-
 # tt-bio's two ways to say which chips a controller serves on.
 _BIO_CHIP_FLAGS = ("--device_ids", "--num_devices")
 
@@ -764,23 +747,6 @@ def _serve_with_bio(
                 next_step="Pass one of them.",
                 exit_code=ExitCode.USAGE,
             )
-    unknown = [
-        arg.split("=", 1)[0]
-        for arg in extra_args
-        if arg.startswith("-") and arg.split("=", 1)[0] not in _BIO_CONTROLLER_OPTIONS
-    ]
-    if unknown:
-        raise TTError(
-            f"{unknown[0]} is not an option of `tt serve` or of tt-bio's controller.",
-            why=f"For a tt-bio model, anything `tt serve` does not recognize is passed "
-            "to tt-bio's controller. Options for an LLM server (vLLM's, a bundle's) "
-            "have nothing to configure here.",
-            next_step=f"Drop it. The controller takes "
-            f"{', '.join(sorted(_BIO_CONTROLLER_OPTIONS - set(_BIO_OWN_FLAGS)))}; "
-            "`tt bio controller --help` says what each does.",
-            exit_code=ExitCode.USAGE,
-            reason="serve.bio.unknown_option",
-        )
     if force:
         # Not refused: it is harmless, and scripts pass it for every model.
         appctx.output.warn(
@@ -855,6 +821,8 @@ def _serve_with_bio(
     ui = appctx.output.ui
     ui.register_phases(PHASES)
     with ui.phase("Checks"):
+        with ui.step("Resolving tt-bio"):
+            binary = appctx.registry.ensure(bio_cmd.TOOL, offline=offline)
         with ui.step("Chips") as step:
             if device is not None:
                 _bio_enough_free(appctx, entry, device, wanted)
@@ -862,8 +830,6 @@ def _serve_with_bio(
             chips = _bio_chips(env)
             step.detail(", ".join(str(c) for c in chips) if chips else "tt-bio decides")
     with ui.phase("Prepare"):
-        with ui.step("Resolving tt-bio"):
-            binary = appctx.registry.ensure(bio_cmd.TOOL, offline=offline)
         bio_cmd._ready_compiler(appctx, binary)
     with ui.phase(START_PHASE):
         with ui.step("Starting tt-bio's controller") as step:

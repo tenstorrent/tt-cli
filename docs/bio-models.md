@@ -121,7 +121,7 @@ instead; none falls through to a message written for another backend.
 | `tt serve boltz2 --workflow evals` | refused: those drive an OpenAI server; names the `tt bio` command to time or score the model |
 | `tt serve boltz2 --profile … / --refresh / --no-weights` | refused: bundle options; `--device` is what sizes this server |
 | `tt serve boltz2 --detach` | refused: it already returns once the workers are ready |
-| `tt serve boltz2 --max-model-len 4096` | refused before anything starts, with the options the controller does take |
+| `tt serve boltz2 --max-model-len 4096` | the controller refuses it before opening a chip; tt reports that in tt-bio's own words, with `tt bio controller --help` as the next step |
 | `tt serve boltz2 --force` | served, with a warning that there was nothing to override |
 | `tt serve nesso1`, `tt serve boltzgen` | refused, each with its own reason and the command that runs it |
 | `tt launch <client>`, `tt model check` with only the controller up | refused: says what is being served, that it has no OpenAI API, how to send it work, and that a catalogue model can be served beside it |
@@ -132,9 +132,12 @@ instead; none falls through to a message written for another backend.
 | `tt model rm boltz2` | nothing to remove, and says the weights are tt-bio's (`tt bio weights --prune boltz2`) |
 | `tt model rm boltz2 --include-weights` | refused: tt-bio models share weight files, so tt does not delete them |
 
-`tt-bio controller`'s option names are copied into `commands/serve.py`
-(`_BIO_CONTROLLER_OPTIONS`) so that a foreign option is caught up front. That copy
-is one more thing to re-read when the tt-bio pin moves.
+tt keeps no list of the controller's options and does not ask tt-bio for one
+before starting. A wrong option is caught where it is refused: the controller's
+own argument parser turns the line down and exits before it opens a chip, and tt
+reports that on the terminal in tt-bio's words, with what to do next (drop or
+correct it; `tt bio controller --help` lists what it takes). So nothing here goes
+stale when the tt-bio pin moves, and a serve with good options pays nothing.
 
 ## What it is not
 
