@@ -1,0 +1,358 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 Tenstorrent USA, Inc.
+
+"""tt-bio's controller as the thing `tt serve <bio model>` starts.
+
+A served model is, everywhere else in tt, a container with an endpoint. tt-bio has
+no container, but it does have a server: `tt-bio controller` opens a worker on each
+chip it is given, keeps whatever model a worker last ran loaded there, and takes
+work over HTTP on 127.0.0.1 from `tt bio predict|design|dock|embed|saprot
+--controller URL` (tt-bio docs/multi-host.md). That is what serving one of these
+models means, so that is what `tt serve boltz2` starts.
+
+Three things are different from a container and are handled here rather than
+hidden:
+
+* **It is a host process.** Nothing restarts it and no runtime lists it, so tt
+  writes down what it started (`<data>/bio/controller.json`) and checks the process
+  behind the record is still the one it started before believing it.
+* **It is not one model.** The controller folds, designs and embeds with whichever
+  model a job names. The name given to `tt serve` is recorded so `tt model ps` and
+  `tt model stop` have something to call it, and any tt-bio model name finds it.
+* **It speaks tt-bio's protocol, not OpenAI's.** Health is `GET /healthz`, and the
+  client is the `tt bio` command with `--controller`. `tt launch` cannot use it.
+
+The chips need no bookkeeping: a worker holds tt-bio's own lease on its card for as
+long as the controller runs, which is what `tt serve` and `tt bio` already read
+(`backends/serving/chips.py`).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import socket
+import subprocess
+import time
+import urllib.error
+import urllib.request
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from ...config.paths import Paths
+from ...errors import ExitCode, TTError
+from ...models.served import ServedModel
+
+BACKEND = "tt-bio"  # ServedModel.backend, and the catalogue's BACKEND
+DEFAULT_PORT = 8765  # tt-bio's own default for `controller --port`
+HOST = "127.0.0.1"  # the controller binds nothing else, and has no authentication
+
+# A worker registers once its chip has opened, a few seconds each. Generous, because
+# the alternative to waiting is telling someone a server is up that is not.
+READY_TIMEOUT_S = 180.0
+STOP_TIMEOUT_S = 30.0
+_HTTP_TIMEOUT_S = 2.0
+_LOG_TAIL_LINES = 15
+
+
+@dataclass(frozen=True)
+class Controller:
+    """A controller tt started, as written to the state file."""
+
+    pid: int  # also its process group: it is started as a session leader
+    port: int
+    model: str  # the name `tt serve` was given
+    chips: list[int]  # the chips it was granted; empty when tt could not tell
+    started_at: str  # ISO 8601 UTC, whole seconds
+    log: str
+    # The kernel's start time for `pid` (clock ticks since boot). A pid is reused;
+    # a pid that started at the same tick is not.
+    started_tick: int | None = None
+
+    @property
+    def url(self) -> str:
+        return f"http://{HOST}:{self.port}"
+
+
+def state_file(paths: Paths) -> Path:
+    return paths.data_dir / "bio" / "controller.json"
+
+
+def log_file(paths: Paths, port: int) -> Path:
+    return paths.logs_dir / f"bio-controller-{port}.log"
+
+
+# -- the process ------------------------------------------------------------------------
+def _started_tick(pid: int) -> int | None:
+    """Field 22 of /proc/<pid>/stat, or None where there is no /proc to ask."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    # The command name is in parentheses and may itself contain spaces or ")".
+    fields = stat.rsplit(")", 1)[-1].split()
+    try:
+        return int(fields[19])
+    except (IndexError, ValueError):
+        return None
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    # A child tt has not waited for is still there as a zombie, and it is not running.
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[-1].split()[0]
+    except (OSError, IndexError):
+        return True
+    return state != "Z"
+
+
+def _is_ours(controller: Controller) -> bool:
+    if not _alive(controller.pid):
+        return False
+    tick = _started_tick(controller.pid)
+    return controller.started_tick is None or tick is None or tick == controller.started_tick
+
+
+def running(paths: Paths) -> Controller | None:
+    """The controller tt started, if its process is still that process.
+
+    A record whose process is gone is removed: the controller was killed, or the
+    machine restarted, and either way nothing is being served.
+    """
+    path = state_file(paths)
+    try:
+        raw = json.loads(path.read_text())
+        controller = Controller(**raw)
+    except (OSError, ValueError, TypeError):
+        return None
+    if _is_ours(controller):
+        return controller
+    try:
+        path.unlink()
+    except OSError:
+        pass
+    return None
+
+
+def _write_state(paths: Paths, controller: Controller) -> None:
+    path = state_file(paths)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(asdict(controller), indent=1) + "\n")
+    os.replace(tmp, path)
+
+
+# -- the endpoint -----------------------------------------------------------------------
+def _get(url: str) -> dict | None:
+    try:
+        with urllib.request.urlopen(url, timeout=_HTTP_TIMEOUT_S) as response:
+            doc = json.loads(response.read().decode("utf-8", "replace"))
+    except (OSError, ValueError, urllib.error.URLError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def healthy(url: str) -> bool:
+    return bool((_get(f"{url}/healthz") or {}).get("ok"))
+
+
+def cluster(url: str) -> dict | None:
+    """`GET /cluster`: the workers, what each has loaded, and the jobs in hand."""
+    return _get(f"{url}/cluster")
+
+
+def jobs_running(url: str) -> int:
+    doc = cluster(url) or {}
+    try:
+        return int((doc.get("jobs") or {}).get("running", 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def port_in_use(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.5)
+        return probe.connect_ex((HOST, port)) == 0
+
+
+# -- start and stop ---------------------------------------------------------------------
+def _log_tail(path: Path) -> str:
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return ""
+    return "\n".join(line for line in lines[-_LOG_TAIL_LINES:] if line.strip())
+
+
+def _group_alive(pgid: int) -> bool:
+    """Whether anything is left in the process group: the controller or a worker."""
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _kill_group(pid: int, timeout_s: float) -> None:
+    """SIGTERM to the controller's process group (it and its workers), then SIGKILL
+    to whatever is left. tt-bio's workers close their chips on SIGTERM.
+
+    Waits for the group, not the controller: it is gone in milliseconds, and a
+    worker is still closing its chip for a moment after. "Stopped, the chips are
+    free" has to be true when it is said.
+    """
+    for signum, wait_s in ((signal.SIGTERM, timeout_s), (signal.SIGKILL, 5.0)):
+        try:
+            os.killpg(pid, signum)
+        except (ProcessLookupError, PermissionError):
+            return
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            try:
+                # Reap it if it is this process's child; otherwise init does. A
+                # zombie leader keeps the group, so this has to happen first.
+                os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                pass
+            if not _group_alive(pid):
+                return
+            time.sleep(0.2)
+
+
+def start(
+    binary: Path,
+    *,
+    paths: Paths,
+    model: str,
+    port: int,
+    args: list[str],
+    env: dict[str, str],
+    chips: list[int],
+    ready_timeout_s: float | None = None,
+    on_wait=None,
+) -> Controller:
+    """Start `tt-bio controller` detached, wait until its workers are in, record it.
+
+    `args` and `env` are what `tt bio controller` would have handed tt-bio: the
+    chips spelled for it, and the grant that keeps it on them. `on_wait(online,
+    expected)` is called while workers register, for a progress line.
+    """
+    log = log_file(paths, port)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    argv = [str(binary), "controller", "--port", str(port), *args]
+    child_env = {**os.environ, **env}
+    child_env.setdefault("PYTHON_COLORS", "0")
+    with open(log, "wb") as out:
+        # A session of its own: it outlives this command, a Ctrl-C at the terminal
+        # that started it does not reach it, and its pid names the whole group.
+        proc = subprocess.Popen(
+            argv,
+            env=child_env,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    controller = Controller(
+        pid=proc.pid,
+        port=port,
+        model=model,
+        chips=list(chips),
+        started_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        log=str(log),
+        started_tick=_started_tick(proc.pid),
+    )
+    expected = max(1, len(chips))
+    if ready_timeout_s is None:
+        ready_timeout_s = READY_TIMEOUT_S
+    deadline = time.monotonic() + ready_timeout_s
+    online = 0
+    while time.monotonic() < deadline:
+        code = proc.poll()
+        if code is not None:
+            raise TTError(
+                "tt-bio's controller stopped before it was ready.",
+                why=f"It exited with status {code}. Its last words:\n{_log_tail(log)}".rstrip(),
+                next_step=f"The whole log is {log}. `tt bio status` shows the chips and "
+                "the compiler tt-bio needs.",
+                exit_code=ExitCode.TOOL_FAILED,
+                reason="serve.bio.controller_exited",
+                details={"status": code, "log": str(log)},
+            )
+        if healthy(controller.url):
+            online = int((cluster(controller.url) or {}).get("online_workers") or 0)
+            if on_wait is not None:
+                on_wait(online, expected)
+            if online >= expected:
+                _write_state(paths, controller)
+                return controller
+        time.sleep(0.5)
+    _kill_group(proc.pid, STOP_TIMEOUT_S)
+    raise TTError(
+        "tt-bio's controller did not come up.",
+        why=f"{online} of {expected} workers had opened their chip after "
+        f"{int(ready_timeout_s)} s, so tt stopped it rather than leave half a server "
+        f"running. Its last words:\n{_log_tail(log)}".rstrip(),
+        next_step=f"The whole log is {log}. `tt bio preflight` checks a chip can run a "
+        "model at all.",
+        exit_code=ExitCode.TOOL_FAILED,
+        reason="serve.bio.controller_not_ready",
+        details={"online": online, "expected": expected, "log": str(log)},
+    )
+
+
+def stop(paths: Paths, controller: Controller, *, timeout_s: float = STOP_TIMEOUT_S) -> None:
+    _kill_group(controller.pid, timeout_s)
+    try:
+        state_file(paths).unlink()
+    except OSError:
+        pass
+
+
+# -- `tt model ps` ----------------------------------------------------------------------
+def served_row(
+    paths: Paths, *, probe: bool = True, now: datetime | None = None
+) -> ServedModel | None:
+    """The controller as a `tt model ps` row, or None when tt is not running one."""
+    controller = running(paths)
+    if controller is None:
+        return None
+    now = now or datetime.now(timezone.utc)
+    try:
+        started = datetime.strptime(controller.started_at, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc
+        )
+        uptime = int((now - started).total_seconds())
+    except ValueError:
+        uptime = None
+    if not probe:
+        health = "unknown"
+    else:
+        health = "healthy" if healthy(controller.url) else "starting"
+    return ServedModel(
+        name=controller.model,
+        backend=BACKEND,
+        container=None,
+        container_id=None,
+        image=None,
+        port=controller.port,
+        # Not `/v1`: there is no OpenAI API here, and a URL that claimed one would
+        # be handed to a client that cannot use it.
+        base_url=controller.url,
+        status="running",
+        health=health,
+        started_at=controller.started_at,
+        uptime_s=uptime,
+        profile=None,
+        served_id=None,
+    )

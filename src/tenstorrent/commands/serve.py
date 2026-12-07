@@ -63,6 +63,8 @@ class Backend(str, Enum):
     inference_server = "inference-server"
     studio = "studio"
     model_manager = "model-manager"
+    # Never asked for by a flag: a tt-bio model has one path, and its name picks it.
+    bio = "tt-bio"
 
 
 def _stdin_isatty() -> bool:
@@ -223,6 +225,12 @@ def serve(
 
     For a bundle id, anything tt serve does not recognize is passed to tt-model —
     its own flags and its vLLM passthrough: `tt serve ns/model -- --max-model-len 4096`.
+
+    A tt-bio model (`tt model list --bio`) is served by tt-bio's controller: a
+    process on this host, not a container, that keeps models loaded on the chips
+    and takes work from `tt bio <command> --controller URL`. It is not an
+    OpenAI-compatible endpoint. Anything tt serve does not recognize is passed to
+    the controller: `tt serve boltz2 -- --device_ids 0,1`.
     """
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
@@ -274,6 +282,12 @@ def serve(
             next_step="Drop the flag, or use `tt serve --dry-run`.",
             exit_code=ExitCode.USAGE,
         )
+    if chosen is Backend.bio:
+        _serve_with_bio(
+            appctx, entry, workflow=workflow, device=device, port=port,
+            offline=offline, extra_args=extra_args, dry_run=dry_run,
+        )
+        return
     if extra_args:
         raise TTError(
             f"Unrecognized arguments for a catalog model: {' '.join(extra_args)}",
@@ -378,20 +392,33 @@ def _resolve_backend(
     if bio.is_bio(entry):
         # Before the backend flags are read: no flag changes the answer, and
         # "not served through studio" would be a true sentence about the wrong
-        # thing. These models are in the catalogue so people can find them
-        # (backends/bio/catalogue.py), not so they can be served.
+        # thing. A tt-bio model is served one way, by tt-bio's own controller.
         runs = bio.BY_NAME.get(entry.name)
-        how = f"\n  {runs.command}" if runs else f"\n  tt bio predict <input> --model {entry.name}"
-        raise TTError(
-            f"{entry.name} is not a served model.",
-            why="tt-bio models run as a command on this host, not as a server in a "
-            "container: there is no endpoint to start and nothing to send requests to.",
-            next_step=f"Run it with:{how}\n"
-            f"`tt model info {entry.name}` says what it does, and `tt bio example` "
-            "writes an input to try it on.",
-            exit_code=ExitCode.UNSUPPORTED,
-            reason="serve.bio_model",
-        )
+        if runs is None or not bio.served(runs):
+            how = (
+                f"\n  {runs.command}" if runs else f"\n  tt bio predict <input> --model {entry.name}"
+            )
+            raise TTError(
+                f"{entry.name} is not a served model.",
+                why="`tt serve` starts tt-bio's controller for a tt-bio model, and it "
+                "does not run this one. "
+                + (bio.why_not_served(runs) if runs else "It runs as a command instead."),
+                next_step=f"Run it with:{how}\n"
+                f"`tt model info {entry.name}` says what it does, and `tt bio example` "
+                "writes an input to try it on.",
+                exit_code=ExitCode.UNSUPPORTED,
+                reason="serve.bio_model",
+            )
+        if backend is not Backend.auto:
+            raise TTError(
+                f"{entry.name} is not served through {backend.value}.",
+                why="It is a tt-bio model: tt-bio's own controller serves it, on this "
+                "host and not in a container.",
+                next_step=f"Drop {_BACKEND_FLAGS[backend]}: `tt serve {entry.name}`.",
+                exit_code=ExitCode.UNSUPPORTED,
+                reason="serve.bio_model.backend",
+            )
+        return Backend.bio
     if backend is Backend.auto:
         return (
             Backend.inference_server
@@ -476,9 +503,9 @@ def _pick_model(appctx, catalog: ModelCatalog, backend: Backend) -> str:
             )
         label = "Pulled tt-model bundles"
     else:
-        # Never the tt-bio rows: they are in the catalogue so `tt model list` can
-        # show them, and `tt serve` refuses every one. Offering them here would be
-        # a numbered list whose first answer is an error.
+        # Never the tt-bio rows: the picker opens for a path flag, and no path
+        # flag serves them (`_resolve_backend`). Offering them here would be a
+        # numbered list whose first answer is an error.
         models = [m for m in catalog.list() if not bio.is_bio(m)]
         if backend is not Backend.auto:
             models = [m for m in models if backend.value in m.backends]
@@ -567,13 +594,182 @@ def _serve_with_studio(
     studio.serve(entry, offline=offline, device=device, port=port)
 
 
+# What `tt serve <bio model>` will not take from the caller, because tt sets it.
+_BIO_OWN_FLAGS = ("--port", "--no-local-workers")
+
+
+def _bio_chips(env: dict[str, str]) -> list[int]:
+    """The chips in a grant (`TT_BIO_LEASE_CARDS=0,1`), or none when tt made none."""
+    from .bio import GRANT_ENV
+
+    return [int(c) for c in env.get(GRANT_ENV, "").split(",") if c.strip().isdigit()]
+
+
+def _serve_with_bio(
+    appctx,
+    entry: ModelInfo,
+    *,
+    workflow: Workflow,
+    device: str | None,
+    port: int | None,
+    offline: bool,
+    extra_args: list[str],
+    dry_run: bool,
+) -> None:
+    """Start tt-bio's controller for a tt-bio model, or say it is already up.
+
+    The chips, the compiler and the refusals are `tt bio controller`'s own
+    (`commands/bio.py`): this is that command, detached, waited for and recorded,
+    so that `tt model ps` and `tt model stop` know about it.
+    """
+    from ..backends.bio import serving
+    from . import bio as bio_cmd
+
+    model = bio.BY_NAME[entry.name]
+    if workflow is not Workflow.server:
+        raise TTError(
+            f"--workflow {workflow.value} is not available for a tt-bio model.",
+            why="benchmarks and evals are tt-inference-server workflows.",
+            next_step=f"Drop --workflow: `tt serve {entry.name}`.",
+            exit_code=ExitCode.UNSUPPORTED,
+        )
+    if device is not None:
+        raise TTError(
+            "--device does not apply to a tt-bio model.",
+            why="It names a board configuration for tt-inference-server. tt-bio's "
+            "controller takes chips, and by default every chip nothing else is using.",
+            next_step=f"Pick the chips with `tt serve {entry.name} -- --device_ids 0,1`.",
+            exit_code=ExitCode.USAGE,
+        )
+    for flag in _BIO_OWN_FLAGS:
+        if any(arg == flag or arg.startswith(flag + "=") for arg in extra_args):
+            raise TTError(
+                f"{flag} is not passed through to tt-bio's controller.",
+                why="tt sets the port from its own --port, and starts the workers "
+                "itself so it can tell when the server is ready.",
+                next_step=f"Use `tt serve {entry.name} --port <n>`."
+                if flag == "--port"
+                else "Drop it.",
+                exit_code=ExitCode.USAGE,
+            )
+    port = port or serving.DEFAULT_PORT
+    current = serving.running(appctx.paths)
+    if dry_run:
+        url = current.url if current else f"http://{serving.HOST}:{port}"
+        appctx.output.emit(
+            {
+                "model": entry.name,
+                "backend": serving.BACKEND,
+                "url": url,
+                "port": current.port if current else port,
+                "running": current is not None,
+                "argv": ["tt-bio", "controller", "--port", str(port), *extra_args],
+                "submit": bio.submit_command(model, url),
+            },
+            renderer=_plan_renderer,
+        )
+        return
+    if current is not None:
+        # One controller serves every tt-bio model, so a second `tt serve` is a
+        # question about the first, not a second server on the same chips.
+        _emit_bio_served(appctx, model, current, already=True)
+        return
+    if serving.port_in_use(port):
+        raise TTError(
+            f"Port {port} is already in use.",
+            why="Something tt did not start is listening there, so tt-bio's "
+            "controller cannot.",
+            next_step=f"Pick another: `tt serve {entry.name} --port <n>`.",
+            exit_code=ExitCode.ERROR,
+            reason="serve.bio.port_in_use",
+        )
+    ui = appctx.output.ui
+    ui.register_phases(PHASES)
+    with ui.phase("Checks"):
+        with ui.step("Chips") as step:
+            args, env = bio_cmd._grant(appctx, list(extra_args), command="controller")
+            chips = _bio_chips(env)
+            step.detail(", ".join(str(c) for c in chips) if chips else "tt-bio decides")
+    with ui.phase("Prepare"):
+        with ui.step("Resolving tt-bio"):
+            binary = appctx.registry.ensure(bio_cmd.TOOL, offline=offline)
+        bio_cmd._ready_compiler(appctx, binary)
+    with ui.phase(START_PHASE):
+        with ui.step("Starting tt-bio's controller") as step:
+            controller = serving.start(
+                binary,
+                paths=appctx.paths,
+                model=entry.name,
+                port=port,
+                args=args,
+                env=env,
+                chips=chips,
+                on_wait=lambda online, expected: step.detail(
+                    f"{online} of {expected} workers ready"
+                ),
+            )
+    _emit_bio_served(appctx, model, controller, already=False)
+
+
+def _emit_bio_served(appctx, model, controller, *, already: bool) -> None:
+    payload = {
+        "model": model.name,
+        "backend": bio.BACKEND,
+        "url": controller.url,
+        "port": controller.port,
+        "pid": controller.pid,
+        "chips": controller.chips,
+        "log": controller.log,
+        "already_running": already,
+        "started_for": controller.model,
+        "submit": bio.submit_command(model, controller.url),
+    }
+    appctx.output.emit(payload, renderer=_bio_served_renderer)
+
+
+def _bio_served_renderer(d: dict) -> str:
+    on = f" on chip{'s' if len(d['chips']) != 1 else ''} " + ", ".join(
+        str(c) for c in d["chips"]
+    ) if d["chips"] else ""
+    if d["already_running"] and d["started_for"] == d["model"]:
+        first = f"{d['model']} is already served by tt-bio's controller at {d['url']}{on}."
+    elif d["already_running"]:
+        first = (
+            f"tt-bio's controller is already serving at {d['url']}{on} (started for "
+            f"{d['started_for']}). It takes {d['model']} too."
+        )
+    else:
+        first = f"{d['model']} is served by tt-bio's controller at {d['url']}{on}."
+    return (
+        f"{first}\n"
+        f"Send it work with:\n  {d['submit']}\n"
+        "One controller takes every tt-bio model that has `--controller`; each chip "
+        "keeps the last model it ran loaded, so the next run of it skips the load.\n"
+        f"`tt model ps` shows it, `tt model logs {d['started_for']}` its output, and "
+        f"`tt model stop {d['started_for']}` stops it and frees the chips."
+    )
+
+
 def _plan_renderer(plan: dict) -> Group:
     table = Table(title=f"tt serve {plan['model']} — dry run", show_header=False)
     table.add_column("field", style="bold")
     # fold, not the default ellipsis: an image ref or a cache path is only useful
     # in full.
     table.add_column("value", overflow="fold")
-    if plan.get("backend") == "tt-model":
+    if plan.get("backend") == "tt-bio":
+        table.add_row("backend", "tt-bio controller (a host process, no container)")
+        table.add_row(
+            "endpoint",
+            f"{plan['url']}"
+            + ("  [dim](already running)[/dim]" if plan["running"] else ""),
+        )
+        table.add_row(
+            "chips",
+            "[dim]every chip nothing else is using, unless `-- --device_ids` names "
+            "them[/dim]",
+        )
+        table.add_row("send it work", plan["submit"])
+    elif plan.get("backend") == "tt-model":
         table.add_row("backend", "tt-model (bundle)")
         bundle = plan["bundle"]
         if bundle:

@@ -14,6 +14,8 @@ shared label, so the listing cannot be a docker filter:
 * tt-model — every container carries the `org.tenstorrent.tt-model` label family
   (`.repo`, `.profile`, …); the port is whatever it published, never a profile
   default (a live bundle published 20000).
+* tt-bio — no container at all: its controller is a host process `tt serve`
+  started and recorded (`backends/bio/serving.py`), added when `paths` is given.
 * TT-Studio — model containers are named exactly after the catalog model
   (`Qwen3.5-9B`, `Llama-3.1-8B-Instruct`), whether built from studio's own
   `studio_images` family or from tt-inference-server's images (studio deploys
@@ -81,9 +83,13 @@ def list_served(
     include_stopped: bool = False,
     probe: bool = True,
     now: datetime | None = None,
+    paths=None,
 ) -> list[ServedModel]:
     """Every model server on this machine, running rows first. With no container
-    runtime, only bare-metal bundle servers are listed."""
+    runtime, only bare-metal bundle servers are listed.
+
+    `paths` adds tt-bio's controller, which is a host process tt keeps a record
+    of rather than a container the runtime can list."""
     now = now or datetime.now(UTC)
     rows: list[ServedModel] = []
     catalog = _Catalog()
@@ -95,6 +101,14 @@ def list_served(
     rows += [_bundle_row(server, now) for server in bare_metal.running_servers()]
     if probe:
         rows = _probe_rows(rows, catalog)
+    if paths is not None:
+        # After the probe, which asks every row for /v1/models: the controller has
+        # no OpenAI API and is asked for its own /healthz instead.
+        from ..bio import serving as bio_serving
+
+        controller = bio_serving.served_row(paths, probe=probe, now=now)
+        if controller is not None:
+            rows.append(controller)
     rows.sort(key=lambda r: (r.status != "running", r.port or 0, r.name.lower()))
     return rows
 

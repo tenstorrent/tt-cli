@@ -1,0 +1,374 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 Tenstorrent USA, Inc.
+
+"""`tt serve <bio model>`: tt-bio's controller as a served model.
+
+The controller here is the fake tt-bio in its FAKE_TT_BIO_SERVE mode: a real
+process in a session of its own, listening on a real port, so what is tested is
+what happens on a box — that it outlives the command that started it, that
+`tt model ps` finds it, that `tt model stop` takes it and its group down, and
+that a record left behind by a dead one is not believed.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import socket
+import time
+from pathlib import Path
+
+import pytest
+
+from tenstorrent.backends.bio import catalogue as bio
+from tenstorrent.backends.bio import serving
+from tenstorrent.cli import app
+from tenstorrent.config.paths import Paths
+from tenstorrent.errors import ExitCode
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@pytest.fixture(autouse=True)
+def wide_terminal(monkeypatch):
+    monkeypatch.setenv("COLUMNS", "200")
+
+
+@pytest.fixture
+def paths(isolated_dirs) -> Paths:
+    return Paths(
+        config_dir=Path(os.environ["TT_CONFIG_DIR"]),
+        data_dir=Path(os.environ["TT_DATA_DIR"]),
+        cache_dir=Path(os.environ["TT_CACHE_DIR"]),
+    )
+
+
+@pytest.fixture
+def box(bio_bin, bio_docker, bio_chips, bio_handoff, monkeypatch, paths):
+    """A four-chip box with nothing running, and a tt-bio whose `controller`
+    listens. Whatever a test starts is stopped when it ends, passed or not."""
+    bio_chips(4)
+    monkeypatch.setenv("FAKE_TT_BIO_SERVE", "1")
+    port = _free_port()
+    yield port
+    left = serving.running(paths)
+    if left is not None:
+        serving.stop(paths, left, timeout_s=5)
+
+
+def _said(result) -> str:
+    return " ".join(result.output.split())
+
+
+def _serve(runner, port, *args):
+    return runner.invoke(app, ["serve", "boltz2", "--port", str(port), *args])
+
+
+# -- starting it ------------------------------------------------------------------------
+def test_serve_starts_the_controller_on_every_free_chip(runner, box, paths, bio_bin):
+    result = _serve(runner, box)
+    assert result.exit_code == 0, result.output
+    controller = serving.running(paths)
+    assert controller is not None and controller.model == "boltz2"
+    assert controller.chips == [0, 1, 2, 3]
+    assert serving.healthy(controller.url)
+    # What tt-bio was handed: tt's port, the chips in the controller's own spelling,
+    # and the grant that keeps it on them.
+    call = [json.loads(line) for line in bio_bin.read_text().splitlines()][-1]
+    assert call["argv"] == ["controller", "--port", str(box), "--device_ids", "0,1,2,3"]
+    assert call["lease_cards"] == "0,1,2,3"
+
+
+def test_serve_says_how_to_send_it_work(runner, box):
+    said = _said(_serve(runner, box))
+    url = f"http://127.0.0.1:{box}"
+    assert f"boltz2 is served by tt-bio's controller at {url} on chips 0, 1, 2, 3" in said
+    assert f"tt bio predict <input.yaml> --model boltz2 --controller {url}" in said
+    assert "tt model stop boltz2" in said
+
+
+def test_it_outlives_the_command_that_started_it(runner, box, paths):
+    """The whole point of serving: the command returns and the server stays."""
+    _serve(runner, box)
+    controller = serving.running(paths)
+    # A session of its own, so a Ctrl-C at the terminal that ran `tt serve` is not
+    # delivered to it.
+    assert os.getsid(controller.pid) == controller.pid != os.getsid(0)
+
+
+def test_the_chips_can_be_chosen(runner, box, paths):
+    result = _serve(runner, box, "--", "--device_ids", "1,2")
+    assert result.exit_code == 0, result.output
+    assert serving.running(paths).chips == [1, 2]
+
+
+def test_a_held_chip_is_refused_before_anything_starts(
+    runner, box, paths, bio_docker, bio_container_on
+):
+    bio_docker(bio_container_on(2))
+    result = _serve(runner, box, "--", "--device_ids", "2,3")
+    assert result.exit_code == ExitCode.TOOL_FAILED
+    assert "Chip 2 is in use by a running container" in _said(result)
+    assert serving.running(paths) is None
+
+
+def test_json_carries_the_endpoint_and_the_command(runner, box):
+    result = runner.invoke(app, ["serve", "esmc-600m", "--port", str(box), "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["backend"] == "tt-bio"
+    assert payload["url"] == f"http://127.0.0.1:{box}"
+    assert payload["chips"] == [0, 1, 2, 3]
+    assert payload["already_running"] is False
+    assert payload["submit"].startswith("tt bio embed <input.fasta> --model esmc-600m --controller")
+
+
+# -- one controller, every model --------------------------------------------------------
+def test_a_second_serve_finds_the_first(runner, box, paths):
+    _serve(runner, box)
+    first = serving.running(paths)
+    result = runner.invoke(app, ["serve", "esmc-600m"])
+    assert result.exit_code == 0, result.output
+    assert serving.running(paths).pid == first.pid
+    said = _said(result)
+    assert "already serving" in said and "(started for boltz2)" in said
+    assert f"tt bio embed <input.fasta> --model esmc-600m --controller {first.url}" in said
+
+
+def test_a_second_serve_of_the_same_model_says_so_plainly(runner, box):
+    _serve(runner, box)
+    said = _said(runner.invoke(app, ["serve", "boltz2"]))
+    assert f"boltz2 is already served by tt-bio's controller at http://127.0.0.1:{box}" in said
+
+
+def test_dry_run_starts_nothing(runner, box, paths):
+    result = _serve(runner, box, "--dry-run")
+    assert result.exit_code == 0, result.output
+    assert "tt-bio controller (a host process, no container)" in _said(result)
+    assert serving.running(paths) is None
+
+
+# -- what it will not do ----------------------------------------------------------------
+@pytest.mark.parametrize(
+    "name, why, command",
+    [
+        ("nesso1", "has no `--controller` option", "tt bio affinity <ligands/>"),
+        (
+            "boltzgen",
+            "fails in tt-bio 0.49.0",
+            "tt bio design <binder.yaml> --model boltzgen",
+        ),
+    ],
+)
+def test_a_model_the_controller_does_not_run_is_still_refused(
+    runner, box, paths, name, why, command
+):
+    """Starting a controller for one of these would be a server that cannot do the
+    one thing it was asked for. The refusal says which of two reasons, and the
+    command that does run the model."""
+    assert not bio.served(bio.BY_NAME[name])
+    result = runner.invoke(app, ["serve", name])
+    assert result.exit_code == ExitCode.UNSUPPORTED
+    said = _said(result)
+    assert f"{name} is not a served model" in said
+    assert why in said and command in said
+    assert serving.running(paths) is None
+
+
+def test_every_other_model_is_served(box):
+    assert {m.name for m in bio.MODELS if not bio.served(m)} == {"nesso1", "boltzgen"}
+
+
+def test_a_design_run_is_not_pointed_at_the_controller(runner, box, paths, monkeypatch):
+    """`design` has a `--controller` option and fails through it, so the way out
+    offered is stopping the controller, not adding the option."""
+    _serve(runner, box)
+    monkeypatch.setattr("tenstorrent.commands.bio.chips.free", lambda *a, **kw: [])
+    monkeypatch.setattr(
+        "tenstorrent.commands.bio.chips.leased", lambda held, *a, **kw: set(held)
+    )
+    said = _said(runner.invoke(app, ["bio", "design", "binder.yaml"]))
+    assert "`tt model stop boltz2` stops it and frees them" in said
+    assert "--controller" not in said
+
+
+@pytest.mark.parametrize("flag", ["--studio", "--inference-server", "--model-manager"])
+def test_a_path_flag_is_refused_by_name(runner, box, flag):
+    result = runner.invoke(app, ["serve", "boltz2", flag])
+    assert result.exit_code == ExitCode.UNSUPPORTED
+    assert f"Drop {flag}" in _said(result)
+
+
+@pytest.mark.parametrize(
+    "args, said",
+    [
+        (["--device", "p300x2"], "--device does not apply to a tt-bio model"),
+        (["--workflow", "evals"], "--workflow evals is not available for a tt-bio model"),
+        (["--", "--port", "9"], "--port is not passed through"),
+        (["--", "--no-local-workers"], "--no-local-workers is not passed through"),
+        (["--detach"], "--detach only applies to a tt-model bundle"),
+    ],
+)
+def test_options_that_do_not_apply_are_refused(runner, box, paths, args, said):
+    result = runner.invoke(app, ["serve", "boltz2", *args])
+    assert result.exit_code != 0
+    assert said in _said(result)
+    assert serving.running(paths) is None
+
+
+def test_a_port_something_else_has_is_refused(runner, box, paths):
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", box))
+        taken.listen()
+        result = _serve(runner, box)
+    assert result.exit_code == ExitCode.ERROR
+    assert f"Port {box} is already in use" in _said(result)
+    assert serving.running(paths) is None
+
+
+# -- when it does not come up -----------------------------------------------------------
+def test_a_controller_that_dies_is_reported_with_its_last_words(
+    runner, box, paths, monkeypatch
+):
+    monkeypatch.setenv("FAKE_TT_BIO_SERVE", "dies")
+    result = _serve(runner, box)
+    assert result.exit_code == ExitCode.TOOL_FAILED
+    said = _said(result)
+    assert "stopped before it was ready" in said
+    assert "could not open device 0" in said
+    assert serving.running(paths) is None
+
+
+def test_a_controller_missing_a_worker_is_stopped_not_left_half_up(
+    runner, box, paths, monkeypatch
+):
+    """Three of four chips open is not the server that was asked for."""
+    monkeypatch.setenv("FAKE_TT_BIO_SERVE", "3")
+    monkeypatch.setattr(serving, "READY_TIMEOUT_S", 1.5)
+    result = _serve(runner, box)
+    assert result.exit_code == ExitCode.TOOL_FAILED
+    assert "3 of 4 workers had opened their chip" in _said(result)
+    assert serving.running(paths) is None
+    assert not serving.port_in_use(box)
+
+
+# -- `tt model ps`, `stop`, `logs` ------------------------------------------------------
+def test_ps_lists_it_with_no_container(runner, box, fake_docker):
+    _serve(runner, box)
+    result = runner.invoke(app, ["model", "ps", "--json"])
+    assert result.exit_code == 0, result.output
+    (row,) = json.loads(result.stdout)["served"]
+    assert row["name"] == "boltz2" and row["backend"] == "tt-bio"
+    assert row["container"] is None and row["port"] == box
+    assert row["health"] == "healthy"
+    # No /v1: there is no OpenAI API behind it.
+    assert row["base_url"] == f"http://127.0.0.1:{box}"
+
+
+def test_ps_names_offers_it_to_stop(runner, box, fake_docker):
+    _serve(runner, box)
+    result = runner.invoke(app, ["model", "ps", "--names"])
+    assert result.output.split() == ["boltz2"]
+
+
+def test_ps_is_unchanged_with_nothing_served(runner, box, fake_docker):
+    result = runner.invoke(app, ["model", "ps", "--json"])
+    assert json.loads(result.stdout)["served"] == []
+
+
+def test_stop_takes_it_down_and_frees_the_port(runner, box, paths, fake_docker):
+    _serve(runner, box)
+    pid = serving.running(paths).pid
+    result = runner.invoke(app, ["model", "stop", "boltz2"])
+    assert result.exit_code == 0, result.output
+    assert f"Stopped tt-bio's controller on port {box}; chips 0, 1, 2, 3 are free." in _said(
+        result
+    )
+    assert serving.running(paths) is None
+    assert not serving.port_in_use(box)
+    with pytest.raises(ProcessLookupError):
+        os.killpg(pid, 0)
+
+
+def test_any_bio_model_name_stops_it(runner, box, paths, fake_docker):
+    """One controller serves them all, so there is never a second one to mean."""
+    _serve(runner, box)
+    result = runner.invoke(app, ["model", "stop", "esmc-600m"])
+    assert result.exit_code == 0, result.output
+    assert serving.running(paths) is None
+
+
+def test_stop_with_nothing_running_is_not_an_error(runner, box, fake_docker):
+    result = runner.invoke(app, ["model", "stop", "boltz2"])
+    assert result.exit_code == 0
+    assert "Nothing running for boltz2." in result.output
+
+
+def test_logs_prints_what_the_controller_wrote(runner, box):
+    _serve(runner, box)
+    result = runner.invoke(app, ["model", "logs", "boltz2"])
+    assert result.exit_code == 0, result.output
+    assert f"Controller listening on http://127.0.0.1:{box}" in result.output
+
+
+def test_logs_refuses_what_a_file_cannot_answer(runner, box):
+    result = runner.invoke(app, ["model", "logs", "boltz2", "--since", "10m"])
+    assert result.exit_code == ExitCode.USAGE
+    assert "--since does not apply to a tt-bio model" in _said(result)
+
+
+# -- a record that outlived its process -------------------------------------------------
+def test_a_controller_that_was_killed_is_not_believed(runner, box, paths, fake_docker):
+    _serve(runner, box)
+    controller = serving.running(paths)
+    os.killpg(controller.pid, signal.SIGKILL)
+    deadline = time.monotonic() + 5
+    while serving._group_alive(controller.pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert serving.running(paths) is None
+    assert not serving.state_file(paths).exists()
+    result = runner.invoke(app, ["model", "ps", "--json"])
+    assert json.loads(result.stdout)["served"] == []
+
+
+def test_a_reused_pid_is_not_mistaken_for_the_controller(paths):
+    """The record names a pid that is alive — this test's own — but that started at
+    another moment than the controller did."""
+    stale = serving.Controller(
+        pid=os.getpid(), port=1, model="boltz2", chips=[0],
+        started_at="2026-01-01T00:00:00Z", log="x", started_tick=1,
+    )
+    serving._write_state(paths, stale)
+    assert serving.running(paths) is None
+
+
+# -- the rest of `tt bio`, while it is up -----------------------------------------------
+def test_a_run_that_wants_its_chips_is_pointed_at_it(runner, box, paths, monkeypatch):
+    """The controller holds tt-bio's lease like any run, but it does not end, and it
+    will take the work. "Another tt-bio run frees its chips when it ends" is the
+    wrong thing to say about it."""
+    _serve(runner, box)
+    controller = serving.running(paths)
+    # What the chip check reads once the controller's workers hold their leases.
+    monkeypatch.setattr("tenstorrent.commands.bio.chips.free", lambda *a, **kw: [])
+    monkeypatch.setattr(
+        "tenstorrent.commands.bio.chips.leased", lambda held, *a, **kw: set(held)
+    )
+    result = runner.invoke(app, ["bio", "predict", "prot.yaml"])
+    assert result.exit_code == ExitCode.TOOL_FAILED
+    said = _said(result)
+    assert "in use by tt-bio's controller, which `tt serve boltz2` started" in said
+    assert f"adding `--controller {controller.url}`" in said
+    assert "`tt model stop boltz2` stops it and frees them" in said
+
+
+def test_status_shows_it_only_when_there_is_one(runner, box):
+    assert "controller" not in runner.invoke(app, ["bio", "status"]).output
+    _serve(runner, box)
+    said = _said(runner.invoke(app, ["bio", "status"]))
+    assert f"http://127.0.0.1:{box}, chips 0, 1, 2, 3 (`tt serve boltz2`)" in said

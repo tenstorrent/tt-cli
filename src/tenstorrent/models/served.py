@@ -26,12 +26,14 @@ class ServedModel:
     """
 
     name: str  # catalog name when known, else the best identity we have
-    backend: str  # inference-server | model-manager | studio | unknown
-    container: str | None  # None for a server found only by probing
+    backend: str  # inference-server | model-manager | studio | tt-bio | unknown
+    container: str | None  # None for a server found only by probing, and for tt-bio
     container_id: str | None  # 12 chars
     image: str | None
     port: int | None  # published host port; None if the container publishes none
-    base_url: str | None  # http://127.0.0.1:<port>/v1 when the port is known
+    # http://127.0.0.1:<port>/v1 when the port is known. tt-bio's controller has no
+    # OpenAI API, so its URL has no /v1: it is what `tt bio ... --controller` takes.
+    base_url: str | None
     status: str  # docker State.Status verbatim: running | exited | created | …
     health: str  # healthy | starting | stopped | unknown
     started_at: str | None  # ISO 8601 UTC, whole seconds; None if never started

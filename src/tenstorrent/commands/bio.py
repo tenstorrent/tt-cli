@@ -69,7 +69,7 @@ from typing import Callable
 
 import typer
 
-from ..backends.bio import compiler, failures, session
+from ..backends.bio import catalogue, compiler, failures, session
 from ..backends.bio.wording import UPSTREAM_COMMANDS, as_tt
 from ..backends.serving import chips
 from ..cli import NoColorFlag, QuietFlag, VerboseFlag, handle_tt_errors
@@ -728,7 +728,53 @@ def _grant_training(
     return [*args, *_chip_argv("train", chosen)], {GRANT_ENV: _listed(chosen)}
 
 
+def _held_by_the_controller(
+    appctx: AppContext, err: TTError, command: str | None, args: list[str]
+) -> None:
+    """Say so when the chips a run could not have belong to the controller `tt serve`
+    started. It holds tt-bio's lease like any run, but it does not end by itself,
+    and unlike any run it will take this one's work."""
+    from ..backends.bio import serving
+
+    held = err.details.get("held") or []
+    controller = serving.running(appctx.paths)
+    if controller is None or not held or not set(held) <= set(controller.chips):
+        return
+    err.what = (
+        f"{_sentence(_in_use(sorted(held)))[:-1]} by tt-bio's controller, which "
+        f"`tt serve {controller.model}` started."
+    )
+    err.why = (
+        "The controller keeps its chips open until it is stopped, so a run that "
+        "opens a chip itself cannot have one of them."
+    )
+    stop = f"`tt model stop {controller.model}` stops it and frees them."
+    if command in catalogue.CONTROLLER_VERBS and not _flag_value(args, "--controller"):
+        err.next_step = (
+            f"Send this run to it by adding `--controller {controller.url}`. Or {stop}"
+        )
+    else:
+        err.next_step = stop[0].upper() + stop[1:]
+    err.details["controller"] = controller.url
+
+
 def _grant(
+    appctx: AppContext,
+    args: list[str],
+    *,
+    command: str | None = None,
+    require_free: bool = True,
+) -> tuple[list[str], dict[str, str]]:
+    """`_grant_chips`, with a busy chip explained when the controller has it."""
+    try:
+        return _grant_chips(appctx, args, command=command, require_free=require_free)
+    except TTError as err:
+        if err.reason == "bio.device.in_use":
+            _held_by_the_controller(appctx, err, command, args)
+        raise
+
+
+def _grant_chips(
     appctx: AppContext,
     args: list[str],
     *,
@@ -1838,6 +1884,7 @@ def status(
             "check": {**check.to_dict(), "summary": unknown, "next_step": unguarded},
         },
         "grant_env": GRANT_ENV,
+        "controller": _controller_status(appctx),
     }
 
     def render(data: dict) -> RenderableType:
@@ -1855,6 +1902,14 @@ def status(
         else:
             table.add_row("chips free", ", ".join(map(str, chip["free"])) or "none")
             table.add_row("chips held", ", ".join(map(str, chip["held"])) or "none")
+        served = data["controller"]
+        if served is not None:
+            # Only when there is one: most boxes never start it, and a row saying
+            # so would be noise on every one of them.
+            on = f", chips {', '.join(map(str, served['chips']))}" if served["chips"] else ""
+            table.add_row(
+                "controller", f"{served['url']}{on} (`tt serve {served['model']}`)"
+            )
         advice = [
             (data["compiler"] or {}).get("next_step"),
             chip["check"]["next_step"] if chip["present"] else None,
@@ -1865,6 +1920,21 @@ def status(
         return table
 
     appctx.output.emit(payload, renderer=render)
+
+
+def _controller_status(appctx: AppContext) -> dict | None:
+    """The controller `tt serve` started, for `tt bio status`. None when there is none."""
+    from ..backends.bio import serving
+
+    controller = serving.running(appctx.paths)
+    if controller is None:
+        return None
+    return {
+        "url": controller.url,
+        "model": controller.model,
+        "chips": controller.chips,
+        "pid": controller.pid,
+    }
 
 
 @handle_tt_errors
