@@ -178,7 +178,7 @@ def test_tt_bio_is_told_how_wide_the_terminal_is(runner, bio_bin, bio_docker, mo
     monkeypatch.delenv("COLUMNS", raising=False)
     monkeypatch.setattr(
         "tenstorrent.commands.bio.shutil.get_terminal_size",
-        lambda *args: os.terminal_size((60, 24)),
+        lambda *args, **kwargs: os.terminal_size((60, 24)),
     )
 
     result = runner.invoke(app, ["bio", "embed", "--help"])
