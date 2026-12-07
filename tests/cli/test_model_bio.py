@@ -146,15 +146,14 @@ def test_bio_refuses_the_community_flags(runner, other):
     assert "--bio" in result.output and other in " ".join(result.output.split())
 
 
-def test_the_table_says_how_they_are_served(runner):
-    """Same table and same columns as every other row; the caption says what is
-    different about serving one of these."""
+def test_the_table_says_nothing_special_about_them(runner):
+    """One table for every model: tt-bio is named as a source beside the others,
+    and the caption carries no sentence that is only about its rows."""
     result = runner.invoke(app, ["model", "list", "--all"])
     assert result.exit_code == 0, result.output
-    assert (
-        "a tt-bio row is served by tt-bio's controller, a process on this host rather "
-        "than a container" in " ".join(result.output.split())
-    )
+    said = " ".join(result.output.split())
+    assert "HuggingFace/local community vs. tt-bio. profiles:" in said
+    assert "controller" not in said
 
 
 # -- the weights column ---------------------------------------------------------------

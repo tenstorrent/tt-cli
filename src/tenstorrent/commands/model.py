@@ -140,8 +140,7 @@ def _validate_hardware(hardware: str) -> str:
 
 _MODEL_CAPTION = (
     "source: tt-inference-server/tt-studio catalog vs. HuggingFace/local community "
-    "vs. `tt bio`; a tt-bio row is served by tt-bio's controller, a process on "
-    "this host rather than a container, and also runs directly under `tt bio`. "
+    "vs. tt-bio. "
     "profiles: smallest board/mesh tag per capability. "
     "`tt model list --help` for details."
 )
