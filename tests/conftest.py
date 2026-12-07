@@ -235,6 +235,10 @@ def isolated_dirs(request, tmp_path, monkeypatch):
         # `tt launch` writes third-party client configs under $XDG_CONFIG_HOME, so
         # without this a test would edit the developer's own opencode.json.
         ("XDG_CONFIG_HOME", "xdg-config"),
+        # Jupyter keeps a file per running server under $XDG_DATA_HOME/jupyter, and
+        # `tt launch list` reads that directory, so without this a listing would
+        # report the developer's own notebooks (under --hardware, where HOME is real).
+        ("XDG_DATA_HOME", "xdg-data"),
     ):
         monkeypatch.setenv(var, str(tmp_path / sub))
     # Never inherit manifest/golden/catalog overrides from the outer shell, nor the
@@ -246,7 +250,12 @@ def isolated_dirs(request, tmp_path, monkeypatch):
         "HF_TOKEN",
         "HF_TOKEN_PATH",
         "TT_BIO_LEASE_HOST",
-        # A shell opened inside `tt bio notebook` carries a grant, and the bio tests
+        # Any of these three moves Jupyter's runtime directory out of the redirected
+        # XDG_DATA_HOME above, back onto the developer's own machine.
+        "JUPYTER_RUNTIME_DIR",
+        "JUPYTER_DATA_DIR",
+        "JUPYTER_PLATFORM_DIRS",
+        # A shell opened inside `tt bio start` carries a grant, and the bio tests
         # assert on whether tt set one.
         "TT_BIO_LEASE_CARDS",
         "TT_BIO_SFPI_ARCHIVE",

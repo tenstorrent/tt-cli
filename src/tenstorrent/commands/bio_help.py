@@ -159,7 +159,7 @@ def not_installed(spelling: str, summary: str | None, *, width: int = MAX_WIDTH 
         _block(
             "tt-bio is not installed yet, so its options for this command cannot be "
             "listed. `tt bio install-deps` installs it without running anything (about "
-            "7 GB on disk; `tt bio notebook` and the first run of a model install it "
+            "7 GB on disk; `tt bio start` and the first run of a model install it "
             "too). Then ask again.",
             width,
         )

@@ -222,6 +222,13 @@ EXAMPLES: tuple[Example, ...] = (
 
 NAMES = tuple(example.name for example in EXAMPLES)
 
+# Where `tt bio example` writes when nobody says otherwise. It makes its own
+# directory rather than filling the one you are standing in, so every path
+# anything quotes at a reader starts here -- the starter notebook's closing
+# one-liner included, which is why this is a constant and not a literal in
+# `commands/bio.py`.
+DEFAULT_DIR = "tt-bio-example"
+
 
 def chosen(names: list[str] | None) -> list[Example]:
     """The examples `names` asks for, in the order they are written. No names is

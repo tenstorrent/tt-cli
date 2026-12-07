@@ -1,15 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2025-2026 Tenstorrent USA, Inc.
 
-"""The notebook `tt bio notebook` seeds a fresh working directory with.
+"""The notebook `tt bio start` seeds a fresh working directory with.
 
 Built in Python rather than shipped as a .ipynb so the chips the run was actually
 granted can be written into it, and so it is testable as data instead of a blob.
 
-It drives the `tt-bio` CLI rather than importing a fold function: tt-bio's Python
-surface is `esmc`, `saprot`, `rfd4` and friends, and there is no public `predict`
-entry point to depend on. Shelling out is also the honest demo — it is the command
-the reader will use again tomorrow, and the notebook shows it rather than hiding it.
+It shells out rather than importing a fold function: tt-bio's Python surface is
+`esmc`, `saprot`, `rfd4` and friends, and there is no public `predict` entry point
+to depend on. Shelling out is also the honest demo — it is the command the reader
+will use again tomorrow, and the notebook shows it rather than hiding it.
+
+What it shells out to is `tt bio ...`, not `tt-bio ...`. Someone who got here
+through tt has a `tt`; the `tt-bio` under it is tt's to install, pin and point at
+the right compiler, and it is on this notebook's PATH only because tt put it there
+(`launchers/notebook.py`). Every line of the closing section is therefore a line
+that runs in a terminal on a clean install, which is what DEVSTACK-668 asks for,
+and the chip grant and the failure messages come with it.
 """
 
 from __future__ import annotations
@@ -46,16 +53,26 @@ def _code(text: str) -> dict:
 
 def starter_cells(chips: list[int] | None) -> list[dict]:
     """The cells of the seeded notebook, in order."""
+    # What this says has to stay true for as long as the tab is open, which rules
+    # out "reserved for it". The fold cell goes through `tt bio predict`, and tt
+    # works the chips out again at that moment: if a served model takes one while
+    # you are reading, the fold runs on what is left and says so on its first
+    # line. Naming the chips that were free at launch is still worth doing -- it
+    # is how you tell a box with four from a box with one -- but as a reading
+    # taken then, not a promise held since.
     if chips:
         granted = (
-            f"This notebook was started with **chip(s) {', '.join(map(str, chips))}** "
-            "reserved for it — the chips no served model was holding."
+            f"**Chip(s) {', '.join(map(str, chips))}** were free when this notebook "
+            "opened — the ones no served model was holding. Each `tt bio` cell below "
+            "checks again when you run it and prints the chips it got, so you can see "
+            "if that changed."
         )
     else:
         granted = (
-            "No chip grant was recorded for this notebook, so tt-bio will choose for "
-            "itself. If something else on this box is serving a model, stop it first "
-            "or pass `--devices` below."
+            "No chip grant was recorded when this notebook opened. The `tt bio` cells "
+            "below work the chips out for themselves and print what they got; if "
+            "something else on this box is serving a model, stop it first or pass "
+            "`--devices` below."
         )
 
     return [
@@ -67,13 +84,32 @@ def starter_cells(chips: list[int] | None) -> list[dict]:
             "Run the cells in order. The first fold compiles kernels, so it takes a few\n"
             "minutes; later folds in this session are much faster.\n"
         ),
-        _md("## 1. What am I running on?\n"),
+        _md(
+            "## 1. What am I running on?\n"
+            "\n"
+            "Two commands you could type in a terminal: `tt bio run --version` for the\n"
+            "tt-bio tt installed and pinned, and `tt bio status` for where it is, which\n"
+            "compiler it will use, and which chips are free this second. Both are on this\n"
+            "notebook's PATH because tt put them there.\n"
+        ),
         _code(
             "import os, subprocess\n"
             "\n"
-            'grant = os.environ.get("TT_BIO_LEASE_CARDS") or "(none recorded)"\n'
-            'print("chips reserved for this notebook:", grant)\n'
-            'print(subprocess.run(["tt-bio", "--version"], capture_output=True, text=True).stdout.strip())\n'
+            'opened_with = os.environ.get("TT_BIO_LEASE_CARDS") or "(none recorded)"\n'
+            'print("chips free when this notebook opened:", opened_with)\n'
+            "\n"
+            "def tt(*args):\n"
+            '    """Run a `tt` command and show what it printed, as a terminal would."""\n'
+            "    done = subprocess.run(\n"
+            '        ["tt", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,\n'
+            "        text=True,\n"
+            "    )\n"
+            '    print(done.stdout, end="")\n'
+            "    if done.returncode:\n"
+            '        print(f"[tt exited {done.returncode}]")\n'
+            "\n"
+            'tt("bio", "run", "--version")\n'
+            'tt("bio", "status")\n'
         ),
         _md(
             "## 2. The thing to fold\n"
@@ -91,13 +127,19 @@ def starter_cells(chips: list[int] | None) -> list[dict]:
         _md(
             "## 3. Fold it\n"
             "\n"
-            "This is exactly what `tt bio predict` runs for you from a terminal.\n"
+            "The same line works in a terminal: `tt bio predict target.yaml --model boltz2`.\n"
+            "tt picks the chips, hands the run to tt-bio and relays its output here.\n"
+            "\n"
+            "tt-bio opens by mentioning an online MSA server. It prints that before it\n"
+            "looks at the input: `msa: empty` above says there is no alignment to search\n"
+            "for, and the next line reports the MSA ready in 0.0 s. Nothing is fetched\n"
+            "for this fold.\n"
         ),
         _code(
-            "import subprocess, sys\n"
+            "import subprocess\n"
             "\n"
             "proc = subprocess.Popen(\n"
-            '    ["tt-bio", "predict", "target.yaml", "--model", "boltz2",\n'
+            '    ["tt", "bio", "predict", "target.yaml", "--model", "boltz2",\n'
             '     "--out_dir", "out", "--override"],\n'
             "    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,\n"
             ")\n"
@@ -137,18 +179,42 @@ def starter_cells(chips: list[int] | None) -> list[dict]:
             '    view.setStyle({"cartoon": {"colorscheme": {"prop": "b", "gradient": "roygb",\n'
             '                                               "min": 0, "max": 1}}})\n'
             "    view.zoomTo()\n"
-            "    display(view.show())\n"
+            # `view.show()`, not `display(view.show())`: show() publishes the
+            # widget itself and returns None, and displaying that None printed a
+            # bare "None" under the structure.
+            "    view.show()\n"
         ),
         _md(
             "## Where to go next\n"
             "\n"
-            "- `tt-bio predict --help` — every option (samples, recycles, `--fast`, PAE output)\n"
+            "Every command here runs as written in a terminal on this machine.\n"
+            "\n"
+            "**One chip or all of them.** Point `tt bio predict` or `tt bio affinity` at a\n"
+            "*directory* and everything in it is run at once, one job per chip nothing\n"
+            "else is holding — the thing this box is best at. Three molecules against\n"
+            "trypsin, scored in parallel, with the input files written for you:\n"
+            "\n"
+            "```\n"
+            "tt bio example ligands && tt bio affinity tt-bio-example/ligands/\n"
+            "```\n"
+            "\n"
+            "With the weights already on disk that is about ten seconds on a four-chip\n"
+            "QuietBox, three cards at once. The first time, it fetches a few gigabytes of\n"
+            "Nesso-1 first; `tt bio preflight nesso1 --download` gets that out of the way\n"
+            "beforehand, and `tt bio weights` says what is already here.\n"
+            "\n"
+            "`tt bio example` with no name writes the rest too — a protein to fold and a\n"
+            "binder to design — and a README saying what each one is for.\n"
+            "\n"
+            "- `tt bio predict --help` — every option (samples, recycles, `--fast`, PAE\n"
+            "  output). It is tt-bio's own help, asked of the tt-bio you have.\n"
             "- Other models: `--model esmfold2` needs no MSA, `--model protenix-v1` is\n"
             "  AlphaFold3-family. `tt bio preflight <model>` says whether one is ready here.\n"
-            "- Binding affinity: add a ligand and `properties: affinity`, or try\n"
-            "  `tt-bio affinity` for a score without folding.\n"
-            "- Design a binder against a target: `tt-bio design --model boltzgen`.\n"
-            "- Back in a terminal, `tt bio status` shows which chips are free right now.\n"
+            "- Binding affinity: add a ligand and `properties: affinity`, or\n"
+            "  `tt bio affinity` for a score without folding.\n"
+            "- Design a binder against a target: `tt bio design --model boltzgen`.\n"
+            "- `tt bio status` shows which chips are free right now; `tt bio --help` lists\n"
+            "  the rest.\n"
         ),
     ]
 
