@@ -27,6 +27,7 @@ from rich.text import Text
 
 from ..backends.device import get_device_backend
 from ..backends.serving.inference_server import (
+    _ONE_CHIP_DEVICES,
     START_PHASE,
     InferenceServerBackend,
     choose_device,
@@ -229,8 +230,10 @@ def serve(
     A tt-bio model (`tt model list --bio`) is served by tt-bio's controller: a
     process on this host, not a container, that keeps models loaded on the chips
     and takes work from `tt bio <command> --controller URL`. It is not an
-    OpenAI-compatible endpoint. Anything tt serve does not recognize is passed to
-    the controller: `tt serve boltz2 -- --device_ids 0,1`.
+    OpenAI-compatible endpoint. It serves on every free chip; `--device p150`
+    (or p300, p300x2, ...) makes it that many chips, tt's choice of which, and
+    anything tt serve does not recognize is passed to the controller, so
+    `tt serve boltz2 -- --device_ids 0,1` names them exactly.
     """
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
@@ -598,6 +601,75 @@ def _serve_with_studio(
 _BIO_OWN_FLAGS = ("--port", "--no-local-workers")
 
 
+# tt-bio's two ways to say which chips a controller serves on.
+_BIO_CHIP_FLAGS = ("--device_ids", "--num_devices")
+
+
+def _bio_chip_count(entry: ModelInfo, device: str) -> int:
+    """How many chips `--device <config>` asks for, read the way the other serving
+    paths read it (`InferenceServerBackend._place`): a one-chip configuration is
+    one chip, tt's choice of which; anything else is the board it names.
+
+    A tt-bio model has no per-board specification to look up, so the configuration
+    is only a size here. It is still checked against the boards the model runs on
+    and against this machine, so a typo or another machine's board is refused.
+    """
+    from ..backends.serving import chips as serving_chips
+
+    if device not in entry.hardware:
+        raise TTError(
+            f"{entry.name} does not run on {device}.",
+            why=f"tt-bio runs it on {', '.join(entry.hardware)}.",
+            next_step=f"Drop --device to serve on every free chip, or pick the chips "
+            f"with `tt serve {entry.name} -- --device_ids 0,1`.",
+            exit_code=ExitCode.USAGE,
+            reason="serve.bio.device_unknown",
+        )
+    present = len(serving_chips.all_ids())
+    if device in _ONE_CHIP_DEVICES:
+        count = 1
+    else:
+        sized = bundles._hardware_chips(device)
+        # A name with no chip count in it (t3k) is the whole machine.
+        count = sized[1] if sized else present
+    if present and count > present:
+        raise TTError(
+            f"--device {device} is {count} chips, and this machine has {present}.",
+            next_step=f"Drop --device to serve on every free chip, or pick the chips "
+            f"with `tt serve {entry.name} -- --device_ids 0,1`.",
+            exit_code=ExitCode.USAGE,
+            reason="serve.bio.device_too_big",
+        )
+    return count
+
+
+def _bio_enough_free(appctx, entry: ModelInfo, device: str, wanted: int) -> None:
+    """Refuse a configuration there are not enough free chips for. Left to the
+    grant, a count above what is free becomes what is free, which is right for a
+    run and wrong for a server someone asked to be a particular size."""
+    from . import bio as bio_cmd
+
+    free = bio_cmd._check_chips(appctx).free
+    if free is None or len(free) >= wanted:
+        return
+    raise TTError(
+        f"--device {device} needs {wanted} chip{'s' if wanted != 1 else ''}, and "
+        f"{len(free) or 'none'} {'is' if len(free) == 1 else 'are'} free.",
+        why="The others are held by a served model or a tt-bio run.",
+        next_step="`tt model ps` shows what is running, and `tt bio status` which "
+        "chips are free."
+        + (
+            f" Or serve on what is free: `tt serve {entry.name} -- --device_ids "
+            f"{','.join(map(str, free))}`."
+            if free
+            else ""
+        ),
+        exit_code=ExitCode.TOOL_FAILED,
+        reason="serve.bio.device_not_free",
+        details={"wanted": wanted, "free": free},
+    )
+
+
 def _bio_chips(env: dict[str, str]) -> list[int]:
     """The chips in a grant (`TT_BIO_LEASE_CARDS=0,1`), or none when tt made none."""
     from .bio import GRANT_ENV
@@ -633,14 +705,19 @@ def _serve_with_bio(
             next_step=f"Drop --workflow: `tt serve {entry.name}`.",
             exit_code=ExitCode.UNSUPPORTED,
         )
+    wanted = None
     if device is not None:
-        raise TTError(
-            "--device does not apply to a tt-bio model.",
-            why="It names a board configuration for tt-inference-server. tt-bio's "
-            "controller takes chips, and by default every chip nothing else is using.",
-            next_step=f"Pick the chips with `tt serve {entry.name} -- --device_ids 0,1`.",
-            exit_code=ExitCode.USAGE,
-        )
+        device = device.lower()
+        wanted = _bio_chip_count(entry, device)
+        named = next((f for f in _BIO_CHIP_FLAGS if bio_cmd._flag_value(extra_args, f)), None)
+        if named:
+            raise TTError(
+                f"--device and {named} both say which chips to serve on.",
+                why=f"--device {device} is a number of chips, which tt then picks from "
+                f"the free ones; {named} is tt-bio's own way to say the same thing.",
+                next_step="Pass one of them.",
+                exit_code=ExitCode.USAGE,
+            )
     for flag in _BIO_OWN_FLAGS:
         if any(arg == flag or arg.startswith(flag + "=") for arg in extra_args):
             raise TTError(
@@ -654,6 +731,10 @@ def _serve_with_bio(
             )
     port = port or serving.DEFAULT_PORT
     current = serving.running(appctx.paths)
+    if wanted is not None:
+        # A count in tt-bio's own spelling. `_grant` turns it into the first that
+        # many free chips, by id, exactly as it does for `tt bio controller`.
+        extra_args = [*extra_args, "--num_devices", str(wanted)]
     if dry_run:
         url = current.url if current else f"http://{serving.HOST}:{port}"
         appctx.output.emit(
@@ -663,6 +744,8 @@ def _serve_with_bio(
                 "url": url,
                 "port": current.port if current else port,
                 "running": current is not None,
+                "device": device,
+                "chip_count": wanted,
                 "argv": ["tt-bio", "controller", "--port", str(port), *extra_args],
                 "submit": bio.submit_command(model, url),
             },
@@ -672,6 +755,13 @@ def _serve_with_bio(
     if current is not None:
         # One controller serves every tt-bio model, so a second `tt serve` is a
         # question about the first, not a second server on the same chips.
+        if any(bio_cmd._flag_value(extra_args, f) for f in _BIO_CHIP_FLAGS):
+            # Asked for particular chips, and not given them: say so, rather than
+            # report a server as if it were the one described.
+            appctx.output.warn(
+                "The controller that is running keeps the chips it has. To change "
+                f"them: `tt model stop {current.model}`, then `tt serve` again."
+            )
         _emit_bio_served(appctx, model, current, already=True)
         return
     if serving.port_in_use(port):
@@ -687,6 +777,8 @@ def _serve_with_bio(
     ui.register_phases(PHASES)
     with ui.phase("Checks"):
         with ui.step("Chips") as step:
+            if wanted is not None:
+                _bio_enough_free(appctx, entry, device, wanted)
             args, env = bio_cmd._grant(appctx, list(extra_args), command="controller")
             chips = _bio_chips(env)
             step.detail(", ".join(str(c) for c in chips) if chips else "tt-bio decides")
@@ -765,8 +857,11 @@ def _plan_renderer(plan: dict) -> Group:
         )
         table.add_row(
             "chips",
-            "[dim]every chip nothing else is using, unless `-- --device_ids` names "
-            "them[/dim]",
+            f"{plan['chip_count']} free chip{'s' if plan['chip_count'] != 1 else ''}, "
+            f"tt's choice  [dim](--device {plan['device']})[/dim]"
+            if plan.get("chip_count")
+            else "[dim]every chip nothing else is using, unless --device sizes it or "
+            "`-- --device_ids` names them[/dim]",
         )
         table.add_row("send it work", plan["submit"])
     elif plan.get("backend") == "tt-model":

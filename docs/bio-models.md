@@ -59,9 +59,17 @@ What that is, and how it differs from every other served model:
 | endpoint | OpenAI-compatible, `/v1` | tt-bio's job protocol on 127.0.0.1 only, no authentication |
 | client | anything; `tt launch` | `tt bio predict\|embed\|saprot --controller URL` |
 | which model | the one named | any tt-bio model; each chip keeps the last one it ran loaded |
-| chips | the device config's | every free chip, or `tt serve <name> -- --device_ids 0,1` |
+| chips | `--device`: a board configuration | every free chip; `--device` sizes it the same way; `-- --device_ids 0,1` names them |
 | `tt model ps` | a row with a container | a row with backend `tt-bio` and no container |
 | `tt model stop` | stops the container | stops the controller and its workers; any tt-bio name finds it |
+
+`--device` means what it means for every other model, a board configuration, and
+tt picks the chips: `--device p150` is one free chip, `p300` two, `p300x2` four. A
+tt-bio model has no per-board specification, so the configuration is only a size;
+it is still refused when the model does not run on that board, when the machine
+has fewer chips than it names, or when fewer than that are free. A controller that
+is already running keeps its chips, and a second `tt serve` that asks for others
+says so.
 
 Because one controller takes every model, a second `tt serve <another bio model>`
 starts nothing: it reports the one that is running and prints that model's command.

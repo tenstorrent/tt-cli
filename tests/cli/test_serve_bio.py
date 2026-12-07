@@ -107,6 +107,69 @@ def test_the_chips_can_be_chosen(runner, box, paths):
     assert serving.running(paths).chips == [1, 2]
 
 
+@pytest.mark.parametrize(
+    "device, chips",
+    [("p150", [0]), ("p100", [0]), ("p300", [0, 1]), ("p300x2", [0, 1, 2, 3]), ("P150", [0])],
+)
+def test_device_sizes_the_server_as_it_does_for_any_model(runner, box, paths, device, chips):
+    """`--device` is a board configuration everywhere in `tt serve`. For a tt-bio
+    model it is how many chips, and tt picks which."""
+    result = _serve(runner, box, "--device", device)
+    assert result.exit_code == 0, result.output
+    assert serving.running(paths).chips == chips
+
+
+def test_device_takes_free_chips_not_the_first_ones(
+    runner, box, paths, bio_docker, bio_container_on
+):
+    bio_docker(bio_container_on(0))
+    result = _serve(runner, box, "--device", "p300")
+    assert result.exit_code == 0, result.output
+    assert serving.running(paths).chips == [1, 2]
+
+
+def test_device_is_refused_when_too_few_chips_are_free(
+    runner, box, paths, bio_docker, bio_container_on
+):
+    """A run takes what is free and says so. A server someone asked to be four
+    chips is not quietly made of three."""
+    bio_docker(bio_container_on(2))
+    result = _serve(runner, box, "--device", "p300x2")
+    assert result.exit_code == ExitCode.TOOL_FAILED
+    said = _said(result)
+    assert "--device p300x2 needs 4 chips, and 3 are free" in said
+    assert "tt serve boltz2 -- --device_ids 0,1,3" in said
+    assert serving.running(paths) is None
+
+
+@pytest.mark.parametrize(
+    "args, said",
+    [
+        (["--device", "p150x8"], "--device p150x8 is 8 chips, and this machine has 4"),
+        (["--device", "e150"], "boltz2 does not run on e150"),
+        (["--device", "p250"], "boltz2 does not run on p250"),
+        (
+            ["--device", "p150", "--", "--device_ids", "2"],
+            "--device and --device_ids both say which chips",
+        ),
+        (
+            ["--device", "p150", "--", "--num_devices", "2"],
+            "--device and --num_devices both say which chips",
+        ),
+    ],
+)
+def test_a_device_that_cannot_be_honoured_is_refused(runner, box, paths, args, said):
+    result = _serve(runner, box, *args)
+    assert result.exit_code == ExitCode.USAGE
+    assert said in _said(result)
+    assert serving.running(paths) is None
+
+
+def test_dry_run_says_how_many_chips_a_device_is(runner, box):
+    said = _said(_serve(runner, box, "--device", "p300", "--dry-run"))
+    assert "2 free chips, tt's choice (--device p300)" in said
+
+
 def test_a_held_chip_is_refused_before_anything_starts(
     runner, box, paths, bio_docker, bio_container_on
 ):
@@ -138,6 +201,15 @@ def test_a_second_serve_finds_the_first(runner, box, paths):
     said = _said(result)
     assert "already serving" in said and "(started for boltz2)" in said
     assert f"tt bio embed <input.fasta> --model esmc-600m --controller {first.url}" in said
+
+
+def test_a_second_serve_cannot_resize_the_first_and_says_so(runner, box, paths):
+    _serve(runner, box, "--device", "p150")
+    result = runner.invoke(app, ["serve", "boltz2", "--device", "p300x2"])
+    assert result.exit_code == 0, result.output
+    assert serving.running(paths).chips == [0]
+    assert "keeps the chips it has" in _said(result)
+    assert "keeps the chips it has" not in _said(runner.invoke(app, ["serve", "boltz2"]))
 
 
 def test_a_second_serve_of_the_same_model_says_so_plainly(runner, box):
@@ -207,7 +279,6 @@ def test_a_path_flag_is_refused_by_name(runner, box, flag):
 @pytest.mark.parametrize(
     "args, said",
     [
-        (["--device", "p300x2"], "--device does not apply to a tt-bio model"),
         (["--workflow", "evals"], "--workflow evals is not available for a tt-bio model"),
         (["--", "--port", "9"], "--port is not passed through"),
         (["--", "--no-local-workers"], "--no-local-workers is not passed through"),
