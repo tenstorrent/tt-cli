@@ -253,7 +253,7 @@ def not_openai_error(controllers: list[Controller], what: str, *, wanted: str) -
         f"{'It takes' if one else 'They take'} folding and embedding jobs from the "
         f"`tt bio` command; {'it has' if one else 'they have'} no OpenAI-compatible "
         f"API, which is what {wanted} talks to.",
-        next_step=f"Send {'it' if one else 'one'} work with:\n"
+        next_step=f"Send {'it' if one else 'one of them'} work with:\n"
         + "\n".join(f"  {how(c)}" for c in controllers)
         + "\n`tt bio example` writes an input to try. For a chat or embedding "
         "endpoint, serve a catalog model beside it: `tt model list` shows them, and "
