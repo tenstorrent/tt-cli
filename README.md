@@ -163,18 +163,40 @@ While developing plugins, point it at a local checkout: `tt config set agent.mar
 ## Biomolecular models with `tt bio`
 
 `tt bio` runs [tt-bio](https://github.com/moritztng/tt-bio) — structure prediction (Boltz-2,
-ESMFold2, OpenFold3, Protenix, RoseTTAFold3), binder design (BoltzGen, RFdiffusion3, PXDesign)
-and protein embeddings (ESMC, SaProt) — on the chips of this machine. tt-bio installs on first
+ESMFold2, OpenFold3, Protenix, RoseTTAFold3), binder design (BoltzGen, RFdiffusion3,
+RFD4-Proteina, PXDesign), small-molecule docking (DiffDock-L), binding affinity (Nesso-1) and
+protein embeddings (ESMC, SaProt) — on the chips of this machine. tt-bio installs on first
 use at the version `tt` pins, so there is no environment to build.
 
 ```bash
 tt bio status                                   # what is installed, and which chips are free
+tt bio example                                  # inputs to run the commands below on
 tt bio preflight boltz2                         # can this machine run it right now?
-tt bio predict prot.yaml --model boltz2         # fold, on chips nothing else is using
+tt bio predict target.yaml --model boltz2       # fold, on chips nothing else is using
+tt bio predict targets/ --model esmfold2-fast   # a directory: every target, across the free chips
 tt bio design binder.yaml --num_designs 10      # design binders against a target
 tt bio embed proteins.fasta --model esmc-600m   # protein embeddings
+tt bio affinity ligands/                        # binding affinity for a folder of ligands
+tt bio dock receptor.pdb --ligand CCO           # dock a small molecule and rank the poses
 tt bio run evaluate --help                      # any other tt-bio command, forwarded as-is
+tt bio install-deps                             # the compiler its kernels need (no sudo)
 ```
+
+Those commands all name a file, and a machine that has just installed tt-bio has none:
+tt-bio's own examples live in its git repository, which installing through `tt bio` never
+clones. `tt bio example` writes them — a fold, a binder design against what that fold
+produced, and three ligands to screen — into `./tt-bio-example`, with a README and the
+command for each:
+
+```bash
+tt bio example
+cd tt-bio-example
+tt bio predict target.yaml
+```
+
+They are tt's own files, not copies: small enough to finish while you watch, and each one
+run on a QuietBox 2 before it was written down. An example you have edited is never
+overwritten by a later `tt bio example`.
 
 If you have not used tt-bio before, start with the notebook rather than the flags:
 
@@ -190,28 +212,114 @@ tt-bio's own environment, so a cell can import `tt_bio` and render a fold from o
 interpreter. An existing `start-here.ipynb` is never overwritten.
 
 Options `tt` does not read are passed straight through, so every tt-bio flag works here the day
-upstream ships it.
+upstream ships it. `tt bio <command> --help` is answered the same way: it asks the installed
+tt-bio for that command's options, so they are a real tt-bio's and never a copy that went
+stale, and prints what `tt` adds (which chips the run gets) underneath. Before tt-bio is
+installed it says so, rather than installing several gigabytes to answer a question, and when
+the installed tt-bio is older than the one the next run will install (a `tt` upgrade moved the
+pin) the help says whose options it is showing. `tt bio run --help` lists the tt-bio commands
+that `tt bio` does not have under their own name.
 
 **Why go through `tt` at all:** tt-bio opens a card directly and guards it with its own lease,
 while a model served by `tt serve` holds its chips through a container. Neither mechanism can
 see the other, so an unguarded fold can open a chip out from under a running server. `tt bio`
-checks which chips are actually free and hands the run only those — both as `--devices` and as
-`TT_BIO_LEASE_CARDS`, the grant tt-bio enforces at its own device open. Ask for a busy chip
-explicitly and it says which one and who has it, before anything starts:
+checks which chips are actually free and hands the run only those: as `TT_BIO_LEASE_CARDS`, the
+grant tt-bio enforces at its own device open, and, for a command that spreads work over several
+cards, as a chip list in the option that command has (`--devices`, or `--device_ids` for a
+controller and its workers). A command that runs on one card is not widened: `embed` and
+`saprot` get the grant alone and tt-bio picks one free card inside it, and `design` with the
+`pxdesign` or `rfd4` model is given the first free chip, unless the run is several designs,
+which tt-bio spreads over the cards itself. Training is told its chips (`--chips`) only when
+one is held; on an idle machine the pick is tt-bio's. Ask for a busy chip explicitly and `tt`
+says which one it is and what kind of thing has it, before anything starts:
 
 ```console
 $ tt bio predict prot.yaml --devices 1,2
-Chip(s) 2 are in use by a running model server or another tt-bio run.
-→ `tt model ps` to see what is running, `tt model stop <model>` to free them, or re-run
-  restricted to the free chips: --devices 0,1,3
+Chip 2 is in use by a running container.
+→ `tt model ps` shows what is running, and `tt model stop <model>` frees its chips. Or re-run
+  on free chips: `--devices 0,1`.
 ```
+
+A chip another tt-bio run has open is reported as that, since `tt model stop` does not free it.
 
 It works the other way too: `tt serve` reads tt-bio's lease files and will not place a model on a
 chip a tt-bio run is folding on. A lease only counts while its holder is alive, so a crashed run
 leaves nothing behind that blocks a chip.
 
-If `tt` cannot reach a container runtime it grants nothing and tt-bio behaves exactly as it does
-standalone — a chip that could not be checked is never handed out.
+A chip that could not be checked is never handed out. A machine with no container runtime has
+no served model to collide with, so there `tt` grants nothing and tt-bio behaves exactly as it
+does standalone. A runtime that is there but does not answer is different: when `docker ps` is
+refused (a user outside the `docker` group) or the daemon is down, `tt` cannot see which chips
+a served model holds, and it says so before the run and in `tt bio status`, with the fix. That
+matters because of what a collision looks like with tt-bio 0.49.0. The run does not fail: it
+sits at 0% while the open waits for the chip, and tt-bio gives up after ten minutes. The served
+model is not disturbed.
+
+**When a run fails.** `tt` stays on as tt-bio's parent while it runs. The display on screen is
+still tt-bio's own, what a command writes to stdout for a file or another program is tt-bio's
+byte for byte, and Ctrl-C stops the run as it always did (exit status 130). Two things change.
+A command tt-bio suggests is respelled so that it can be typed: `tt-bio preflight boltz2
+--download` reads `tt bio preflight boltz2 --download`, and a command `tt bio` does not have by
+name reads `tt bio run <command>`. And a crash, which tt-bio reports as a Python traceback
+(often two), is replaced by what went wrong and what to do next.
+
+`tt` knows the failures that have a known cause and a known fix: kernels that did not build
+(the wrong compiler), a chip that did not open or never answered, a chip another run took
+first, and weights that would not download. Anything else that ends in a traceback is reported
+with the error that ended it: the one a worker raised, not the one the run wrapped it in.
+Nothing is thrown away: all of tt-bio's output is in the log the
+error names, and `tt -v bio ...` leaves the traceback on screen as it happens. A failure tt-bio
+explained itself (a mistyped option, a target it could not fold) keeps tt-bio's own words and
+tt-bio's own exit status. When `tt` does the explaining the status is 5, and tt-bio's is in the
+details of the `--json` error. `TT_BIO_EXEC=1` hands the terminal to tt-bio outright, as
+`tt bio` did before it stayed on: nothing is relayed, respelled or explained.
+
+A download is the failure a first run is most likely to meet: the weights are gigabytes, and
+Hugging Face does time out. The error names the command that fetches them without starting a
+run:
+
+```console
+$ tt bio predict prot.yaml --model boltz2
+  Downloading .boltz2_conf.ckpt.part from moritztng/boltz-2 ...
+    hf: ValueError: Force download failed due to the above error.
+The boltz2-conf weights could not be downloaded.
+Not one byte arrived, so this is the network on this machine, not a corrupt file.
+→ `tt bio preflight boltz2 --download` fetches them without starting a run. Files that already
+  arrived are kept; one that was cut off starts again. `tt bio preflight boltz2` shows which
+  hosts this machine can reach, and the log says where to put a file copied by hand.
+Full output: ~/.local/share/tenstorrent/logs/20261203-052058-tt-bio.log
+```
+
+Every file that arrived whole is kept, so the retry fetches only what is missing. A file from
+Hugging Face that was cut off part-way starts again from its first byte with tt-bio 0.49.0,
+whichever command fetches it. A download Hugging Face refused (a gated model, a login that has
+expired) is reported as that, with the login command.
+
+**The compiler.** tt-bio compiles the code that runs on a chip when it opens one, and that code
+builds only with the exact SFPI release its `ttnn` was made with, which is not the one
+`tt update` installs system-wide. So `tt` keeps its own copy for tt-bio: before the first run
+that opens a chip it downloads the release that tt-bio's `ttnn` wheel names, checks it against
+the hash in the wheel, and unpacks it under `~/.local/share/tenstorrent/compilers/` (about
+80 MB to download, 490 MB on disk, a few seconds). No sudo, and the system SFPI package is
+never touched, so `tt update` and `tt bio` cannot undo each other. `tt bio status` shows which
+compiler a fold would use, and `tt bio install-deps` sets it up ahead of time or repairs it
+(it counts the files and bytes of tt's copy and fetches it again if any are gone; `--force`
+fetches it again regardless). `tt bio preflight <model> --download` and
+`tt bio weights --download` fetch it along with the weights, and `tt update` does the same for
+the tt-bio it installed. `tt bio run install-deps` is `tt bio install-deps`: tt-bio's own
+`install-deps` downgrades the system package with sudo, and `tt` does not run it. On a machine
+with no route to GitHub, download the archive the error names on another machine and run
+`TT_BIO_SFPI_ARCHIVE=<file> tt bio install-deps`.
+
+Three limits on what `tt` does unasked. A compiler that already works never stops a run or
+holds one up: if the system package happens to be the right release and `tt` cannot make its
+own copy (offline, say), the run uses the system one and says so, and `tt` leaves it a few
+hours before trying again. Only a run that opens a chip is ever stopped over the compiler: a
+download, a check or a command typed with nothing after it goes to tt-bio as it is. And `tt`
+changes only the tt-bio it installed: with a tt-bio of your own (`TT_TOOL_BIN_TT_BIO`, or a
+`tools.override`) a run is checked and, if its compiler is wrong, stopped with the reason, and
+`tt bio install-deps` is what links `tt`'s copy into it. `TT_BIO_SFPI_CHECK=off` turns the
+check off, for trying another compiler on purpose.
 
 ## Configuration
 

@@ -1,0 +1,21 @@
+tt-bio worker quietbox:tt0: device open failed
+Traceback (most recent call last):
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/tt_bio/device_lease.py", line 545, in acquire
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/tt_bio/worker.py", line 2515, in run_worker_loop
+    _get_device()
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/tt_bio/tenstorrent.py", line 9406, in get_device
+    _device_lease = CardSetLease().acquire()
+                    ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/tt_bio/device_lease.py", line 651, in acquire
+    timeout=max(0.0, deadline - time.time())).acquire())
+                                              ^^^^^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/tt_bio/device_lease.py", line 564, in acquire
+    raise DeviceInUseError(
+tt_bio.device_lease.DeviceInUseError: physical card 0 on quietbox is in use by pid:1016555 (pid 1016555); waited 3s. Refusing to open it concurrently (would collide at the fd level).
+device contention, nothing ran: every local worker exited at device open (SpawnProcess-1 exit 75); the card is leased by another process, so nothing ran

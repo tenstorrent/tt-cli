@@ -16,6 +16,14 @@ line in FAKE_DOCKER_ARGV_LOG and prints a marker line plus a fake HF token, so t
 can assert exactly which flags tt forwarded and that tt redacts what comes back.
 FAKE_DOCKER_LOGS, a JSON object {"<12-char id>": {"stdout": "...", "stderr": "..."}},
 adds a container's own output after the marker.
+FAKE_DOCKER_DAEMON makes every command fail the way Docker 29 does when the daemon
+cannot be asked: `denied` (this user may not use the socket), `down` (nothing is
+listening). Any other value is printed as the error itself. FAKE_DOCKER_INSPECT
+fails `inspect` alone with that text, which is what a container that exited between
+the two queries looks like.
+
+`podman` beside this file is the same program under the other name, for the places
+where tt names the runtime it asked.
 """
 
 import json
@@ -50,8 +58,23 @@ def _label_format(args: list) -> str | None:
     return None
 
 
+SOCKET = "unix:///var/run/docker.sock"
+DAEMON_ERRORS = {
+    "denied": f"permission denied while trying to connect to the docker API at {SOCKET}",
+    "down": (
+        f"failed to connect to the docker API at {SOCKET}; check if the path is correct "
+        "and if the daemon is running: dial unix /var/run/docker.sock: connect: no such "
+        "file or directory"
+    ),
+}
+
+
 def main() -> int:
     args = sys.argv[1:]
+    daemon = os.environ.get("FAKE_DOCKER_DAEMON")
+    if daemon:
+        print(DAEMON_ERRORS.get(daemon, daemon), file=sys.stderr)
+        return 1
     if args[:1] == ["ps"]:
         label = _label_filter(args)
         show_all = bool({"--all", "-a"} & set(args[1:]))
@@ -81,6 +104,10 @@ def main() -> int:
             print(str(entry.get("Id", ""))[:12])
         return 0
     if args[:1] == ["inspect"]:
+        gone = os.environ.get("FAKE_DOCKER_INSPECT")
+        if gone:
+            print(gone, file=sys.stderr)
+            return 1
         # `--format {{json .}}` is an option value, so only bare ids are targets
         wanted = [a for a in args[1:] if not a.startswith("-") and not a.startswith("{{")]
         found = [e for e in _containers() if str(e.get("Id", ""))[:12] in wanted]

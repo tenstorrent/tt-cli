@@ -156,15 +156,33 @@ class ToolRegistry:
                 return path
             if source == "installer":
                 return self.install(spec, offline=offline).path
-            installed = self.state.get(name)
-            if (
-                installed is None
-                or not spec.golden_version
-                or installed.version == spec.golden_version
-            ):
+            if self._behind(spec) is None:
                 return path
         result = self.install(spec, offline=offline)
         return result.path
+
+    def behind_pin(self, name: str) -> tuple[str, str] | None:
+        """(installed version, golden pin) when the copy tt installed on demand is not
+        at the pin, which is when `ensure` replaces it. None otherwise: not installed,
+        the user's own (env or override), or the pin not known.
+
+        For a command that answers from the installed tool without running it (help,
+        say): what it shows is that version's, and the next run will be another's.
+        """
+        found = self._resolve_or_none(name)
+        if found is None or found[1] != "installed":
+            return None
+        return self._behind(self.spec(name))
+
+    def _behind(self, spec: ToolSpec) -> tuple[str, str] | None:
+        installed = self.state.get(spec.name)
+        if (
+            installed is None
+            or not spec.golden_version
+            or installed.version == spec.golden_version
+        ):
+            return None
+        return installed.version, spec.golden_version
 
     def install(self, spec: ToolSpec, *, offline: bool = False) -> InstallResult:
         """Install `spec` at its golden version and record it.

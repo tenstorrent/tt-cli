@@ -39,6 +39,7 @@ NO_OUTPUT_OF_OURS = {
     "bio design",
     "bio embed",
     "bio affinity",
+    "bio dock",
     "bio saprot",
     "bio controller",
     "bio weights",
