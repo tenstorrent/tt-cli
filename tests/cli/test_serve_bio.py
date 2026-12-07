@@ -62,7 +62,9 @@ def box(bio_bin, bio_docker, bio_chips, bio_handoff, monkeypatch, paths):
 
 
 def _said(result) -> str:
-    return " ".join(result.output.split())
+    """The output as one line, without the error card's borders: a sentence that
+    wrapped inside the card reads the same as one that did not."""
+    return " ".join(result.output.replace("│", " ").split())
 
 
 def _serve(runner, port, *args):
@@ -298,7 +300,7 @@ def test_a_path_flag_is_refused_by_name(runner, box, flag):
         (["--workflow", "evals"], "--workflow evals is not available for a tt-bio model"),
         (["--", "--port", "9"], "--port is not passed through"),
         (["--", "--no-local-workers"], "--no-local-workers is not passed through"),
-        (["--detach"], "--detach only applies to a tt-model bundle"),
+        (["--detach"], "--detach only applies to a tt-model bundle; boltz2 is a tt-bio model"),
     ],
 )
 def test_options_that_do_not_apply_are_refused(runner, box, paths, args, said):
@@ -457,3 +459,147 @@ def test_status_shows_it_only_when_there_is_one(runner, box):
     _serve(runner, box)
     said = _said(runner.invoke(app, ["bio", "status"]))
     assert f"http://127.0.0.1:{box}, chips 0 (`tt serve boltz2`)" in said
+
+
+# -- commands a catalogue-model user is used to -----------------------------------------
+# Each of these is something that works on a served LLM. On a tt-bio model it either
+# works or says what the model is, why this does not apply, and what to do instead.
+def _refused(result, *parts: str) -> str:
+    assert result.exit_code != 0, result.output
+    said = _said(result)
+    for part in parts:
+        assert part in said, f"{part!r} not in:\n{said}"
+    return said
+
+
+def test_a_bundle_flag_is_explained_for_what_this_model_is(runner, box, paths):
+    said = _refused(
+        runner.invoke(app, ["serve", "boltz2", "--profile", "p150", "--refresh"]),
+        "--profile and --refresh only apply to a tt-model bundle; boltz2 is a tt-bio model",
+        "Drop them: `tt serve boltz2`",
+        "`--device` sizes the server",
+    )
+    # Not the catalogue wording, which names two backends that have nothing to do
+    # with this model.
+    assert "catalog model" not in said and "TT-Studio" not in said
+    assert serving.running(paths) is None
+
+
+def test_detach_is_told_it_is_already_what_happens(runner, box):
+    _refused(
+        runner.invoke(app, ["serve", "boltz2", "--detach"]),
+        "that is already what happens",
+    )
+
+
+def test_an_llm_option_is_refused_before_anything_starts(runner, box, paths, bio_bin):
+    """Passed through, it would be a usage error in a log file, found after the
+    chips were taken and the steps had run."""
+    _refused(
+        runner.invoke(app, ["serve", "boltz2", "--max-model-len", "4096"]),
+        "--max-model-len is not an option of `tt serve` or of tt-bio's controller",
+        "--device_ids",
+        "`tt bio controller --help`",
+    )
+    assert serving.running(paths) is None
+    assert not bio_bin.exists() or "controller" not in bio_bin.read_text()
+
+
+def test_the_controller_options_tt_names_are_the_ones_the_fake_takes(runner, box, paths):
+    result = _serve(runner, box, "--", "--lease-s", "30", "--debug")
+    assert result.exit_code == 0, result.output
+    assert serving.running(paths) is not None
+
+
+def test_a_workflow_says_what_to_run_instead(runner, box):
+    _refused(
+        runner.invoke(app, ["serve", "boltz2", "--workflow", "benchmarks"]),
+        "--workflow benchmarks is not available for a tt-bio model",
+        "they drive an OpenAI-compatible server",
+        "tt bio predict <input.yaml> --model boltz2",
+    )
+
+
+def test_force_is_harmless_and_says_it_did_nothing(runner, box, paths):
+    result = _serve(runner, box, "--force")
+    assert result.exit_code == 0, result.output
+    assert "--force has nothing to override for a tt-bio model" in _said(result)
+    assert serving.running(paths) is not None
+
+
+def test_stop_with_a_profile_is_refused_and_stops_nothing(runner, box, paths, fake_docker):
+    _serve(runner, box)
+    _refused(
+        runner.invoke(app, ["model", "stop", "boltz2", "--profile", "p150"]),
+        "--profile does not apply to boltz2, a tt-bio model",
+        "Drop --profile: `tt model stop boltz2`",
+    )
+    assert serving.running(paths) is not None
+
+
+def test_profiles_says_what_sizes_a_bio_server(runner, box):
+    said = _refused(
+        runner.invoke(app, ["model", "profiles", "boltz2"]),
+        "`tt model profiles` applies to tt-model bundles; boltz2 is a tt-bio model",
+        "`tt serve boltz2 --device <board>` sizes the server",
+    )
+    assert "tt-inference-server" not in said
+
+
+def test_rm_has_nothing_to_remove_and_says_whose_the_weights_are(runner, box):
+    result = runner.invoke(app, ["model", "rm", "boltz2"])
+    assert result.exit_code == 0, result.output
+    said = _said(result)
+    assert "Nothing to remove for boltz2: a tt-bio model has no container" in said
+    assert "`tt bio weights --prune boltz2`" in said
+
+
+def test_rm_will_not_delete_weights_other_models_share(runner, box, monkeypatch):
+    def boom(*a, **kw):  # pragma: no cover - must not be reached
+        raise AssertionError("tt deleted a tt-bio model's Hugging Face repo")
+
+    monkeypatch.setattr("tenstorrent.modelhub.hub.delete_cached_weights", boom)
+    _refused(
+        runner.invoke(app, ["model", "rm", "esmc-600m", "--include-weights", "--yes"]),
+        "does not remove esmc-600m's weights",
+        "several models share files there",
+        "`tt bio weights --prune esmc-600m`",
+    )
+
+
+def test_logs_of_a_stopped_controller_say_it_is_stopped(runner, box, fake_docker):
+    _serve(runner, box)
+    runner.invoke(app, ["model", "stop", "boltz2"])
+    result = runner.invoke(app, ["model", "logs", "boltz2"])
+    assert result.exit_code == 0, result.output
+    assert "tt-bio's controller is not running; this is what its last run wrote" in _said(result)
+    assert "Controller listening on" in result.output
+
+
+@pytest.mark.parametrize(
+    "argv, wanted",
+    [
+        (["model", "check"], "`tt model check`"),
+        (["launch", "opencode"], "every `tt launch` client"),
+    ],
+)
+def test_a_client_of_an_openai_server_is_told_what_is_running_instead(
+    runner, box, fake_docker, argv, wanted
+):
+    """With only the controller up, "no server answered, serve one" is wrong twice:
+    something is being served, and serving it again changes nothing."""
+    _serve(runner, box)
+    url = f"http://127.0.0.1:{box}"
+    _refused(
+        runner.invoke(app, argv),
+        f"What is being served here is boltz2, by tt-bio's controller at {url}",
+        f"no OpenAI-compatible API, which is what {wanted} talks to",
+        f"tt bio predict <input.yaml> --model boltz2 --controller {url}",
+        "serve a catalog model beside it",
+    )
+
+
+def test_a_client_is_told_the_usual_thing_when_nothing_is_served(runner, box, fake_docker):
+    result = runner.invoke(app, ["launch", "opencode"])
+    assert result.exit_code != 0
+    assert "tt-bio's controller" not in _said(result)

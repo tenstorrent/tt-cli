@@ -275,6 +275,30 @@ def serve(
             yes=yes,
         )
         return
+    if serve_flags and chosen is Backend.bio:
+        given = [f for f in serve_flags if f.startswith("--")]
+        verb = "only applies" if len(given) == 1 else "only apply"
+        why = (
+            "They configure how a bundle is served. A tt-bio model is served by "
+            "tt-bio's controller, which has no profiles, no Hub revision to refresh "
+            "and no weights for tt to pre-fetch."
+        )
+        if given == ["--detach"]:
+            why = (
+                "It makes a bundle's serve return instead of following the boot. For "
+                "a tt-bio model that is already what happens: `tt serve` returns as "
+                "soon as the controller's workers are ready."
+            )
+        raise TTError(
+            f"{' and '.join(given)} {verb} to a tt-model bundle; {entry.name} is a "
+            "tt-bio model.",
+            why=why,
+            next_step=f"Drop {'it' if len(given) == 1 else 'them'}: `tt serve "
+            f"{entry.name}`. `--device` sizes the server, and `tt serve {entry.name} "
+            "--dry-run` shows what would start.",
+            exit_code=ExitCode.USAGE,
+            reason="serve.bio.bundle_flag",
+        )
     if serve_flags:
         given = [f for f in serve_flags if f.startswith("--")]
         verb = "only applies" if len(given) == 1 else "only apply"
@@ -289,7 +313,7 @@ def serve(
     if chosen is Backend.bio:
         _serve_with_bio(
             appctx, entry, workflow=workflow, device=device, port=port,
-            offline=offline, extra_args=extra_args, dry_run=dry_run,
+            offline=offline, force=force, extra_args=extra_args, dry_run=dry_run,
         )
         return
     if extra_args:
@@ -602,6 +626,23 @@ def _serve_with_studio(
 _BIO_OWN_FLAGS = ("--port", "--no-local-workers")
 
 
+# `tt-bio controller`'s options at the pinned 0.49.0 (`tt bio controller --help`).
+# A copy, so that a mistyped or foreign option is refused before anything starts
+# rather than as a usage error in a log; re-read it when the pin moves.
+_BIO_CONTROLLER_OPTIONS = frozenset(
+    {
+        "--port",
+        "--lease-s",
+        "--max-leases",
+        "--accelerator",
+        "--num_devices",
+        "--device_ids",
+        "--no-local-workers",
+        "--state-dir",
+        "--debug",
+    }
+)
+
 # tt-bio's two ways to say which chips a controller serves on.
 _BIO_CHIP_FLAGS = ("--device_ids", "--num_devices")
 
@@ -686,6 +727,7 @@ def _serve_with_bio(
     device: str | None,
     port: int | None,
     offline: bool,
+    force: bool = False,
     extra_args: list[str],
     dry_run: bool,
 ) -> None:
@@ -702,8 +744,11 @@ def _serve_with_bio(
     if workflow is not Workflow.server:
         raise TTError(
             f"--workflow {workflow.value} is not available for a tt-bio model.",
-            why="benchmarks and evals are tt-inference-server workflows.",
-            next_step=f"Drop --workflow: `tt serve {entry.name}`.",
+            why="benchmarks and evals are tt-inference-server workflows: they drive "
+            "an OpenAI-compatible server, and a tt-bio model is served by tt-bio's "
+            "controller, which is not one.",
+            next_step=f"Drop --workflow to serve it: `tt serve {entry.name}`. To time "
+            f"or score the model itself, run its command: `{model.command}`.",
             exit_code=ExitCode.UNSUPPORTED,
         )
     wanted = None
@@ -719,6 +764,29 @@ def _serve_with_bio(
                 next_step="Pass one of them.",
                 exit_code=ExitCode.USAGE,
             )
+    unknown = [
+        arg.split("=", 1)[0]
+        for arg in extra_args
+        if arg.startswith("-") and arg.split("=", 1)[0] not in _BIO_CONTROLLER_OPTIONS
+    ]
+    if unknown:
+        raise TTError(
+            f"{unknown[0]} is not an option of `tt serve` or of tt-bio's controller.",
+            why=f"For a tt-bio model, anything `tt serve` does not recognize is passed "
+            "to tt-bio's controller. Options for an LLM server (vLLM's, a bundle's) "
+            "have nothing to configure here.",
+            next_step=f"Drop it. The controller takes "
+            f"{', '.join(sorted(_BIO_CONTROLLER_OPTIONS - set(_BIO_OWN_FLAGS)))}; "
+            "`tt bio controller --help` says what each does.",
+            exit_code=ExitCode.USAGE,
+            reason="serve.bio.unknown_option",
+        )
+    if force:
+        # Not refused: it is harmless, and scripts pass it for every model.
+        appctx.output.warn(
+            "--force has nothing to override for a tt-bio model: tt records no "
+            "board as failing for one."
+        )
     for flag in _BIO_OWN_FLAGS:
         if any(arg == flag or arg.startswith(flag + "=") for arg in extra_args):
             raise TTError(

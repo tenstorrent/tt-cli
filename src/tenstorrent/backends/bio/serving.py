@@ -84,6 +84,15 @@ def log_file(paths: Paths, port: int) -> Path:
     return paths.logs_dir / f"bio-controller-{port}.log"
 
 
+def last_log(paths: Paths) -> Path | None:
+    """The newest controller log, whichever port it served on. For after a stop,
+    when the record that named the log is gone."""
+    logs = sorted(
+        paths.logs_dir.glob("bio-controller-*.log"), key=lambda p: p.stat().st_mtime
+    )
+    return logs[-1] if logs else None
+
+
 # -- the process ------------------------------------------------------------------------
 def _started_tick(pid: int) -> int | None:
     """Field 22 of /proc/<pid>/stat, or None where there is no /proc to ask."""
@@ -181,6 +190,33 @@ def port_in_use(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.settimeout(0.5)
         return probe.connect_ex((HOST, port)) == 0
+
+
+def not_openai_error(controller: Controller, what: str, *, wanted: str) -> TTError:
+    """The one server on this machine is the controller, and `wanted` needs an
+    OpenAI-compatible one. Says what is running, why it cannot be used for this,
+    and the two ways on: use it the way it can be used, or serve something else."""
+    from . import catalogue
+
+    model = catalogue.BY_NAME.get(controller.model)
+    how = (
+        catalogue.submit_command(model, controller.url)
+        if model is not None
+        else f"tt bio predict <input> --controller {controller.url}"
+    )
+    return TTError(
+        what,
+        why=f"What is being served here is {controller.model}, by tt-bio's controller "
+        f"at {controller.url}. It takes folding and embedding jobs from the `tt bio` "
+        f"command; it has no OpenAI-compatible API, which is what {wanted} talks to.",
+        next_step=f"Send the controller work with:\n  {how}\n"
+        "`tt bio example` writes an input to try. For a chat or embedding endpoint, "
+        "serve a catalog model beside it: `tt model list` shows them, and the "
+        "controller's chips stay its own.",
+        exit_code=ExitCode.UNSUPPORTED,
+        reason="serve.bio.not_openai",
+        details={"controller": controller.url, "model": controller.model},
+    )
 
 
 # -- start and stop ---------------------------------------------------------------------

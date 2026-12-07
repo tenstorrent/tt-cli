@@ -1187,6 +1187,15 @@ def stop_model(
                     appctx.registry, appctx.runner, appctx.config, appctx.output
                 ).stop(_running_bundle_id(appctx, bundle), profile=profile)
             elif bio.is_bio(model):
+                if profile is not None:
+                    raise TTError(
+                        f"--profile does not apply to {model.name}, a tt-bio model.",
+                        why="Profiles belong to tt-model bundles. One tt-bio "
+                        "controller serves every tt-bio model, so there is only "
+                        "one thing to stop.",
+                        next_step=f"Drop --profile: `tt model stop {model.name}`.",
+                        exit_code=ExitCode.USAGE,
+                    )
                 _stop_bio(appctx, model)
             elif studio_only(model) or _studio_is_serving(appctx, model):
                 # Deployed by studio, so studio stops it (and resets its chips).
@@ -1390,15 +1399,19 @@ def _logs_bio(appctx, model, *, follow: bool, since, tail, profile) -> None:
                 exit_code=ExitCode.USAGE,
             )
     controller = serving.running(appctx.paths)
-    path = Path(controller.log) if controller else serving.log_file(
-        appctx.paths, serving.DEFAULT_PORT
-    )
-    if not path.is_file():
+    path = Path(controller.log) if controller else serving.last_log(appctx.paths)
+    if path is None or not path.is_file():
         raise TTError(
             f"No log for {model.name}.",
             why="tt-bio's controller is not running, and has left no log behind.",
             next_step=f"`tt serve {model.name}` starts it.",
             exit_code=ExitCode.ERROR,
+        )
+    if controller is None:
+        # Said on stderr, so the log itself is still all that is on stdout.
+        appctx.output.status(
+            f"tt-bio's controller is not running; this is what its last run wrote. "
+            f"`tt serve {model.name}` starts it."
         )
     with open(path, errors="replace") as log:
         lines = log.read().splitlines()
@@ -1637,8 +1650,36 @@ def rm_model(
             keep_cache=keep_cache, dry_run=dry_run, yes=yes,
         )
         return
+    if bio.is_bio(model):
+        _rm_bio(appctx, model, include_weights=include_weights)
+        return
     _rm_catalog_model(
         appctx, model, include_weights=include_weights, dry_run=dry_run, yes=yes
+    )
+
+
+def _rm_bio(appctx, model, *, include_weights: bool) -> None:
+    """Nothing of a tt-bio model is tt's to remove. There is no container, image or
+    volume, and its weights are in tt-bio's cache, shared between its models (the
+    chemical-component dictionary, a language model two of them read with), so
+    deleting one model's Hugging Face repo here would break another."""
+    if include_weights:
+        raise TTError(
+            f"`tt model rm --include-weights` does not remove {model.name}'s weights.",
+            why="It is a tt-bio model. tt-bio keeps its weights in its own cache, and "
+            "several models share files there, so tt-bio is what knows which are "
+            "safe to delete.",
+            next_step="`tt bio weights` lists what is on disk, and `tt bio weights "
+            f"--prune {model.name}` removes this model's (it asks first).",
+            exit_code=ExitCode.UNSUPPORTED,
+            reason="model.rm.bio_weights",
+        )
+    appctx.output.emit(
+        {"model": model.name, "artifacts": [], "weights_managed_by": "tt-bio"},
+        renderer=lambda d: f"Nothing to remove for {d['model']}: a tt-bio model has no "
+        "container, image or volume. Its weights are tt-bio's to manage — "
+        f"`tt bio weights` lists them, `tt bio weights --prune {d['model']}` removes "
+        "this model's.",
     )
 
 
@@ -1769,6 +1810,17 @@ def _bundle_only(appctx, name: str, verb: str, *, catalog_hint: str) -> str:
     """The bundle id for a verb that only exists for tt-model bundles. A catalog
     model gets told which tt command answers the same question instead."""
     model, bundle = _dispatch(appctx, name)
+    if bundle is None and bio.is_bio(model):
+        raise TTError(
+            f"`tt model {verb}` applies to tt-model bundles; {model.name} is a "
+            "tt-bio model.",
+            why="A tt-bio model has no bundle manifest: it is run by the tt-bio "
+            "tool, and served by tt-bio's controller.",
+            next_step=f"`tt model info {model.name}` shows where it runs and the "
+            f"command that runs it; `tt serve {model.name} --device <board>` sizes "
+            "the server, which is what a profile would have chosen.",
+            exit_code=ExitCode.USAGE,
+        )
     if bundle is None:
         raise TTError(
             f"`tt model {verb}` applies to tt-model bundles; {model.name} is a "
@@ -1860,6 +1912,16 @@ def _served_base_url(appctx, *, port: int | None, url: str | None) -> str:
     from .launch import _local_candidate_ports
 
     ports = sorted(set(_local_candidate_ports(appctx)))
+    if not ports:
+        from ..backends.bio import serving
+
+        controller = serving.running(appctx.paths)
+        if controller is not None:
+            raise serving.not_openai_error(
+                controller,
+                "There is no server here for `tt model check` to ask.",
+                wanted="`tt model check`",
+            )
     if len(ports) > 1:
         raise TTError(
             f"Several model servers are running (ports {', '.join(map(str, ports))}).",

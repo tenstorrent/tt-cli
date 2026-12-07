@@ -109,6 +109,33 @@ needs a device opened with a trace region", and `--no_diffusion_trace` does not
 change that. Both are tt-bio's, at 0.49.0; `CONTROLLER_VERBS` and `NOT_SERVED` in
 `backends/bio/catalogue.py` are where the answer changes when a later pin fixes it.
 
+### Commands that work on a served LLM and not on this
+
+Someone who serves catalogue models will reach for the same commands. Each either
+works or says what the model is, why the command does not apply, and what to do
+instead; none falls through to a message written for another backend.
+
+| typed | what happens |
+| --- | --- |
+| `tt serve boltz2 --studio` (or another path flag) | refused: a tt-bio model has one path; drop the flag |
+| `tt serve boltz2 --workflow evals` | refused: those drive an OpenAI server; names the `tt bio` command to time or score the model |
+| `tt serve boltz2 --profile … / --refresh / --no-weights` | refused: bundle options; `--device` is what sizes this server |
+| `tt serve boltz2 --detach` | refused: it already returns once the workers are ready |
+| `tt serve boltz2 --max-model-len 4096` | refused before anything starts, with the options the controller does take |
+| `tt serve boltz2 --force` | served, with a warning that there was nothing to override |
+| `tt serve nesso1`, `tt serve boltzgen` | refused, each with its own reason and the command that runs it |
+| `tt launch <client>`, `tt model check` with only the controller up | refused: says what is being served, that it has no OpenAI API, how to send it work, and that a catalogue model can be served beside it |
+| `tt model logs boltz2 --since / --profile` | refused: the log is one file; `--tail` and `--follow` work |
+| `tt model logs boltz2` after a stop | prints the last run's log, and says the controller is not running |
+| `tt model stop boltz2 --profile …` | refused, and nothing is stopped |
+| `tt model profiles boltz2` | refused: no bundle manifest; points at `--device` |
+| `tt model rm boltz2` | nothing to remove, and says the weights are tt-bio's (`tt bio weights --prune boltz2`) |
+| `tt model rm boltz2 --include-weights` | refused: tt-bio models share weight files, so tt does not delete them |
+
+`tt-bio controller`'s option names are copied into `commands/serve.py`
+(`_BIO_CONTROLLER_OPTIONS`) so that a foreign option is caught up front. That copy
+is one more thing to re-read when the tt-bio pin moves.
+
 ## What it is not
 
 **Not an OpenAI-compatible endpoint.** `tt serve boltz2` does serve the model, but
