@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 import re
 from email.message import Message
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 from starlette.applications import Starlette
@@ -77,11 +77,19 @@ def create_app(
     client: httpx.AsyncClient,
     *,
     max_body_bytes: int = MAX_BODY_BYTES,
+    status: Callable[[], dict] | None = None,
 ) -> Starlette:
-    """The gateway app. The caller owns `client` and closes it."""
+    """The gateway app. The caller owns `client` and closes it.
+
+    `status` supplies the document GET /status answers with: what the process
+    running the gateway knows beyond the route table (whether it is advertised,
+    above all), for `tt advertise status` in another process to read."""
 
     async def health(request: Request) -> Response:
         return JSONResponse({"status": "ok", "models": len(_model_names(table))})
+
+    async def gateway_status(request: Request) -> Response:
+        return JSONResponse({"status": "ok", **(status() if status is not None else {})})
 
     async def models(request: Request) -> Response:
         data = [
@@ -165,6 +173,7 @@ def create_app(
     return Starlette(
         routes=[
             HttpRoute("/health", health, methods=["GET"]),
+            HttpRoute("/status", gateway_status, methods=["GET"]),
             HttpRoute("/v1/models", models, methods=["GET"]),
             HttpRoute(
                 "/v1/{path:path}",

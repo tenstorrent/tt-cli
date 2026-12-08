@@ -235,8 +235,9 @@ Routing 2 models: Qwen3-32B (chat), whisper-large-v3 (transcription)
 
 - It runs in the foreground; Ctrl-C stops it and withdraws the advertisement.
   `--port` and `--host` choose where it listens, `--no-mdns` serves without
-  advertising, and `tt advertise status` asks a running gateway how many models
-  it routes.
+  advertising. `tt advertise status`, from another terminal, lists the models a
+  running gateway routes and the protocol each is advertised under over mDNS
+  (or that it is not advertised).
 - `GET /v1/models` lists the models by name. Any other request under `/v1` is
   forwarded to the model named in its `model` field (JSON body or multipart
   form), by friendly name or served id, and the response is streamed back as

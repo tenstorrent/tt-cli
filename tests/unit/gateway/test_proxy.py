@@ -119,6 +119,20 @@ def test_health_counts_the_routed_models():
     assert call(RouteTable(), "GET", "/health").json()["models"] == 0
 
 
+def test_status_serves_what_the_gateway_process_reports():
+    async def run(status):
+        async with httpx.AsyncClient() as upstream_client:
+            gateway = create_app(RouteTable(), upstream_client, status=status)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=gateway), base_url="http://gateway"
+            ) as caller:
+                return (await caller.get("/status")).json()
+
+    reported = {"mdns": None, "models": [{"name": "Qwen3-32B"}]}
+    assert asyncio.run(run(lambda: reported)) == {"status": "ok", **reported}
+    assert asyncio.run(run(None)) == {"status": "ok"}
+
+
 def test_models_lists_each_friendly_name_once():
     table = table_of(
         served("Qwen3-32B", CHAT, "Qwen/Qwen3-32B"),

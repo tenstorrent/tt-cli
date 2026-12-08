@@ -78,9 +78,14 @@ class Records:
     subtypes: tuple[str, ...]  # "_chat-completions", ... one per protocol
 
 
+def protocol_for(task: str | None) -> str | None:
+    """The protocol token a model with this task is advertised under, if any."""
+    return _PROTOCOL_BY_TASK.get(task or "")
+
+
 def protocols(routes: Iterable[Route]) -> list[str]:
     """The protocol tokens the routed models add up to."""
-    found = {_PROTOCOL_BY_TASK.get(route.task or "") for route in routes}
+    found = {protocol_for(route.task) for route in routes}
     return [token for token in _PROTOCOL_ORDER if token in found]
 
 
@@ -236,6 +241,12 @@ class Emitter:
         self._registrar = registrar
         self._identity = {"port": port, "hostname": hostname, "instance_id": instance_id}
         self._announced: Records | None = None
+
+    @property
+    def announced(self) -> Records | None:
+        """What is on the network right now; None before the first sync and
+        after close."""
+        return self._announced
 
     def records(self, routes: Iterable[Route]) -> Records:
         return build_records(routes, **self._identity)

@@ -6,7 +6,9 @@
 `start` runs the gateway in the foreground until Ctrl-C: it lists what is
 served (the listing behind `tt model ps`) every few seconds, routes requests to
 the model they name, and announces itself on the LAN as an `_ai-gateway._tcp`
-service. `status` asks a running gateway how many models it is routing.
+service. `status` asks a running gateway which models it is routing and how
+they appear over mDNS. The route table lives in the `start` process, so
+`status` reads it over the gateway's own port (GET /status).
 
 A test implementation: the gateway has no authentication, and says so both in
 its start-up line and in what it advertises (`auth=0`). The command is hidden
@@ -120,6 +122,41 @@ def _routing_line(routes) -> str:
     return f"Routing {len(models)} {noun}: {', '.join(described)}"
 
 
+def _status_doc(routes, announced) -> dict:
+    """What GET /status reports: each routed model once, and how the gateway
+    is advertised. `announced` is the mDNS record on the network, or None.
+
+    A model is `advertised` when its kind is one of the protocols in that
+    record. A model whose task tt does not know is routed all the same, but
+    nothing in the record says so."""
+    from ..gateway.mdns import SERVICE_TYPE, protocol_for
+
+    on_network = (announced.txt.get("protocols") or "").split(",") if announced else []
+    models: dict[str, dict] = {}
+    for route in routes:
+        protocol = protocol_for(route.task)
+        entry = models.setdefault(
+            route.name,
+            {
+                "name": route.name,
+                "served_id": route.served_id,
+                "task": route.task,
+                "servers": 0,
+                "protocol": protocol,
+                "advertised": protocol is not None and protocol in on_network,
+            },
+        )
+        entry["servers"] += 1
+    mdns = None
+    if announced is not None:
+        mdns = {
+            "instance": announced.instance,
+            "service_type": SERVICE_TYPE,
+            "protocols": [token for token in on_network if token],
+        }
+    return {"mdns": mdns, "models": list(models.values())}
+
+
 async def _run_gateway(appctx: AppContext, *, host: str, port: int, mdns: bool) -> None:
     import uvicorn
 
@@ -176,7 +213,14 @@ async def _run_gateway(appctx: AppContext, *, host: str, port: int, mdns: bool) 
     async with new_client() as client:
         server = uvicorn.Server(
             uvicorn.Config(
-                create_app(table, client),
+                create_app(
+                    table,
+                    client,
+                    # Reads `emitter` each time: it becomes None if advertising fails.
+                    status=lambda: _status_doc(
+                        table.routes(), emitter.announced if emitter is not None else None
+                    ),
+                ),
                 host=host,
                 port=port,
                 log_level="debug" if output.verbose else "warning",
@@ -266,7 +310,7 @@ def status(
     verbose: VerboseFlag = False,
     no_color: NoColorFlag = False,
 ) -> None:
-    """Ask a running gateway how many models it is routing."""
+    """Show the models a running gateway routes and how they appear over mDNS."""
     import httpx
 
     appctx = get_app_context(ctx)
@@ -275,20 +319,55 @@ def status(
     try:
         # trust_env=False: a local gateway is never reached through a proxy.
         with httpx.Client(timeout=STATUS_TIMEOUT_S, trust_env=False) as client:
-            response = client.get(f"{url}/health")
+            response = client.get(f"{url}/status")
             response.raise_for_status()
-            models = int(response.json()["models"])
+            doc = response.json()
+            models, mdns = list(doc["models"]), doc["mdns"]
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         raise TTError(
             f"No gateway answered at {url}.",
-            why=f"GET {url}/health failed ({exc}).",
+            why=f"GET {url}/status failed ({exc}).",
             next_step="Start one with `tt advertise start`, or pass --port if it "
             "listens elsewhere.",
             exit_code=ExitCode.ERROR,
             details={"url": url},
         ) from exc
-    noun = "model" if models == 1 else "models"
     appctx.output.emit(
-        {"running": True, "base_url": f"{url}/v1", "models": models},
-        renderer=lambda data: f"Gateway running at {data['base_url']}, routing {models} {noun}",
+        {"running": True, "base_url": f"{url}/v1", "mdns": mdns, "models": models},
+        renderer=_status_view,
     )
+
+
+def _status_view(data: dict):
+    from rich.console import Group
+    from rich.table import Table
+
+    models, mdns = data["models"], data["mdns"]
+    noun = "model" if len(models) == 1 else "models"
+    lines = [f"Gateway running at {data['base_url']}, routing {len(models)} {noun}"]
+    if mdns:
+        lines.append('Advertised over mDNS as "{instance}" ({service_type})'.format(**mdns))
+    else:
+        lines.append("Not advertised over mDNS")
+    if not models:
+        return "\n".join(lines)
+    table = Table(
+        caption=(
+            "mDNS: the protocol a model is advertised under. — means the gateway "
+            "routes it but the mDNS record does not show it."
+        )
+        if mdns
+        else None,
+    )
+    table.add_column("model", overflow="fold")
+    table.add_column("kind")
+    table.add_column("servers")
+    table.add_column("mDNS")
+    for model in models:
+        table.add_row(
+            model["name"],
+            _TASK_LABELS.get(model["task"], "—"),
+            str(model["servers"]),
+            model["protocol"] if model["advertised"] else "—",
+        )
+    return Group(*lines, table)

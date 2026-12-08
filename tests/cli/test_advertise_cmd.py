@@ -97,15 +97,72 @@ def test_routing_line_names_each_model_once_with_its_kind():
 
 
 # -- status -----------------------------------------------------------------------------
+def _records(*tokens):
+    from tenstorrent.gateway.mdns import Records
+
+    txt = {"txtvers": "1", **({"protocols": ",".join(tokens)} if tokens else {})}
+    return Records(instance="tt-quietbox", port=21000, txt=txt, subtypes=())
+
+
+ROUTES = [
+    _route("Qwen3-32B", "text-generation"),
+    _route("Qwen3-32B", "text-generation", 20001),
+    _route("whisper-large-v3", "automatic-speech-recognition", 20002),
+    _route("someone/their-bundle", None, 20003),
+    _route("mochi", "text-to-video", 20004),
+]
+
+
+def test_status_doc_lists_each_model_once_with_its_place_in_the_mdns_record():
+    doc = advertise._status_doc(ROUTES, _records("chat-completions", "transcriptions"))
+    assert doc["mdns"] == {
+        "instance": "tt-quietbox",
+        "service_type": "_ai-gateway._tcp",
+        "protocols": ["chat-completions", "transcriptions"],
+    }
+    assert doc["models"][0] == {
+        "name": "Qwen3-32B", "served_id": "Qwen3-32B", "task": "text-generation",
+        "servers": 2, "protocol": "chat-completions", "advertised": True,
+    }
+    assert [(m["name"], m["protocol"], m["advertised"]) for m in doc["models"][1:]] == [
+        ("whisper-large-v3", "transcriptions", True),
+        # Routed, but nothing in the record says so: no known task, or a task
+        # with no protocol.
+        ("someone/their-bundle", None, False),
+        ("mochi", None, False),
+    ]
+
+
+def test_status_doc_without_mdns_advertises_nothing():
+    doc = advertise._status_doc(ROUTES, None)
+    assert doc["mdns"] is None
+    assert not any(model["advertised"] for model in doc["models"])
+    # What it would be advertised under is still known.
+    assert doc["models"][0]["protocol"] == "chat-completions"
+
+
+def test_status_doc_does_not_claim_a_protocol_the_record_has_not_caught_up_with():
+    doc = advertise._status_doc(ROUTES, _records("chat-completions"))
+    assert [m["advertised"] for m in doc["models"][:2]] == [True, False]
+    assert advertise._status_doc([], _records())["mdns"]["protocols"] == []
+
+
+def _status_body(routes, announced) -> dict:
+    return {"status": "ok", **advertise._status_doc(routes, announced)}
+
+
 @pytest.fixture
-def health_server():
-    """A stand-in gateway answering GET /health with whatever the test sets."""
-    reply = {"status": 200, "body": {"status": "ok", "models": 2}}
+def status_server():
+    """A stand-in gateway answering GET /status with whatever the test sets."""
+    reply = {
+        "status": 200,
+        "body": _status_body(ROUTES, _records("chat-completions", "transcriptions")),
+    }
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             payload = json.dumps(reply["body"]).encode()
-            self.send_response(reply["status"])
+            self.send_response(reply["status"] if self.path == "/status" else 404)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
@@ -121,18 +178,57 @@ def health_server():
     server.server_close()
 
 
-def test_status_reports_a_running_gateway(runner, health_server):
-    port, _ = health_server
+@pytest.fixture
+def wide_terminal(monkeypatch):
+    monkeypatch.setenv("COLUMNS", "200")
+
+
+def _row(output: str, model: str) -> list[str]:
+    """The cells of the table row for `model`."""
+    [line] = [line for line in output.splitlines() if model in line]
+    return [cell.strip() for cell in line.strip().strip("│").split("│")]
+
+
+def test_status_lists_the_models_and_how_each_is_advertised(runner, status_server, wide_terminal):
+    port, _ = status_server
     result = runner.invoke(app, ["advertise", "status", "--port", str(port)])
     assert result.exit_code == 0
-    assert f"Gateway running at http://127.0.0.1:{port}/v1, routing 2 models" in result.output
+    assert f"Gateway running at http://127.0.0.1:{port}/v1, routing 4 models" in result.output
+    assert 'Advertised over mDNS as "tt-quietbox" (_ai-gateway._tcp)' in result.output
+    assert _row(result.output, "Qwen3-32B") == ["Qwen3-32B", "chat", "2", "chat-completions"]
+    assert _row(result.output, "whisper-large-v3") == [
+        "whisper-large-v3", "transcription", "1", "transcriptions",
+    ]
+    assert _row(result.output, "their-bundle") == ["someone/their-bundle", "—", "1", "—"]
+    assert _row(result.output, "mochi") == ["mochi", "video", "1", "—"]
 
 
-def test_status_json(runner, health_server):
-    port, _ = health_server
+def test_status_says_when_the_gateway_is_not_advertised(runner, status_server, wide_terminal):
+    port, reply = status_server
+    reply["body"] = _status_body(ROUTES, None)
+    result = runner.invoke(app, ["advertise", "status", "--port", str(port)])
+    assert result.exit_code == 0
+    assert "Not advertised over mDNS" in result.output
+    assert _row(result.output, "Qwen3-32B") == ["Qwen3-32B", "chat", "2", "—"]
+
+
+def test_status_with_nothing_routed_is_still_a_running_gateway(runner, status_server):
+    port, reply = status_server
+    reply["body"] = _status_body([], _records())
+    result = runner.invoke(app, ["advertise", "status", "--port", str(port)])
+    assert result.exit_code == 0
+    assert "routing 0 models" in result.output
+    assert 'Advertised over mDNS as "tt-quietbox"' in result.output
+
+
+def test_status_json(runner, status_server):
+    port, reply = status_server
     result = runner.invoke(app, ["advertise", "status", "--port", str(port), "--json"])
     assert json.loads(result.output) == {
-        "running": True, "base_url": f"http://127.0.0.1:{port}/v1", "models": 2,
+        "running": True,
+        "base_url": f"http://127.0.0.1:{port}/v1",
+        "mdns": reply["body"]["mdns"],
+        "models": reply["body"]["models"],
     }
 
 
@@ -147,9 +243,9 @@ def test_status_with_nothing_listening_is_an_error_with_a_next_step(runner):
     "reply", [{"status": 404, "body": {}}, {"status": 200, "body": {"unrelated": True}}]
 )
 def test_status_against_something_that_is_not_a_gateway_is_an_error(
-    runner, health_server, reply
+    runner, status_server, reply
 ):
-    port, current = health_server
+    port, current = status_server
     current.update(reply)
     result = runner.invoke(app, ["advertise", "status", "--port", str(port)])
     assert result.exit_code == ExitCode.ERROR
@@ -185,6 +281,9 @@ def test_start_serves_until_ctrl_c_and_exits_cleanly(tmp_path):
         assert health.json()["status"] == "ok"
         listed = httpx.get(f"http://127.0.0.1:{port}/v1/models", timeout=5, trust_env=False)
         assert listed.json()["object"] == "list"
+        status = httpx.get(f"http://127.0.0.1:{port}/status", timeout=5, trust_env=False).json()
+        assert status["mdns"] is None  # --no-mdns
+        assert isinstance(status["models"], list)
         process.send_signal(signal.SIGINT)
         output = process.communicate(timeout=20)[0]
     finally:

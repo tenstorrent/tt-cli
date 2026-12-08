@@ -196,6 +196,19 @@ def test_close_unregisters_once_so_a_goodbye_is_sent():
     assert emit(steps) == [("register", "chat-completions"), ("unregister",)]
 
 
+def test_announced_is_what_is_on_the_network():
+    async def steps(emitter):
+        assert emitter.announced is None
+        await emitter.sync([CHAT])
+        assert emitter.announced == emitter.records([CHAT])
+        await emitter.sync([CHAT, WHISPER])
+        assert emitter.announced.txt["protocols"] == "chat-completions,transcriptions"
+        await emitter.close()
+        assert emitter.announced is None
+
+    emit(steps)
+
+
 def test_close_before_anything_was_announced_sends_nothing():
     async def steps(emitter):
         await emitter.close()
