@@ -225,6 +225,7 @@ def root(
 
 def _register_commands() -> None:
     # Imported here so `import tenstorrent.cli` stays cheap and cycle-free.
+    from .commands.advertise import advertise_app
     from .commands.agent import agent
     from .commands.config_cmd import config_app
     from .commands.device import device_app
@@ -262,6 +263,11 @@ def _register_commands() -> None:
     # panel so unhiding stays the one-word change it was meant to be.
     app.command("train", hidden=True, rich_help_panel=PANEL_WORKLOADS)(train)
     app.command("compile", hidden=True, rich_help_panel=PANEL_WORKLOADS)(compile_)
+    # Hidden while it is a test implementation: the gateway has no
+    # authentication yet.
+    app.add_typer(
+        advertise_app, name="advertise", hidden=True, rich_help_panel=PANEL_WORKLOADS
+    )
     app.add_typer(config_app, name="config", rich_help_panel=PANEL_CONFIG)
     app.add_typer(report_app, name="report", rich_help_panel=PANEL_TROUBLESHOOTING)
     app.add_typer(self_app, name="self", rich_help_panel=PANEL_SOFTWARE)
