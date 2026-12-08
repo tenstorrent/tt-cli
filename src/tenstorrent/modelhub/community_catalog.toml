@@ -190,6 +190,13 @@ validation = "sweep"
 validated_on = "2026-09-25"
 
 [[bundle]]
+repo = "jashansinghTT/gpt-oss-120b-blackhole-fast"
+kind = "container"
+engine = "vllm-plugin"
+hardware = ["p150x4"]
+validation = "separate"
+
+[[bundle]]
 repo = "jashansinghTT/gpt-oss-20b-blackhole-fast"
 kind = "container"
 engine = "vllm-plugin"
@@ -267,6 +274,20 @@ validation = "sweep"
 validated_on = "2026-09-25"
 
 [[bundle]]
+repo = "moconnor/gemma4-31b-qb2-regen"
+kind = "thin"
+hardware = ["p300x2"]
+validation = "separate"
+validated_on = "2026-12-02"
+
+[[bundle]]
+repo = "moconnor/qwen3.8-27b-qb2-regen"
+kind = "thin"
+hardware = ["p300x2"]
+validation = "separate"
+validated_on = "2026-12-02"
+
+[[bundle]]
 repo = "ndaly/MiMo-V2.6-Distill-Qwen-9B"
 kind = "container"
 engine = "vllm-plugin"
@@ -331,6 +352,27 @@ validation = "separate"
 validated_on = "2026-10-14"
 
 [[bundle]]
+repo = "raahemnabeel/hy4-flash"
+kind = "container"
+engine = "vllm-plugin"
+hardware = ["p300x2"]
+validation = "separate"
+
+[[bundle]]
+repo = "raahemnabeel/inkling-2-mini"
+kind = "container"
+engine = "vllm-plugin"
+hardware = ["p150", "p150x2", "p150x4", "p300", "p300x2"]
+validation = "separate"
+
+[[bundle]]
+repo = "raahemnabeel/inkling-small-hybrid-qb2"
+kind = "container"
+engine = "vllm-plugin"
+hardware = ["p300x2"]
+validation = "separate"
+
+[[bundle]]
 repo = "raahemnabeel/qwen3-coder-30b-a3b"
 kind = "container"
 engine = "vllm-plugin"
@@ -345,6 +387,27 @@ engine = "vllm-plugin"
 hardware = ["p150x2", "p150x4", "p300", "p300x2"]
 validation = "separate"
 validated_on = "2026-10-06"
+
+[[bundle]]
+repo = "raahemnabeel/qwen3-reranker-4b"
+kind = "container"
+engine = "tt-dit-server"
+hardware = ["p150", "p150x2", "p150x4", "p300", "p300x2"]
+validation = "separate"
+
+[[bundle]]
+repo = "raahemnabeel/qwen3-vl-embedding-8b"
+kind = "container"
+engine = "tt-dit-server"
+hardware = ["p150", "p150x2", "p150x4", "p300", "p300x2"]
+validation = "separate"
+
+[[bundle]]
+repo = "raahemnabeel/qwen3-vl-reranker-8b"
+kind = "container"
+engine = "tt-dit-server"
+hardware = ["p150", "p150x2", "p150x4", "p300", "p300x2"]
+validation = "separate"
 
 [[bundle]]
 repo = "sjettTT/qwen3.8-flash-next_p150x4"

@@ -21,6 +21,8 @@ For these, tt pulls the image and starts the container itself, after asking you 
 | [Open WebUI](https://github.com/open-webui/open-webui) | `tt launch openwebui` | [Docker](https://docs.docker.com/engine/install/) or [Podman](https://podman.io/docs/installation). Nothing else: tt pulls `ghcr.io/open-webui/open-webui:main` | any chat model | container `tt-open-webui` at <http://localhost:3000> (or the next free port); chats are kept in the volume `tt-open-webui-data` |
 | [AnythingLLM](https://github.com/Mintplex-Labs/anything-llm) | `tt launch anythingllm` | [Docker](https://docs.docker.com/engine/install/) or [Podman](https://podman.io/docs/installation). Nothing else: tt pulls `mintplexlabs/anythingllm:latest` | any chat model | container `tt-anythingllm` at <http://localhost:3000> (or the next free port); data is kept in the volume `tt-anythingllm-storage` |
 
+To switch a web UI to another model, launch it again once the new model is served (add `--model NAME` if several are). tt recreates the container for that model on the same port and keeps your chats, whether it was running or stopped with `tt launch stop`.
+
 ## Terminal coding agents: you install them, tt configures them
 
 tt never installs these. Install the agent yourself, then `tt launch` writes the smallest config needed to reach your model and hands the terminal over to the agent.
@@ -31,10 +33,11 @@ tt never installs these. Install the agent yourself, then `tt launch` writes the
 | pi | `tt launch pi` | pi: [install guide](https://github.com/earendil-works/pi) | tool calling | a `tenstorrent` provider in `~/.pi/agent/models.json` |
 | Aider | `tt launch aider` | Aider: [install guide](https://aider.chat/docs/install.html) | tool calling | nothing on disk (environment variables, this run only) |
 | Qwen Code | `tt launch qwencode` | Node.js 22+, then `npm install -g @qwen-code/qwen-code`: [install guide](https://github.com/QwenLM/qwen-code) | tool calling | a model entry under `modelProviders.openai` in `~/.qwen/settings.json`, carrying the served context window and output budget (only when the server publishes its context length); the endpoint goes on the command line |
-| Hermes Agent | `tt launch hermes` (terminal UI) or `tt launch hermes --web` (browser dashboard) | Hermes Agent: `curl -fsSL https://hermes-agent.nousresearch.com/install.sh \| bash`, see the [install guide](https://hermes-agent.nousresearch.com/docs/) | tool calling | nothing on disk (environment variables, this run only) |
+| Hermes Agent | `tt launch hermes` (terminal UI) or `tt launch hermes --web` (browser dashboard) | Hermes Agent: `curl -fsSL https://hermes-agent.nousresearch.com/install.sh \| bash`, see the [install guide](https://hermes-agent.nousresearch.com/docs/) | tool calling | a `tenstorrent` provider in the active Hermes profile's `config.yaml`, written with `hermes config set`; also installs the Tenstorrent skin (and, with `--web`, dashboard theme) and makes it active unless you picked another |
 
 - Coding agents need a model that can do **tool calling**. If tt knows the model you're serving can't, it stops and suggests one that can (`--force` connects anyway). For a model outside tt's catalog it can't check, so it warns and carries on.
 - tt shows the change and asks before writing to a client's config file. `tt launch disconnect <client>` removes what tt wrote.
+- The one exception is Hermes's Tenstorrent look: it is cosmetic, so tt switches it without asking and prints a line saying so. Change it in Hermes's theme settings; `tt launch disconnect hermes` leaves it alone.
 
 ## What about TT Studio?
 

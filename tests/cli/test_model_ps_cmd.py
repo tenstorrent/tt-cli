@@ -30,6 +30,7 @@ TT_MODEL_LABELS = {
 CONTRACT_KEYS = {
     "name", "backend", "container", "container_id", "image", "port", "base_url",
     "status", "health", "started_at", "uptime_s", "profile", "served_id",
+    "devices", "pid",
 }
 
 
@@ -167,6 +168,24 @@ def test_ps_without_container_runtime_is_tool_missing(runner, monkeypatch):
 
 
 @pytest.mark.fakes_only
+def test_ps_lists_a_thin_bundle_server_without_docker(runner, thin_bundle, monkeypatch):
+    monkeypatch.setattr(
+        "tenstorrent.backends.serving.inference_server.shutil.which", lambda name: None
+    )
+    proc = thin_bundle.serve(port=20009)
+    result = runner.invoke(app, ["model", "ps", "--no-probe", "--json"])
+    assert result.exit_code == 0, result.output
+    [row] = _served(result)["served"]
+    assert set(row) == CONTRACT_KEYS
+    assert (row["name"], row["backend"], row["pid"]) == ("acme/thin", "model-manager", proc.pid)
+    assert (row["container"], row["port"], row["devices"]) == (None, 20009, [0, 1])
+    assert row["base_url"] == "http://127.0.0.1:20009/v1"
+
+    names = runner.invoke(app, ["model", "ps", "--names"])
+    assert names.output.split() == ["acme/thin"]  # so `tt model stop $(tt model ps --names)` stops it
+
+
+@pytest.mark.fakes_only
 def test_ps_classifies_each_backend(runner, fake_docker):
     set_containers, _ = fake_docker
     set_containers([_inference_server(), _tt_model(), _studio()])
@@ -263,6 +282,19 @@ def test_ps_hides_exited_by_default_and_shows_them_with_all(runner, fake_docker)
 
     result = runner.invoke(app, ["model", "ps", "--no-probe", "-a"])
     assert "stopped" in result.output
+
+
+@pytest.mark.fakes_only
+def test_ps_shows_the_devices_a_running_container_holds(runner, fake_docker):
+    set_containers, _ = fake_docker
+    held = _inference_server(labels={"org.tenstorrent.tt-model.devices": "2,0"})
+    set_containers([held, _studio(running=False)])
+
+    result = runner.invoke(app, ["model", "ps", "--no-probe", "--all", "--json"])
+    assert [r["devices"] for r in _served(result)["served"]] == [[0, 2], None]
+
+    result = runner.invoke(app, ["model", "ps", "--no-probe"])
+    assert "0,2" in result.output
 
 
 @pytest.mark.fakes_only

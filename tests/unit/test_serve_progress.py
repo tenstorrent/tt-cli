@@ -240,3 +240,41 @@ def test_warmup_names_the_prefill_length_while_it_runs():
         "Warming up prefill for sequence length: 2048"
     )
     assert any(e.kind == "detail" and e.detail == "prefill 2048" for e in events)
+
+
+#: qwen-tt, a bare-metal engine a v6 bundle serves with (moconnor/qwen3.8-27b-qb2-regen).
+QWEN_TT_LOG = """\
+run.sh: weights not cached locally; downloading moconnor/Qwen3.8-27B-QB2-ttq@f9486a60 into /hf/hub ...
+Fetching 6 files: 100%|##########| 6/6 [02:58<00:00, 29.78s/it]
+serve: JSON vocab trie ready in 147.8 ms (vocab=248320 eos=248046 think_end=248069)
+serve: Qwen3.8-27B 4 chips x 120 workers = 480 cores (silicon), KV=BFP4, ctx=262144, users=16
+Loaded Qwen3.8-27B Vision Tower (27 blocks + merger) in 6.73s
+PagedKV: 19423 x 128-tok unified KV pages (2.49M tok/quad, 10.67 GiB/chip)
+Loaded 64 layers + DFlash2 (5 layers) + Prefill64 in 37.33s (33.29 GB/chip, 4160.7 MB/ch)
+serve: power management ON (L2CPU=OFF, fw=19.17.1.0, idle clock=5s, sleep=30s)
+serve: accepting requests
+"""
+
+
+def test_vllm_template_walks_a_qwen_tt_boot():
+    """The same rows as a vLLM boot, so a v6 bundle reads like a container one."""
+    reached, details = drive(PhaseTracker(VLLM_PHASES), QWEN_TT_LOG)
+    assert reached == ["fetch", "device", "weights", "kv", "server"]
+    assert details["device"] == "4 chips"
+    assert details["kv"] == "2,486,144 tokens"
+
+
+GEMMA4_TT_LOG = """\
+serve: JSON vocab trie ready in 127.1 ms (vocab=262144 eos=106 think_end=101)
+serve: http://127.0.0.1:20000 for 8 users accepts requests once the model loads
+g4 decode: 6.3 GB per chip of weights from the .ttq in 11.4 s
+g4 decode: 60 of 60 layers loaded (13 s)
+Loaded Gemma-4-31B Vision Tower (54.6 MiB/ch) in 2.54s
+serve[v2]: ready in 41.05 s (users=8, rows=32, ctx=262144, kv_pool=11 slots)
+serve: accepting requests
+"""
+
+
+def test_vllm_template_walks_a_gemma4_tt_boot():
+    reached, _ = drive(PhaseTracker(VLLM_PHASES), GEMMA4_TT_LOG)
+    assert reached == ["engine", "weights", "server"]
