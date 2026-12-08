@@ -228,7 +228,7 @@ authentication**: anyone who can reach the port can use the models.
 $ uv tool install 'tenstorrent[gateway]'   # starlette, uvicorn, zeroconf
 $ tt advertise start
 Gateway listening on http://0.0.0.0:21000/v1 (no authentication)
-Advertising "tt-quietbox" as _ai-gateway._tcp
+Advertising "Tenstorrent Local AI Server" as _ai-gateway._tcp
 Routing 2 models: Qwen3-32B (chat), whisper-large-v3 (transcription)
 ```
 
@@ -246,7 +246,8 @@ Routing 2 models: Qwen3-32B (chat), whisper-large-v3 (transcription)
   it.
 - The mDNS record follows
   [draft-su-ai-gateway-discovery-01](https://datatracker.ietf.org/doc/draft-su-ai-gateway-discovery/):
-  service type `_ai-gateway._tcp`, instance `tt-<hostname>`, SRV target
+  service type `_ai-gateway._tcp`, instance `Tenstorrent Local AI Server`
+  (a second gateway on the network becomes `… Server-2`), SRV target
   `<hostname>-tenstorrent.local` (a name the gateway publishes itself, apart
   from the machine's own `<hostname>.local`), and TXT keys
   `txtvers=1`, `path=/v1`, `tls=0`, `auth=0`, `protocols`, `product=tt-cli`,

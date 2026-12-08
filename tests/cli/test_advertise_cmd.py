@@ -107,7 +107,7 @@ def _records(*tokens):
 
     txt = {"txtvers": "1", **({"protocols": ",".join(tokens)} if tokens else {})}
     return Records(
-        instance="tt-quietbox", host="quietbox-tenstorrent", port=21000, txt=txt, subtypes=()
+        instance="Tenstorrent Local AI Server", host="quietbox-tenstorrent", port=21000, txt=txt, subtypes=()
     )
 
 
@@ -123,7 +123,7 @@ ROUTES = [
 def test_status_doc_lists_each_model_once_with_its_place_in_the_mdns_record():
     doc = advertise._status_doc(ROUTES, _records("chat-completions", "transcriptions"))
     assert doc["mdns"] == {
-        "instance": "tt-quietbox",
+        "instance": "Tenstorrent Local AI Server",
         "host": "quietbox-tenstorrent.local",
         "service_type": "_ai-gateway._tcp",
         "protocols": ["chat-completions", "transcriptions"],
@@ -202,7 +202,7 @@ def test_status_lists_the_models_and_how_each_is_advertised(runner, status_serve
     result = runner.invoke(app, ["advertise", "status", "--port", str(port)])
     assert result.exit_code == 0
     assert f"Gateway running at http://127.0.0.1:{port}/v1, routing 4 models" in result.output
-    assert 'Advertised over mDNS as "tt-quietbox" (_ai-gateway._tcp)' in result.output
+    assert 'Advertised over mDNS as "Tenstorrent Local AI Server" (_ai-gateway._tcp)' in result.output
     assert _row(result.output, "Qwen3-32B") == ["Qwen3-32B", "chat", "2", "chat-completions"]
     assert _row(result.output, "whisper-large-v3") == [
         "whisper-large-v3", "transcription", "1", "transcriptions",
@@ -226,7 +226,7 @@ def test_status_with_nothing_routed_is_still_a_running_gateway(runner, status_se
     result = runner.invoke(app, ["advertise", "status", "--port", str(port)])
     assert result.exit_code == 0
     assert "routing 0 models" in result.output
-    assert 'Advertised over mDNS as "tt-quietbox"' in result.output
+    assert 'Advertised over mDNS as "Tenstorrent Local AI Server"' in result.output
 
 
 def test_status_json(runner, status_server):

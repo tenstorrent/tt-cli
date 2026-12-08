@@ -239,7 +239,7 @@ async def _run_gateway(appctx: AppContext, *, host: str, port: int, mdns: bool) 
                 output.status(f"Gateway listening on http://{host}:{port}/v1 (no authentication)")
                 instance = None
                 if await announce():
-                    instance = emitter.records(table.routes()).instance
+                    instance = emitter.announced.instance
                     output.status(f'Advertising "{instance}" as {discovery.SERVICE_TYPE}')
                 output.status(_routing_line(table.routes()))
                 # --json: the same start-up facts, once, for a script that

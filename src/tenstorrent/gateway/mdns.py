@@ -35,7 +35,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import socket
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Iterable, Protocol
 
@@ -51,6 +51,11 @@ PRODUCT = "tt-cli"
 # is a conflict waiting to happen. The registrar publishes the address records
 # for the gateway's name itself.
 HOST_SUFFIX = "-tenstorrent"
+# The instance name is what a person sees in a discovery list, so it says what
+# this is rather than naming the machine. DNS-SD allows spaces here. It is the
+# same on every machine: a second gateway on the network is renamed by the
+# registrar ("... Server-2"), and clients tell gateways apart by the TXT `id`.
+INSTANCE_NAME = "Tenstorrent Local AI Server"
 # Whole-record limit from the draft, counting each string's length byte.
 MAX_TXT_BYTES = 400
 
@@ -79,7 +84,7 @@ class Records:
     """What one gateway announces. Which addresses the host name resolves to
     is the registrar's concern."""
 
-    instance: str  # the instance label, e.g. "tt-quietbox"
+    instance: str  # the instance label, as wanted; the network may hold "<it>-2"
     host: str  # SRV target label, e.g. "quietbox-tenstorrent" (.local)
     port: int  # SRV port: the gateway's
     txt: dict[str, str]  # in the order the draft packs them, txtvers first
@@ -107,7 +112,7 @@ def build_records(
     txt["product"] = PRODUCT
     txt["id"] = instance_id
     return Records(
-        instance=_label(f"tt-{hostname}"),
+        instance=INSTANCE_NAME,
         host=_label(hostname, suffix=HOST_SUFFIX),
         port=port,
         txt=txt,
@@ -177,9 +182,14 @@ def lan_addresses(host: str) -> list[str]:
 class Registrar(Protocol):
     """Puts records on the network and takes them off again."""
 
-    async def register(self, records: Records) -> None: ...
+    async def register(self, records: Records) -> str:
+        """Announce the records. Returns the instance name they went out under,
+        which is not `records.instance` when that name was already taken."""
+        ...
 
-    async def update(self, records: Records) -> None: ...
+    async def update(self, records: Records) -> None:
+        """Replace what is announced, keeping the registered instance name."""
+        ...
 
     async def unregister(self) -> None: ...
 
@@ -200,42 +210,45 @@ class ZeroconfRegistrar:
         self._addresses = addresses
         self._zeroconf = None
         self._info = None
+        self._instance: str | None = None  # as registered, after any rename
 
-    # TODO: two machines with the same hostname collide. Both use the instance
-    # name `tt-<hostname>` and the SRV target `<hostname>-tenstorrent.local.`:
-    #
-    # * The second to register is refused (NonUniqueNameException, whose
-    #   message is empty) and its gateway runs unadvertised.
-    # * Zeroconf's allow_name_change would rename the instance (`-2`) but
-    #   leaves the SRV target alone, and it does not probe host names at all:
-    #   a lookup of the shared SRV target returns both machines'
-    #   addresses, so a client can reach the wrong gateway.
+    # TODO: two machines with the same hostname share the SRV target
+    # `<hostname>-tenstorrent.local.`. Zeroconf does not probe host names, so
+    # both register, and a lookup of the shared name returns both machines'
+    # addresses: a client can reach the wrong gateway. (The instance name is
+    # not the problem: every gateway asks for the same one and zeroconf renames
+    # the later ones.)
     #
     # The fix is to probe before registering: resolve the SRV target
     # (zeroconf.AddressResolver answers within its timeout when the name is
-    # taken, and not at all when it is free), take the first free
-    # `<hostname>-tenstorrent-N`, and use the same suffix for the instance name. Appending
-    # the TXT `id` instead is not enough: machines cloned from one image share
-    # a machine id, so the id collides exactly when the hostname does.
+    # taken, and not at all when it is free) and take the first free
+    # `<hostname>-tenstorrent-N`. Appending the TXT `id` instead is not enough:
+    # machines cloned from one image share a machine id, so the id collides
+    # exactly when the hostname does.
     def _service_info(self, records: Records):
         from zeroconf import ServiceInfo
 
         return ServiceInfo(
             f"{SERVICE_TYPE}.local.",
-            f"{records.instance}.{SERVICE_TYPE}.local.",
+            f"{self._instance or records.instance}.{SERVICE_TYPE}.local.",
             port=records.port,
             properties=records.txt,
             server=f"{records.host}.local.",
             parsed_addresses=self._addresses,
         )
 
-    async def register(self, records: Records) -> None:
+    async def register(self, records: Records) -> str:
         from zeroconf import IPVersion
         from zeroconf.asyncio import AsyncZeroconf
 
         self._zeroconf = AsyncZeroconf(interfaces=self._addresses, ip_version=IPVersion.V4Only)
         self._info = self._service_info(records)
-        await _sent(self._zeroconf.async_register_service(self._info))
+        # Every gateway asks for the same instance name, so a second one on the
+        # network is the normal case, not an error: zeroconf probes for the
+        # name and appends -2, -3, ... until it finds a free one.
+        await _sent(self._zeroconf.async_register_service(self._info, allow_name_change=True))
+        self._instance = self._info.name[: -len(f".{SERVICE_TYPE}.local.")]
+        return self._instance
 
     async def update(self, records: Records) -> None:
         self._info = self._service_info(records)
@@ -245,6 +258,7 @@ class ZeroconfRegistrar:
         if self._zeroconf is None:
             return
         zeroconf, self._zeroconf = self._zeroconf, None
+        self._instance = None
         try:
             # Sends the goodbye, so browsers drop the gateway at once instead
             # of waiting for the record to expire.
@@ -270,13 +284,16 @@ class Emitter:
     ) -> None:
         self._registrar = registrar
         self._identity = {"port": port, "hostname": hostname, "instance_id": instance_id}
-        self._announced: Records | None = None
+        self._wanted: Records | None = None
+        self._instance: str | None = None
 
     @property
     def announced(self) -> Records | None:
-        """What is on the network right now; None before the first sync and
-        after close."""
-        return self._announced
+        """What is on the network right now, under the instance name it was
+        registered with; None before the first sync and after close."""
+        if self._wanted is None:
+            return None
+        return replace(self._wanted, instance=self._instance or self._wanted.instance)
 
     def records(self, routes: Iterable[Route]) -> Records:
         return build_records(routes, **self._identity)
@@ -286,16 +303,16 @@ class Emitter:
         changed. True when anything was sent: a model coming or going within a
         protocol that is still offered changes nothing on the network."""
         records = self.records(routes)
-        if records == self._announced:
+        if records == self._wanted:
             return False
-        if self._announced is None:
-            await self._registrar.register(records)
+        if self._wanted is None:
+            self._instance = await self._registrar.register(records)
         else:
             await self._registrar.update(records)
-        self._announced = records
+        self._wanted = records
         return True
 
     async def close(self) -> None:
-        if self._announced is not None:
-            self._announced = None
+        if self._wanted is not None:
+            self._wanted = self._instance = None
             await self._registrar.unregister()

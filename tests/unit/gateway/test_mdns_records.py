@@ -50,11 +50,13 @@ def test_service_type_is_the_drafts():
     assert SERVICE_TYPE == "_ai-gateway._tcp"
 
 
-def test_one_instance_named_after_the_host_on_the_gateway_port():
+def test_one_instance_with_a_readable_name_on_the_gateway_port():
     built = records([CHAT])
-    assert built.instance == "tt-quietbox"
+    assert built.instance == "Tenstorrent Local AI Server"
     assert built.port == 21000
-    assert len(records([CHAT], hostname="h" * 80).instance.encode()) == 63
+    # The same on every machine; the host name is what differs.
+    assert records([CHAT], hostname="otherbox").instance == built.instance
+    assert len(built.instance.encode()) <= 63
 
 
 def test_the_srv_target_is_a_host_name_of_the_gateways_own():
@@ -82,6 +84,7 @@ def test_txt_never_names_the_host_or_port():
     txt = records(EVERYTHING).txt
     assert not {"host", "port", "address", "url"} & set(txt)
     assert not any("21000" in value or "quietbox" in value for value in txt.values())
+    assert "quietbox" not in records(EVERYTHING).instance
 
 
 def test_txt_stays_within_the_drafts_limits():
@@ -152,11 +155,13 @@ def test_only_addresses_a_lan_client_can_reach_are_announced(interface, address,
 
 # -- emitter ----------------------------------------------------------------------------
 class FakeRegistrar:
-    def __init__(self):
+    def __init__(self, rename_to=None):
         self.calls: list[tuple] = []
+        self.rename_to = rename_to
 
     async def register(self, records):
         self.calls.append(("register", records.txt.get("protocols")))
+        return self.rename_to or records.instance
 
     async def update(self, records):
         self.calls.append(("update", records.txt.get("protocols")))
@@ -215,6 +220,25 @@ def test_announced_is_what_is_on_the_network():
         assert emitter.announced is None
 
     emit(steps)
+
+
+def test_a_name_already_taken_is_reported_as_registered_and_not_re_announced():
+    registrar = FakeRegistrar(rename_to="Tenstorrent Local AI Server-2")
+    emitter = Emitter(registrar, port=21000, hostname="quietbox", instance_id="8F3B00AA")
+
+    async def steps():
+        await emitter.sync([CHAT])
+        assert emitter.announced.instance == "Tenstorrent Local AI Server-2"
+        # The rename is not a difference to act on: nothing more is sent.
+        assert await emitter.sync([CHAT]) is False
+        await emitter.sync([CHAT, WHISPER])
+        assert emitter.announced.instance == "Tenstorrent Local AI Server-2"
+
+    asyncio.run(steps())
+    assert registrar.calls == [
+        ("register", "chat-completions"),
+        ("update", "chat-completions,transcriptions"),
+    ]
 
 
 def test_close_before_anything_was_announced_sends_nothing():
