@@ -221,9 +221,8 @@ via `PATH`, then the tt-installer venv) and runs the real read-only smoke tests 
 
 `tt advertise start` puts every model `tt model ps` reports as healthy behind
 one port and announces it on the local network over mDNS, so a client needs one
-address instead of a port per model. It is a test implementation, hidden from
-`tt --help`, and **has no authentication**: anyone who can reach the port can
-use the models.
+address instead of a port per model. It is a test implementation and **has no
+authentication**: anyone who can reach the port can use the models.
 
 ```console
 $ uv tool install 'tenstorrent[gateway]'   # starlette, uvicorn, zeroconf

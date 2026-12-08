@@ -11,8 +11,7 @@ they appear over mDNS. The route table lives in the `start` process, so
 `status` reads it over the gateway's own port (GET /status).
 
 A test implementation: the gateway has no authentication, and says so both in
-its start-up line and in what it advertises (`auth=0`). The command is hidden
-from `tt --help` until that changes."""
+its start-up line, in its help text and in what it advertises (`auth=0`)."""
 
 from __future__ import annotations
 
@@ -29,7 +28,10 @@ from ..errors import ExitCode, TTError
 from ..models.served import ServedModel
 
 advertise_app = typer.Typer(
-    help="Put every served model behind one port and advertise it on the local network.",
+    # Not "[experimental]": the help renderer reads square brackets as markup
+    # and drops them.
+    help="Experimental: put every served model behind one port and advertise it "
+    "on the local network. No authentication yet.",
     no_args_is_help=True,
 )
 

@@ -38,9 +38,14 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
-def test_advertise_is_registered_but_hidden_from_help(runner):
-    listed = runner.invoke(app, ["--help"]).output
-    assert "advertise" not in listed
+def test_advertise_is_listed_as_experimental_and_unauthenticated(runner, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "200")
+    [listed] = [
+        line for line in runner.invoke(app, ["--help"]).output.splitlines()
+        if line.strip("│ ").startswith("advertise")
+    ]
+    assert "Experimental" in listed
+    assert "No authentication" in listed
     result = runner.invoke(app, ["advertise", "--help"])
     assert result.exit_code == 0
     assert "start" in result.output and "status" in result.output
