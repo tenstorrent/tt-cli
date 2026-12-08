@@ -14,10 +14,10 @@ pytest.importorskip("starlette", reason="needs the gateway extra")
 
 import httpx
 from starlette.applications import Starlette
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route as HttpRoute
 
-from tenstorrent.gateway.proxy import create_app
+from tenstorrent.gateway.proxy import _form_field, _multipart_boundary, create_app
 from tenstorrent.gateway.table import RouteTable
 from tenstorrent.models.served import ServedModel
 
@@ -49,6 +49,8 @@ class Upstream:
             routes=[
                 HttpRoute("/v1/chat/completions", self.chat, methods=["POST"]),
                 HttpRoute("/v1/broken", self.broken, methods=["POST"]),
+                HttpRoute("/v1/stream", self.stream, methods=["POST"]),
+                HttpRoute("/v1/audio/transcriptions", self.transcribe, methods=["POST"]),
             ]
         )
 
@@ -72,6 +74,21 @@ class Upstream:
     async def broken(self, request):
         await self._record(request)
         return JSONResponse({"detail": "the model fell over"}, status_code=500)
+
+
+    async def stream(self, request):
+        await self._record(request)
+
+        async def events():
+            for token in ("Hel", "lo"):
+                yield f"data: {json.dumps({'choices': [{'delta': {'content': token}}]})}\n\n"
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(events(), media_type="text/event-stream")
+
+    async def transcribe(self, request):
+        seen = await self._record(request)
+        return JSONResponse({"text": "hello", "bytes": len(seen["body"])})
 
 
 def call(table, method, path, *, upstream=None, transport=None, **kwargs) -> httpx.Response:
@@ -236,3 +253,119 @@ def test_a_body_over_the_cap_is_refused_before_it_is_forwarded():
     assert response.status_code == 413
     assert response.json()["error"]["code"] == "request_too_large"
     assert upstream.requests == []
+
+
+# -- streaming --------------------------------------------------------------------------
+def test_an_event_stream_is_relayed_unmodified():
+    table = table_of(served("Qwen3-32B", CHAT, "Qwen/Qwen3-32B"))
+    response = call(table, "POST", "/v1/stream", json=chat(stream=True))
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.text == (
+        'data: {"choices": [{"delta": {"content": "Hel"}}]}\n\n'
+        'data: {"choices": [{"delta": {"content": "lo"}}]}\n\n'
+        "data: [DONE]\n\n"
+    )
+
+
+class _DyingStream(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield b'data: {"choices": []}\n\n'
+        raise httpx.ReadError("connection reset")
+
+
+@pytest.mark.parametrize(
+    ("content_type", "ends_with_error"),
+    [("text/event-stream; charset=utf-8", True), ("application/octet-stream", False)],
+)
+def test_an_upstream_that_dies_mid_stream_ends_an_event_stream_with_an_error(
+    content_type, ends_with_error
+):
+    def die(request):
+        return httpx.Response(200, headers={"content-type": content_type}, stream=_DyingStream())
+
+    table = table_of(served("Qwen3-32B", CHAT, "Qwen/Qwen3-32B"))
+    response = call(
+        table, "POST", "/v1/stream", transport=httpx.MockTransport(die), json=chat(stream=True)
+    )
+    assert response.status_code == 200
+    first, _, rest = response.text.partition("\n\n")
+    assert first == 'data: {"choices": []}'
+    if ends_with_error:
+        error = json.loads(rest.removeprefix("data: "))["error"]
+        assert error["code"] == "upstream_interrupted"
+        assert "connection reset" in error["message"]
+    else:
+        assert rest == ""
+
+
+# -- multipart uploads ------------------------------------------------------------------
+AUDIO = bytes(range(256)) + b"\r\n--not-the-boundary\r\n"
+
+
+def _form(*parts: bytes, boundary=b"XyZ") -> bytes:
+    return b"".join(b"--" + boundary + b"\r\n" + part + b"\r\n" for part in parts) + (
+        b"--" + boundary + b"--\r\n"
+    )
+
+
+def _upload(model: bytes | None) -> bytes:
+    parts = [
+        b'Content-Disposition: form-data; name="file"; filename="clip.wav"\r\n'
+        b"Content-Type: audio/wav\r\n\r\n" + AUDIO,
+        b'Content-Disposition: form-data; name="language"\r\n\r\nen',
+    ]
+    if model is not None:
+        parts.insert(1, b'Content-Disposition: form-data; name="model"\r\n\r\n' + model)
+    return _form(*parts)
+
+
+UPLOAD_HEADERS = {"Content-Type": "multipart/form-data; boundary=XyZ"}
+
+
+def test_an_upload_is_routed_by_its_model_form_field():
+    upstream = Upstream()
+    table = table_of(served("whisper-large-v3", CHAT, "openai/whisper-large-v3"))
+    response = call(
+        table, "POST", "/v1/audio/transcriptions", upstream=upstream,
+        content=_upload(b"Whisper-Large-V3"), headers=UPLOAD_HEADERS,
+    )
+    assert response.status_code == 200
+    assert response.json()["text"] == "hello"
+    [seen] = upstream.requests
+    # The served id replaced the friendly name; every other byte is the upload.
+    assert seen["body"] == _upload(b"openai/whisper-large-v3")
+    assert seen["headers"]["content-type"] == UPLOAD_HEADERS["Content-Type"]
+    assert seen["headers"]["content-length"] == str(len(seen["body"]))
+
+
+@pytest.mark.parametrize("model", [None, b"", b"  "])
+def test_an_upload_without_a_model_field_is_a_400(model):
+    table = table_of(served("whisper-large-v3", CHAT, "openai/whisper-large-v3"))
+    response = call(
+        table, "POST", "/v1/audio/transcriptions",
+        content=_upload(model), headers=UPLOAD_HEADERS,
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["param"] == "model"
+
+
+def test_form_field_finds_only_the_plain_field_of_that_name():
+    body = _form(
+        b'Content-Disposition: form-data; name="file"; filename="model"\r\n\r\nRIFF',
+        b'Content-Disposition: form-data; name="model_extra"\r\n\r\nno',
+        b'content-disposition: form-data; name="model"\r\n\r\nwhisper',
+    )
+    start, end = _form_field(body, b"XyZ", "model")
+    assert body[start:end] == b"whisper"
+    assert _form_field(body, b"XyZ", "language") is None
+    assert _form_field(b"", b"XyZ", "model") is None
+    assert _form_field(body[: start + 3], b"XyZ", "model") is None  # cut off mid-value
+
+
+def test_multipart_boundary_is_read_from_the_content_type():
+    assert _multipart_boundary('multipart/form-data; boundary="a b"') == b"a b"
+    assert _multipart_boundary("Multipart/Form-Data; boundary=abc") == b"abc"
+    assert _multipart_boundary("multipart/form-data") is None
+    assert _multipart_boundary("application/json") is None
+    assert _multipart_boundary("") is None

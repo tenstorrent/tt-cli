@@ -4,7 +4,8 @@
 """The gateway's HTTP side: one ASGI app in front of every routed model.
 
 A generic passthrough rather than a handler per endpoint. Any request under
-/v1 names its model in the body; the gateway looks that up in the route table,
+/v1 names its model in the body (a JSON field, or a form field for an upload);
+the gateway looks that up in the route table,
 swaps in the id the model's own server expects, and forwards the same method
 and path. The response comes back as the server sent it, streamed, so
 whatever the model servers speak under /v1 works without the gateway knowing
@@ -18,11 +19,15 @@ out of them. That is a shortcut of this first version: an upload is held in
 full before it is forwarded.
 
 The upstream timeouts and the mapping of transport failures to 502/504 follow
-tt-studio's model proxy (`post_audio_for_transcription`, Apache-2.0)."""
+tt-studio's model proxy (`post_audio_for_transcription`), and the relay loop
+with its mid-stream error event follows `stream_openai_passthrough`; both are
+Apache-2.0."""
 
 from __future__ import annotations
 
 import json
+import re
+from email.message import Message
 from typing import Any
 
 import httpx
@@ -151,7 +156,7 @@ def create_app(
             name: upstream.headers[name] for name in _RESPONSE_HEADERS if name in upstream.headers
         }
         return StreamingResponse(
-            upstream.aiter_raw(),
+            _relay(upstream),
             status_code=upstream.status_code,
             headers={**relayed, **_NO_BUFFERING},
             background=BackgroundTask(upstream.aclose),
@@ -205,9 +210,79 @@ async def _read_body(request: Request, limit: int) -> bytes | None:
     return b"".join(chunks)
 
 
+async def _relay(upstream: httpx.Response):
+    """The upstream's body as it arrives, chunk for chunk.
+
+    Once the status line has gone out, a failure can no longer change it. An
+    event stream gets a final error event, so an OpenAI client reports the
+    failure instead of treating a cut-off stream as a finished answer; any
+    other body just ends short of its length."""
+    try:
+        async for chunk in upstream.aiter_raw():
+            yield chunk
+    except httpx.RequestError as exc:
+        if upstream.headers.get("content-type", "").startswith("text/event-stream"):
+            error = {
+                "message": f"The model server stopped responding mid-stream: {exc}",
+                "type": "upstream_error",
+                "param": None,
+                "code": "upstream_interrupted",
+            }
+            yield f"data: {json.dumps({'error': error})}\n\n".encode()
+
+
+_FORM_FIELD_NAME = re.compile(rb'[;\s]name="([^"]*)"', re.IGNORECASE)
+
+
+def _multipart_boundary(content_type: str) -> bytes | None:
+    header = Message()
+    header["content-type"] = content_type
+    if header.get_content_type() != "multipart/form-data":
+        return None
+    boundary = header.get_param("boundary")
+    return boundary.encode() if isinstance(boundary, str) and boundary else None
+
+
+def _form_field(body: bytes, boundary: bytes, field: str) -> tuple[int, int] | None:
+    """Where the value of a plain (non-file) form field sits in a multipart
+    body, as a [start, end) byte range. None when the form has no such field.
+
+    The body is walked part by part rather than parsed into objects: only one
+    short value is wanted, and everything else (an audio file, usually) is
+    forwarded untouched."""
+    delimiter = b"--" + boundary
+    start = body.find(delimiter)
+    while start != -1:
+        headers_at = start + len(delimiter)
+        if body.startswith(b"--", headers_at):  # the closing delimiter
+            return None
+        value_at = body.find(b"\r\n\r\n", headers_at)
+        if value_at == -1:
+            return None
+        value_at += 4
+        following = body.find(b"\r\n" + delimiter, value_at)
+        if following == -1:
+            return None
+        for line in body[headers_at:value_at].split(b"\r\n"):
+            if not line.lower().startswith(b"content-disposition:"):
+                continue
+            name = _FORM_FIELD_NAME.search(line)
+            if name and name.group(1) == field.encode() and b"filename" not in line.lower():
+                return value_at, following
+        start = following + 2
+    return None
+
+
 def _model_in(request: Request, body: bytes) -> tuple[str | None, Any]:
     """The model a request names, and a function giving the body with that
     model replaced by another id. (None, _) when it names none."""
+    boundary = _multipart_boundary(request.headers.get("content-type", ""))
+    if boundary is not None:
+        span = _form_field(body, boundary, "model")
+        model = body[span[0] : span[1]].decode(errors="replace").strip() if span else ""
+        if not model:
+            return None, None
+        return model, lambda served_id: body[: span[0]] + served_id.encode() + body[span[1] :]
     try:
         doc = json.loads(body)
     except ValueError:
