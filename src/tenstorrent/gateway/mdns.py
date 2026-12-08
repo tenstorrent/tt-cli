@@ -187,6 +187,22 @@ class ZeroconfRegistrar:
         self._zeroconf = None
         self._info = None
 
+    # TODO: two machines with the same hostname collide. Both use the instance
+    # name `tt-<hostname>` and the SRV target `<hostname>.local.`:
+    #
+    # * The second to register is refused (NonUniqueNameException, whose
+    #   message is empty) and its gateway runs unadvertised.
+    # * Zeroconf's allow_name_change would rename the instance (`-2`) but
+    #   leaves the SRV target alone, and it does not probe host names at all:
+    #   a lookup of the shared `<hostname>.local.` returns both machines'
+    #   addresses, so a client can reach the wrong gateway.
+    #
+    # The fix is to probe before registering: resolve `<hostname>.local.`
+    # (zeroconf.AddressResolver answers within its timeout when the name is
+    # taken, and not at all when it is free), take the first free
+    # `<hostname>-N`, and use the same suffix for the instance name. Appending
+    # the TXT `id` instead is not enough: machines cloned from one image share
+    # a machine id, so the id collides exactly when the hostname does.
     def _service_info(self, records: Records):
         from zeroconf import ServiceInfo
 
