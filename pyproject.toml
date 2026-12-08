@@ -47,6 +47,12 @@ dependencies = [
     "packaging>=23",
 ]
 
+[project.optional-dependencies]
+# `tt advertise`: an HTTP gateway in front of the served models, announced over
+# mDNS. An extra so the base install stays lean; the command names this extra
+# when it is missing.
+gateway = ["starlette>=0.40", "uvicorn>=0.30", "zeroconf>=0.130"]
+
 [project.urls]
 Homepage = "https://github.com/tenstorrent/tt-cli"
 Repository = "https://github.com/tenstorrent/tt-cli"
@@ -75,6 +81,8 @@ exclude = [".github", ".gitignore"]
 [dependency-groups]
 dev = [
     "pytest>=8",
+    # The gateway tests import the extra's packages; without them they skip.
+    "tenstorrent[gateway]",
 ]
 
 [tool.pytest.ini_options]
