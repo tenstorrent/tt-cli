@@ -45,6 +45,12 @@ SERVICE_TYPE = "_ai-gateway._tcp"
 TXT_VERSION = "1"
 API_PATH = "/v1"
 PRODUCT = "tt-cli"
+# The gateway's SRV record points at `<hostname>-tenstorrent.local.`, a host
+# name of its own, not `<hostname>.local.`: that name belongs to the machine's
+# mDNS responder (Avahi publishes it), and a second responder answering for it
+# is a conflict waiting to happen. The registrar publishes the address records
+# for the gateway's name itself.
+HOST_SUFFIX = "-tenstorrent"
 # Whole-record limit from the draft, counting each string's length byte.
 MAX_TXT_BYTES = 400
 
@@ -70,9 +76,11 @@ _INTERNAL_INTERFACES = ("lo", "docker", "br-", "veth", "virbr", "podman", "cni",
 
 @dataclass(frozen=True)
 class Records:
-    """What one gateway announces. Host addresses are the registrar's concern."""
+    """What one gateway announces. Which addresses the host name resolves to
+    is the registrar's concern."""
 
     instance: str  # the instance label, e.g. "tt-quietbox"
+    host: str  # SRV target label, e.g. "quietbox-tenstorrent" (.local)
     port: int  # SRV port: the gateway's
     txt: dict[str, str]  # in the order the draft packs them, txtvers first
     subtypes: tuple[str, ...]  # "_chat-completions", ... one per protocol
@@ -99,12 +107,18 @@ def build_records(
     txt["product"] = PRODUCT
     txt["id"] = instance_id
     return Records(
-        # A DNS label is at most 63 bytes.
-        instance=f"tt-{hostname}".encode()[:63].decode(errors="ignore"),
+        instance=_label(f"tt-{hostname}"),
+        host=_label(hostname, suffix=HOST_SUFFIX),
         port=port,
         txt=txt,
         subtypes=tuple(f"_{token}" for token in tokens),
     )
+
+
+def _label(text: str, *, suffix: str = "") -> str:
+    """One DNS label: at most 63 bytes, the suffix kept whole."""
+    room = 63 - len(suffix.encode())
+    return text.encode()[:room].decode(errors="ignore") + suffix
 
 
 def txt_size(txt: dict[str, str]) -> int:
@@ -188,19 +202,19 @@ class ZeroconfRegistrar:
         self._info = None
 
     # TODO: two machines with the same hostname collide. Both use the instance
-    # name `tt-<hostname>` and the SRV target `<hostname>.local.`:
+    # name `tt-<hostname>` and the SRV target `<hostname>-tenstorrent.local.`:
     #
     # * The second to register is refused (NonUniqueNameException, whose
     #   message is empty) and its gateway runs unadvertised.
     # * Zeroconf's allow_name_change would rename the instance (`-2`) but
     #   leaves the SRV target alone, and it does not probe host names at all:
-    #   a lookup of the shared `<hostname>.local.` returns both machines'
+    #   a lookup of the shared SRV target returns both machines'
     #   addresses, so a client can reach the wrong gateway.
     #
-    # The fix is to probe before registering: resolve `<hostname>.local.`
+    # The fix is to probe before registering: resolve the SRV target
     # (zeroconf.AddressResolver answers within its timeout when the name is
     # taken, and not at all when it is free), take the first free
-    # `<hostname>-N`, and use the same suffix for the instance name. Appending
+    # `<hostname>-tenstorrent-N`, and use the same suffix for the instance name. Appending
     # the TXT `id` instead is not enough: machines cloned from one image share
     # a machine id, so the id collides exactly when the hostname does.
     def _service_info(self, records: Records):
@@ -211,7 +225,7 @@ class ZeroconfRegistrar:
             f"{records.instance}.{SERVICE_TYPE}.local.",
             port=records.port,
             properties=records.txt,
-            server=f"{short_hostname()}.local.",
+            server=f"{records.host}.local.",
             parsed_addresses=self._addresses,
         )
 

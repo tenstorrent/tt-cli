@@ -106,7 +106,9 @@ def _records(*tokens):
     from tenstorrent.gateway.mdns import Records
 
     txt = {"txtvers": "1", **({"protocols": ",".join(tokens)} if tokens else {})}
-    return Records(instance="tt-quietbox", port=21000, txt=txt, subtypes=())
+    return Records(
+        instance="tt-quietbox", host="quietbox-tenstorrent", port=21000, txt=txt, subtypes=()
+    )
 
 
 ROUTES = [
@@ -122,6 +124,7 @@ def test_status_doc_lists_each_model_once_with_its_place_in_the_mdns_record():
     doc = advertise._status_doc(ROUTES, _records("chat-completions", "transcriptions"))
     assert doc["mdns"] == {
         "instance": "tt-quietbox",
+        "host": "quietbox-tenstorrent.local",
         "service_type": "_ai-gateway._tcp",
         "protocols": ["chat-completions", "transcriptions"],
     }

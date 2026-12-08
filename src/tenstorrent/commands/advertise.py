@@ -153,6 +153,7 @@ def _status_doc(routes, announced) -> dict:
     if announced is not None:
         mdns = {
             "instance": announced.instance,
+            "host": f"{announced.host}.local",
             "service_type": SERVICE_TYPE,
             "protocols": [token for token in on_network if token],
         }

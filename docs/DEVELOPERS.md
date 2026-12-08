@@ -246,7 +246,9 @@ Routing 2 models: Qwen3-32B (chat), whisper-large-v3 (transcription)
   it.
 - The mDNS record follows
   [draft-su-ai-gateway-discovery-01](https://datatracker.ietf.org/doc/draft-su-ai-gateway-discovery/):
-  service type `_ai-gateway._tcp`, instance `tt-<hostname>`, and TXT keys
+  service type `_ai-gateway._tcp`, instance `tt-<hostname>`, SRV target
+  `<hostname>-tenstorrent.local` (a name the gateway publishes itself, apart
+  from the machine's own `<hostname>.local`), and TXT keys
   `txtvers=1`, `path=/v1`, `tls=0`, `auth=0`, `protocols`, `product=tt-cli`,
   `id`. `protocols` lists what the routed models offer (`chat-completions`,
   `audio`, `images`, plus the provisional `transcriptions` and `embeddings`,

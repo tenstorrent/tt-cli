@@ -57,6 +57,14 @@ def test_one_instance_named_after_the_host_on_the_gateway_port():
     assert len(records([CHAT], hostname="h" * 80).instance.encode()) == 63
 
 
+def test_the_srv_target_is_a_host_name_of_the_gateways_own():
+    built = records([CHAT])
+    assert built.host == "quietbox-tenstorrent"
+    assert built.host != "quietbox"  # that name is the machine's own responder's
+    long = records([CHAT], hostname="h" * 80).host
+    assert len(long.encode()) == 63 and long.endswith("-tenstorrent")
+
+
 def test_txt_carries_the_drafts_keys_in_packing_order():
     assert records([CHAT, WHISPER]).txt == {
         "txtvers": "1",
