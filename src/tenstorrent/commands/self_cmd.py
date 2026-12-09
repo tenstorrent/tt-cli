@@ -10,6 +10,7 @@ import dataclasses
 import typer
 from rich.table import Table
 
+from ..channel import Channel
 from ..cli import JsonFlag, NoColorFlag, QuietFlag, VerboseFlag, handle_tt_errors
 from ..context import get_app_context
 
@@ -126,24 +127,33 @@ def self_update(
     yes: bool = typer.Option(
         False, "--yes", "-y", help="Upgrade without asking (required when not on a TTY)."
     ),
+    channel: Channel | None = typer.Option(
+        None,
+        "--channel",
+        case_sensitive=False,
+        help="Switch to this release channel and install its newest release; it is saved in config.",
+    ),
     json_mode: JsonFlag = False,
     quiet: QuietFlag = False,
     verbose: VerboseFlag = False,
     no_color: NoColorFlag = False,
 ) -> None:
-    """Upgrade tt itself to the newest release. Works where tt owns its environment (a
-    `uv tool` or pipx install, or a venv with nothing else in it); in a shared venv it
-    prints the exact command instead, so you can review what else would change."""
+    """Upgrade tt itself to the newest release on its channel. Works where tt owns its
+    environment (a `uv tool` or pipx install, or a venv with nothing else in it); in a
+    shared venv it prints the exact command instead, so you can review what else would
+    change."""
     from ..selfupdate.update import run_self_update
 
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
-    result = run_self_update(appctx, check_only=check, yes=yes)
+    result = run_self_update(appctx, check_only=check, yes=yes, channel=channel)
 
     def render(data: dict) -> str:
         status = data["status"]
+        switched = f" Now on the {data['channel']} channel." if data.get("channel_changed") else ""
         if status == "up-to-date":
-            return f"tt {data['current']} is the newest release."
+            where = "" if data["channel"] == Channel.STABLE.value else " on the beta channel"
+            return f"tt {data['current']} is the newest release{where}.{switched}"
         if status == "available":
             return (
                 f"tt {data['latest']} is available (you have {data['current']}). "
@@ -151,7 +161,9 @@ def self_update(
             )
         if status == "declined":
             return "Left as is."
-        return f"tt upgraded: {data['from']} → {data['to']}."
+        if status == "switched":
+            return f"tt switched to the {data['channel']} channel: {data['from']} → {data['to']}."
+        return f"tt upgraded: {data['from']} → {data['to']}.{switched}"
 
     appctx.output.emit(result, renderer=render)
 
@@ -168,19 +180,21 @@ def check_update(
 ) -> None:
     """Refresh the cached "newest tt release" lookup and print it. Normally launched
     detached by `tt` itself once a day; run it by hand to see what the check found."""
+    from ..channel import current_channel
     from ..selfupdate.check import run_check
 
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, verbose=verbose, no_color=no_color)
     # skip_if_busy: several commands finishing during one slow lookup may each have
     # spawned a check; the flock lets exactly one of them do the work.
-    result = run_check(appctx.paths, skip_if_busy=True)
+    result = run_check(appctx.paths, channel=current_channel(appctx.config), skip_if_busy=True)
     appctx.output.emit(
         {
             "current": result.current,
             "latest": result.latest,
             "newer": result.newer,
             "source": result.source,
+            "channel": result.channel.value,
             "error": result.error,
             "busy": result.busy,
         },

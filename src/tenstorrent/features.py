@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 Tenstorrent USA, Inc.
+
+"""Feature flags: the one registry of experimental features and the rule for mounting them.
+
+* `off`: hidden on every channel.
+* `beta`: visible on the beta channel only.
+* `stable`: visible everywhere. A convenience to set it locally to 
+run a feature from a checkout while developing it, or to graduate it in a release with a one-line change.
+A graduated feature then moves into `cli._register_commands()` and its entry here is deleted.
+
+The team changes a state through a PR to `main`. A hidden feature's module is never
+imported.
+"""
+
+from __future__ import annotations
+
+import importlib
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from enum import Enum
+
+import typer
+
+from .channel import Channel
+
+
+class FlagState(str, Enum):
+    OFF = "off"
+    BETA = "beta"
+    STABLE = "stable"
+
+
+@dataclass(frozen=True)
+class Feature:
+    name: str
+    command: str  # path under `tt`, e.g. "research" or "model research"
+    loader: str  # "module:attribute" for the command function or Typer app
+    owner: str
+    state: FlagState
+    target: str  # release the feature is meant to graduate in
+    panel: str | None = None
+
+    @property
+    def parent(self) -> str:
+        return self.command.rpartition(" ")[0]
+
+    @property
+    def leaf(self) -> str:
+        return self.command.rpartition(" ")[2]
+
+
+FEATURES: tuple[Feature, ...] = ()
+
+
+def is_visible(feature: Feature, channel: Channel) -> bool:
+    if feature.state is FlagState.STABLE:
+        return True
+    return feature.state is FlagState.BETA and channel is Channel.BETA
+
+
+def mount(
+    groups: Mapping[str, typer.Typer],
+    channel: Channel,
+    features: Sequence[Feature] | None = None,
+) -> None:
+    """Register each visible feature on its parent group (keyed by command path, ""
+    for the root)."""
+    for feature in FEATURES if features is None else features:
+        if not is_visible(feature, channel):
+            continue
+        parent = groups[feature.parent]
+        module, _, attribute = feature.loader.partition(":")
+        target = getattr(importlib.import_module(module), attribute)
+        if isinstance(target, typer.Typer):
+            parent.add_typer(target, name=feature.leaf, rich_help_panel=feature.panel)
+        else:
+            parent.command(feature.leaf, rich_help_panel=feature.panel)(target)
