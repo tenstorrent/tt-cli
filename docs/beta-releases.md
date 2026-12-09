@@ -52,7 +52,7 @@ stateDiagram-v2
 
 Hidden means absent from `--help`, tab completion and docs, and not imported
 at startup. ¹ Invoking a beta feature by name on stable prints
-`available on the CLI beta channel: tt update --channel beta`.
+`available on the CLI beta channel: tt self update --channel beta`.
 
 Beta customers get every `beta`-state feature; there is no per-feature opt-in
 in v1. Stable CI asserts that no `off` or `beta` feature appears in `--help`
@@ -85,7 +85,7 @@ Stable and patch releases are unaffected: their `rc` branch starts from
 All three are a flag change in a PR to `main`, no branch surgery:
 
 - **Graduate:** `beta` → `stable`. Ships with the next stable release; stable
-  users get it on their next `tt update`.
+  users get it on their next `tt self update`.
 - **Pull back:** `beta` → `off`. Gone from the next beta. Yank betas on PyPI
   only if they must no longer be installable.
 - **Remove:** delete the code and the registry entry.
@@ -100,7 +100,7 @@ Removed**, alongside the usual PR changelog.
 
 ```console
 tt self update --channel beta     # once; persists as channel: beta in tt config
-tt update --channel stable        # switch back
+tt self update --channel stable   # switch back
 ```
 
 On the beta channel, `tt self update` installs the newest pre-release; on
