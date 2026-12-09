@@ -61,9 +61,8 @@ Releases are cut by pushing a tag; `.github/workflows/release.yml` does the rest
 3. Tag the branch head and push: `git tag v1.2.3 && git push origin v1.2.3`. The tag
    must point at a commit on `rc-v1.2.3` (or `main`) and match `__version__` exactly
    (bar the `v`), or the workflow stops before building.
-4. Merge `rc-v1.2.3` back into `main` and delete it. `main` stays on the stable line,
-   so a beta branch resets `__version__` to `main`'s value before merging back, or,
-   with no hot fixes, is just deleted.
+4. Merge `rc-v1.2.3` back into `main` and delete it. A beta branch (`rc-v1.3.0b1`) is
+   never merged back; it is just deleted.
 
 Full steps: [docs/release-branches.md](docs/release-branches.md).
 

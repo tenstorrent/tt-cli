@@ -2,8 +2,9 @@
 
 Every tt-cli release, stable or beta, ships from a short-lived `rc-v<version>`
 branch cut from `main`. Stabilization happens there, the release is tagged at
-the branch's head, and the branch is then merged back into `main`. `main`
-stays open for feature work throughout.
+the branch's head, and a stable branch is then merged back into `main`. Beta
+branches follow [beta-releases.md](beta-releases.md) and are never merged
+back. `main` stays open for feature work throughout.
 
 ```mermaid
 gitGraph
@@ -46,13 +47,15 @@ Testers can install the wheel from that run's `dist` workflow artifact.
 
 Fix bugs found in testing with a PR targeting `rc-v1.2.0`. There is no
 cherry-pick: the fixes reach `main` when the branch merges back (step 6).
-Re-test and repeat as needed.
+Re-test and repeat as needed. On a beta branch it's the other way round: fix on
+`main` first, then cherry-pick onto the branch.
 
 ## 4. Bump the version and flags
 
 On the branch, set `__version__` in `src/tenstorrent/__init__.py` to the
-release (`1.2.0`, or `1.3.0b1` for a beta) and flip any flags graduating in
-this release to `stable`. Merge that through a PR into the branch.
+release (`1.2.0`) and flip any flags graduating in this release to `stable`.
+Merge that through a PR into the branch. A beta branch bumps to `1.3.0b1` as
+its first commit instead, right after it is cut.
 
 ## 5. Tag the head and write the notes
 
@@ -75,10 +78,5 @@ Features / 🐛 Bug Fixes / 🔧 Technical Improvements), drafted with the
 Open a PR from `rc-v1.2.0` into `main` to bring the hot fixes, flag changes
 and version bump over, then delete the branch. The published tag stays.
 
-`main` stays on the stable line, so a beta (`rc-v1.3.0b1`) is different:
-
-- **Hot fixes on the branch:** set `__version__` back to `main`'s stable
-  value, then merge. The `no beta version on main` check blocks the merge
-  until you do.
-- **No hot fixes:** nothing to merge back; just delete the branch. The tag
-  keeps its commit.
+A beta branch is only deleted: its fixes already landed on `main` first, and
+its version must not reach `main`.
