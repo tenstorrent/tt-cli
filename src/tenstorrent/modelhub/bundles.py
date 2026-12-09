@@ -193,6 +193,9 @@ class BundleInfo:
     weights_bytes: int | None = None
     verified: bool = False  # in the curated community catalog, or a Tenstorrent copy
     copy_of: str | None = None  # for a Tenstorrent copy: the bundle it was copied from
+    # The Hub's pipeline_tag ("robotics", "text-generation", …); what `tt robotics`
+    # filters on. None when the source does not publish one. Last: --json order.
+    pipeline_tag: str | None = None
 
 
 def _cache_root() -> Path:
@@ -506,6 +509,7 @@ def local_bundles(config: ConfigStore | None = None) -> list[BundleInfo]:
                 weights_repo=weights_repo,
                 weights_bytes=weights_bytes,
                 verified=is_verified(repo_id, verified),
+                pipeline_tag=_pipeline_tag(entry.get("pipeline_tag")),
             )
         )
     return found
@@ -526,6 +530,12 @@ class _ListedRepo:
     hardware: list[str] = field(default_factory=list)
     downloads: int | None = None
     copy_of: str | None = None
+    pipeline_tag: str | None = None
+
+
+def _pipeline_tag(raw) -> str | None:
+    """A Hub pipeline_tag as a clean lowercase string, or None for anything else."""
+    return raw.strip().lower() or None if isinstance(raw, str) else None
 
 
 def _curated_error(origin: str, what: str, why: str | None = None) -> TTError:
@@ -569,6 +579,7 @@ def _load_curated() -> list[_ListedRepo]:
                 engine=raw.get("engine"),
                 arch=[raw["arch"]] if raw.get("arch") else [],
                 hardware=list(raw.get("hardware") or []),
+                pipeline_tag=_pipeline_tag(raw.get("pipeline_tag")),
             )
             for raw in doc.get("bundles") or []
         ]
@@ -660,6 +671,7 @@ def _hub_repos(
                 hardware=hardware,
                 downloads=getattr(repo, "downloads", None),
                 copy_of=_copy_of(repo_id, getattr(repo, "card_data", None)),
+                pipeline_tag=_pipeline_tag(getattr(repo, "pipeline_tag", None)),
             )
         )
     return repos
@@ -720,6 +732,7 @@ def _enrich(
                 weights_bytes=weights_bytes,
                 verified=verified,
                 copy_of=repo.copy_of,
+                pipeline_tag=repo.pipeline_tag,
             )
         )
     return bundles
