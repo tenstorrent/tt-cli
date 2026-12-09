@@ -62,7 +62,10 @@ upload cannot be undone.
 
 All three are a flag change in a PR to `main`:
 
-- **Graduate:** `beta` → `stable`. Ships with the next stable release.
+- **Graduate:** `beta` → `stable`. Ships with the next stable release. Then
+  move its registration into `cli._register_commands()` and delete the
+  entry: `stable` is a convenience for graduating in one line and for trying
+  a feature from a checkout, not a place for finished features to stay.
 - **Pull back:** `beta` → `off`. Gone from the next beta. Yank betas on PyPI
   only if they must no longer be installable.
 - **Remove:** delete the code and the registry entry.
