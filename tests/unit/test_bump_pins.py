@@ -54,6 +54,12 @@ golden_version = "0000000000000000000000000000000000000000"
 kind = "uv-tool"
 package = "tt-studio"
 golden_version = "2.11.0"
+
+[images.openbao]
+# Pinned by digest.
+repository = "openbao/openbao"
+tag = "2.1.0"
+digest = "sha256:aaa"
 """
 
 TESTS_YML = "      - uses: tenstorrent/tt-installer@v3.5.4\n"
@@ -89,6 +95,7 @@ class FakeGitHub:
         self.head = ("main", "0000000000000000000000000000000000000000", "2026-01-01")
         self.tag_list: list[str] = []
         self.pypi: dict[str, str] = {}
+        self.docker: dict[str, str] = {}  # "repository:tag" -> index digest
 
     def add_release(self, repo: str, tag: str, assets: dict[str, bytes], *, latest: bool = False, digest: bool = True):
         rel = bump_pins.Release(tag=tag)
@@ -112,6 +119,9 @@ class FakeGitHub:
     def latest_pypi_version(self, package):
         return self.pypi[package]
 
+    def docker_tag_digest(self, repository, tag):
+        return self.docker.get(f"{repository}:{tag}")
+
     def tags(self, repo):
         return self.tag_list
 
@@ -127,6 +137,8 @@ def gh(tmp_path, monkeypatch) -> FakeGitHub:
     fake.add_release("tenstorrent/tt-sw-manifest", "v1.0.0", {"golden.json": GOLDEN_V1}, latest=True)
     fake.add_release("tenstorrent/tt-inference-server", "v0.18.0", {}, latest=True)
     fake.pypi["tt-studio"] = "2.11.0"
+    fake.add_release("openbao/openbao", "v2.1.0", {}, latest=True)
+    fake.docker["openbao/openbao:2.1.0"] = "sha256:aaa"
     # The bundled spec, and the support list generated from it — the script
     # rebuilds the second whenever it re-bundles the first, and compares model
     # counts against it.
@@ -333,3 +345,52 @@ def test_pypi_lookup_does_not_send_the_github_token(monkeypatch):
     assert bump_pins.GitHub(token="ghs_secret").latest_pypi_version("tt-studio") == "2.12.0"
     assert seen["url"] == "https://pypi.org/pypi/tt-studio/json"
     assert "Authorization" not in seen["headers"]
+
+
+def test_openbao_bump_pins_the_new_tag_by_digest(gh):
+    gh.add_release("openbao/openbao", "v2.7.3", {}, latest=True)
+    gh.docker["openbao/openbao:2.7.3"] = "sha256:bbb"
+    plan = _plan(gh)
+    assert [(c.component, c.old, c.new) for c in plan.changes] == [("openbao (image)", "2.1.0", "2.7.3")]
+    pin = plan.supplement["images"]["openbao"]
+    assert (pin["tag"], pin["digest"]) == ("2.7.3", "sha256:bbb")
+    written = plan.files[bump_pins.SUPPLEMENT].decode()
+    assert "# Pinned by digest." in written  # comments survive
+    summary = bump_pins.render_summary(plan)
+    assert "dumb-init" in summary  # the review checklist names what start.sh relies on
+
+
+def test_openbao_release_without_an_image_is_not_pinned(gh):
+    gh.add_release("openbao/openbao", "v2.7.3", {}, latest=True)
+    plan = _plan(gh)
+    assert not plan.changed
+    assert any("no `2.7.3` image" in n for n in plan.notes)
+
+
+def test_openbao_retagged_image_is_reported_not_repinned(gh):
+    gh.docker["openbao/openbao:2.1.0"] = "sha256:moved"
+    plan = _plan(gh)
+    assert not plan.changed
+    assert any("tag now points at sha256:moved" in n for n in plan.notes)
+
+
+def test_docker_hub_lookup_does_not_send_the_github_token(monkeypatch):
+    seen = {}
+
+    class Response:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"digest": "sha256:ccc"}
+
+    def fake_get(url, **kwargs):
+        seen["url"], seen["kwargs"] = url, kwargs
+        return Response()
+
+    monkeypatch.setattr(bump_pins.httpx, "get", fake_get)
+    assert bump_pins.GitHub(token="ghp_secret").docker_tag_digest("openbao/openbao", "2.1.0") == "sha256:ccc"
+    assert seen["url"] == "https://hub.docker.com/v2/repositories/openbao/openbao/tags/2.1.0"
+    assert "ghp_secret" not in json.dumps(seen["kwargs"])

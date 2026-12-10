@@ -229,6 +229,38 @@ def golden_cache_write(paths: Paths, tag: str, golden: dict[str, str]) -> None:
     os.replace(tmp, paths.golden_file)
 
 
+@dataclass(frozen=True)
+class ImagePin:
+    """A container image tt runs itself (the supplement's `[images.<name>]` tables)."""
+
+    name: str
+    repository: str
+    tag: str
+    digest: str | None = None  # the tag's multi-arch index digest ("sha256:...")
+
+    @property
+    def ref(self) -> str:
+        """What `docker run` gets: tag for people, digest for immutability."""
+        base = f"{self.repository}:{self.tag}"
+        return f"{base}@{self.digest}" if self.digest else base
+
+
+def parse_image_pin(text: str, origin: str, name: str) -> ImagePin:
+    try:
+        doc = tomlkit.parse(text).unwrap()
+    except Exception as exc:
+        raise _config_error(origin, "Tool supplement is not valid TOML", str(exc)) from exc
+    entry = (doc.get("images") or {}).get(name)
+    if not isinstance(entry, dict) or not entry.get("repository") or not entry.get("tag"):
+        raise _config_error(origin, f"Tool supplement has no usable [images.{name}] pin")
+    return ImagePin(
+        name=name,
+        repository=str(entry["repository"]),
+        tag=str(entry["tag"]),
+        digest=str(entry["digest"]) if entry.get("digest") else None,
+    )
+
+
 class LocalManifestSource:
     """Bundled supplement.toml (TT_MANIFEST_PATH overrides) + the golden.json
     layer: TT_GOLDEN_PATH override, else the tag-keyed cache written by
@@ -269,6 +301,11 @@ class LocalManifestSource:
         if cached is not None:
             return cached, f"golden.json {tag} (cached)"
         return {}, "golden versions not fetched yet (run `tt update`)"
+
+    def image_pin(self, name: str) -> ImagePin:
+        """The pinned image `name` from the supplement (TT_MANIFEST_PATH honoured)."""
+        text, origin = self._read_supplement()
+        return parse_image_pin(text, origin, name)
 
     def load(self) -> Manifest:
         supp_text, supp_origin = self._read_supplement()

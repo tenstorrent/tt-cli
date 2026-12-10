@@ -56,6 +56,20 @@ DEFAULTS: dict[str, Any] = {
         # `owner/repo`, a git URL, or a local checkout path (for plugin development).
         "marketplace_source": "tenstorrent/skills",
     },
+    "secrets": {
+        # The secrets store `tt secrets` manages. Only "openbao" exists today.
+        "backend": "openbao",
+        # Where OpenBao answers. The host port is published on this address only, so
+        # the loopback default keeps it off the network.
+        "address": "http://127.0.0.1:8200",
+        # Empty string = the image pinned in tools/supplement.toml ([images.openbao]).
+        "image": "",
+        # Name of the container tt runs OpenBao in.
+        "container": "tt-openbao",
+        # Optional Docker network to also attach the container to, so other
+        # containers (TT Studio) reach it by name. Empty = loopback port only.
+        "network": "",
+    },
 }
 
 TEMPLATE = """\
@@ -137,6 +151,25 @@ pager = true
 # registered with Claude Code under the name the repo declares (tenstorrent-skills).
 # Per-run override: TT_AGENT_MARKETPLACE=<source>.
 marketplace_source = "tenstorrent/skills"
+
+[secrets]
+# `tt secrets` keeps API keys and service credentials in OpenBao, which tt runs in a
+# container and unseals itself. Details and threat model: docs/secrets.md.
+# Backend: "openbao" is the only one today.
+backend = "openbao"
+# Where OpenBao answers (http only). tt publishes the container's port on exactly this
+# host and port, so the loopback default is unreachable from other machines. Change
+# the port if 8200 is taken: tt secrets init refuses to start on a busy port.
+address = "http://127.0.0.1:8200"
+# OpenBao image. Empty = the version pinned with this tt (tools/supplement.toml);
+# set a full reference (e.g. "openbao/openbao:2.1.0") only to override that pin.
+image = ""
+# Container name. `tt secrets init` creates it with --restart unless-stopped and
+# re-creates it when the image, address or data directory changes.
+container = "tt-openbao"
+# Docker network to also attach the container to (created if missing), with the
+# alias "openbao", so containers on it reach http://openbao:8200. Empty = none.
+network = ""
 """
 
 
