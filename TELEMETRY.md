@@ -79,6 +79,31 @@ The complete list of property names an event may carry is a closed set in the co
 (`EVENT_PROPERTY_NAMES` in `src/tenstorrent/telemetry/attributes.py`), pinned by a
 test: adding a property is a reviewed change, not something that can happen by accident.
 
+### Events from applications built on tt
+
+Applications that run on tt (TT Studio and its plugins) can record their own usage
+events under **the same consent**: `tenstorrent.telemetry.app_events.record_app_event`
+in Python, or `tt self record-event APP EVENT` with the properties as JSON on stdin.
+They never get their own analytics stack, and they never write the spool directly.
+
+- **Consent and switches are tt's.** No opt-in, or `DO_NOT_TRACK`: nothing is recorded,
+  and anything already spooled is discarded. `TT_TELEMETRY_DISABLED` skips the event.
+  With no endpoint, nothing accumulates.
+- **Name:** the event is `<app>_<event>`, for example `studio_plugin_bound`, and both
+  parts are slugs.
+- **Properties are the application's, with tt's shape rules.** Names are snake_case
+  slugs that can't overlap what tt stamps itself. Values are booleans, numbers, or one
+  short token: anything with whitespace, `:`, `@` or `\`, or starting with `/`, `~` or
+  `.`, is **dropped entirely**. That rules out paths, URLs, email addresses and free
+  text. At most 16 properties. The caller is told which ones were dropped.
+- **What tt adds:** the same random install id as `distinct_id`, a uuid, a UTC
+  timestamp, `$geoip_disable`, tt's version and the same coarse host facts, plus `app`
+  and `app_version`. The application decides what its events *mean*; tt guarantees
+  their shape can't carry anything identifying.
+- **Delivery:** they're spooled and uploaded alongside `tt_command` events, and an
+  application recording events hands a full spool to the uploader just as a command
+  would.
+
 ## See exactly what would be sent
 
 You don't have to take the list above on faith. Set

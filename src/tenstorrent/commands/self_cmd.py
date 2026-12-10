@@ -12,6 +12,7 @@ from rich.table import Table
 
 from ..cli import JsonFlag, NoColorFlag, QuietFlag, VerboseFlag, handle_tt_errors
 from ..context import get_app_context
+from ..errors import TTError
 
 self_app = typer.Typer(
     help="Manage the tt CLI itself: upgrade it, inspect its managed tools and telemetry.",
@@ -114,6 +115,48 @@ def send_telemetry(
     )
     # Always exit 0: a failed upload is not a CLI failure (the batch stays spooled and
     # the next drain retries it), and the status above already says what happened.
+
+
+# Not wrapped in @handle_tt_errors, like send-telemetry: recording an app's event must
+# not also record a tt_command event for the call that carried it.
+@self_app.command("record-event", hidden=True)
+def record_event(
+    ctx: typer.Context,
+    app_name: str = typer.Argument(..., metavar="APP", help="Application slug, e.g. studio."),
+    event: str = typer.Argument(..., help="Event slug; sent as <APP>_<EVENT>."),
+    app_version: str = typer.Option(None, "--app-version", help="The application's version."),
+    json_mode: JsonFlag = False,
+    quiet: QuietFlag = False,
+    verbose: VerboseFlag = False,
+    no_color: NoColorFlag = False,
+) -> None:
+    """Record one usage event for an application built on tt (see telemetry/app_events.py).
+
+    Properties are a JSON object on stdin (optional). Consent, kill switches and the
+    property rules are tt's; the result says whether it was recorded and what was dropped.
+    """
+    import json as _json
+    import sys
+
+    from ..telemetry.app_events import record_app_event
+
+    appctx = get_app_context(ctx)
+    appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
+    raw = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
+    try:
+        properties = _json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        raise typer.BadParameter("stdin must be a JSON object of properties") from None
+    try:
+        result = record_app_event(appctx.paths, appctx.config, app=app_name, event=event,
+                                  properties=properties, app_version=app_version)
+    except TTError as err:
+        appctx.output.emit({"error": err.to_dict()}, renderer=lambda d: f"error: {err.what}")
+        raise typer.Exit(int(err.exit_code)) from None
+    appctx.output.emit(
+        {"recorded": result.recorded, "status": result.status, "dropped": list(result.dropped)},
+        renderer=lambda d: f"telemetry: {d['status']}" + (f" (dropped {', '.join(d['dropped'])})" if d["dropped"] else ""),
+    )
 
 
 @self_app.command("update")
