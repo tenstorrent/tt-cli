@@ -4,6 +4,7 @@
 import json
 import os
 import socket
+from pathlib import Path
 
 import pytest
 
@@ -779,3 +780,222 @@ def test_hermes_web_moves_to_the_next_free_port_unless_pinned(monkeypatch):
     pinned = plan(LaunchOptions(web=True, web_port=3000, web_port_pinned=True))
     assert pinned.url == "http://localhost:3000"
 
+
+
+# -- deep-research: an app tt installs, run from its own home folder --------------
+RECIPES = json.loads(
+    (Path(__file__).parents[1] / "fakes" / "data" / "ttdr_recipes.json").read_text()
+)
+SEPARATE = RECIPES[0]["bundles"]
+COHOST = "raahemnabeel/cohost-ornith-35b-qwen3vl"
+deep_research = LAUNCHERS["deep-research"]
+
+
+@pytest.fixture(autouse=True)
+def ttdr_home(tmp_path, monkeypatch):
+    home = tmp_path / ".tt-deep-research"
+    monkeypatch.setenv("TTDR_HOME", str(home))
+    return home
+
+
+@pytest.fixture
+def nothing_answers(monkeypatch):
+    monkeypatch.setattr("tenstorrent.launchers.apps.deep_research.probe", lambda url, **_: None)
+
+
+class _Ttdr:
+    """`ttdr recipes --json`, and `docker ps` for the ttdr Compose project (one
+    service<TAB>working_dir per line)."""
+
+    def __init__(self, lines: str = "", returncode: int = 0):
+        self.lines, self.returncode, self.calls = lines, returncode, []
+
+    def capture(self, argv, **kwargs):
+        self.calls.append(list(argv))
+        if argv[1:] == ["recipes", "--json"]:
+            return CaptureResult(returncode=0, stdout=json.dumps(RECIPES), stderr="")
+        return CaptureResult(returncode=self.returncode, stdout=self.lines, stderr="")
+
+
+@pytest.fixture
+def with_docker(monkeypatch):
+    monkeypatch.setattr(
+        "tenstorrent.launchers.apps.deep_research.shutil.which",
+        lambda name, **_: "/usr/bin/docker" if name == "docker" else None,
+    )
+
+
+def _deep_research_plan(home, runner, recipe="recipes/cohost-ornith-35b.toml", serves=False):
+    return deep_research.plan(
+        RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1"),
+        LaunchOptions(home=home, recipe=recipe, serves_models=serves, hf_home=Path("/hf-cache")),
+        executable="/usr/bin/ttdr",
+        runner=runner,
+    )
+
+
+def test_deep_research_reads_its_recipes_from_ttdr(ttdr_home):
+    runner = _Ttdr()
+    assert deep_research.recipes("/usr/bin/ttdr", runner) == RECIPES
+    assert runner.calls == [["/usr/bin/ttdr", "recipes", "--json"]]
+
+
+@pytest.mark.parametrize(
+    ("bundles", "recipe"),
+    [(SEPARATE, "ornith-35b"), ([COHOST, "other/bundle"], "cohost-ornith-35b")],
+)
+def test_deep_research_uses_the_recipe_whose_bundles_are_running(ttdr_home, bundles, recipe):
+    ttdr_home.mkdir()
+    (ttdr_home / ".env").write_text("TTDR_RECIPE=recipes/cohost-ornith-35b.toml\n")
+    choice = deep_research.choose(RECIPES, None, bundles)
+    assert (choice.recipe["name"], choice.serves_models) == (recipe, False)
+
+
+def test_deep_research_asks_which_when_several_recipes_fit_what_is_running(ttdr_home):
+    """Two listed recipes use the cohost bundle: the one the app last started with settles
+    it; without that, tt asks rather than guess."""
+    with pytest.raises(TTError) as err:
+        deep_research.choose(RECIPES, None, [COHOST])
+    assert err.value.exit_code == ExitCode.USAGE
+    assert "cohost-ornith-35b-sandboxed-python, cohost-ornith-35b" in err.value.why
+    ttdr_home.mkdir()
+    (ttdr_home / ".env").write_text("TTDR_RECIPE=recipes/cohost-ornith-35b-sandboxed-python.toml\n")
+    assert deep_research.choose(RECIPES, None, [COHOST]).recipe["name"] == (
+        "cohost-ornith-35b-sandboxed-python"
+    )
+
+
+def test_deep_research_serves_the_default_or_the_named_recipe_on_a_free_board(nothing_answers):
+    assert deep_research.choose(RECIPES, None, []).recipe["name"] == "ornith-35b"
+    assert deep_research.choose(RECIPES, "default", []).recipe["name"] == "ornith-35b"
+    choice = deep_research.choose(RECIPES, "cohost-ornith-35b", [])
+    assert (choice.recipe["name"], choice.serves_models) == ("cohost-ornith-35b", True)
+    assert deep_research.choose(RECIPES, "recipes/rerank-qwen3-vl.toml", []).recipe["name"] == (
+        "rerank-qwen3-vl"
+    )
+
+
+def test_deep_research_says_what_to_stop_when_other_models_hold_the_board(nothing_answers):
+    with pytest.raises(TTError) as err:
+        deep_research.choose(RECIPES, None, ["someone/else"])
+    assert err.value.exit_code == ExitCode.ERROR
+    assert "`tt model stop someone/else`" in err.value.next_step
+    assert "--list-recipes" in err.value.next_step
+
+
+def test_deep_research_offers_the_recipe_that_fits_what_is_running(nothing_answers):
+    with pytest.raises(TTError) as err:
+        deep_research.choose(RECIPES, "cohost-ornith-35b", SEPARATE)
+    assert f"`tt model stop {' '.join(SEPARATE)}`" in err.value.next_step
+    assert "`tt launch deep-research --recipe ornith-35b`" in err.value.next_step
+
+
+def test_deep_research_never_serves_over_another_server_on_a_cohost_port(monkeypatch):
+    other = RunningModel(served_id="Qwen/Qwen3-32B", base_url="http://127.0.0.1:8000/v1")
+    monkeypatch.setattr(
+        "tenstorrent.launchers.apps.deep_research.probe",
+        lambda url, **_: [other] if ":8000/" in url else None,
+    )
+    with pytest.raises(TTError) as err:
+        deep_research.choose(RECIPES, "cohost-ornith-35b", [])
+    assert "Qwen/Qwen3-32B" in err.value.why
+    # A bundle of its own: ttdr up moves it to the next free port.
+    assert deep_research.choose(RECIPES, None, []).serves_models
+
+
+def test_deep_research_names_its_recipes_when_one_is_unknown():
+    with pytest.raises(TTError) as err:
+        deep_research.choose(RECIPES, "nope", [])
+    assert err.value.exit_code == ExitCode.USAGE
+    assert "ornith-35b, cohost-ornith-35b-sandboxed-python, cohost-ornith-35b" in err.value.why
+
+
+def test_deep_research_lists_each_described_recipe_and_what_it_serves():
+    rows = {r["recipe"]: r for r in deep_research.listed(RECIPES)}
+    # rerank-qwen3-vl has no description
+    assert list(rows) == ["ornith-35b", "cohost-ornith-35b-sandboxed-python", "cohost-ornith-35b"]
+    assert rows["ornith-35b"]["default"] is True
+    assert rows["ornith-35b"]["serves"] == (
+        "Ornith-1.5-35B-A3B (chips 0-1), Qwen3-VL-Embedding-8B (chip 2), "
+        "Qwen3-VL-Reranker-8B (chip 3)"
+    )
+    assert rows["cohost-ornith-35b"]["serves"].startswith("one bundle on chips 0-3: ")
+
+
+def test_deep_research_can_start_only_on_a_free_board(nothing_answers):
+    assert deep_research.can_start(RECIPES, [])
+    assert not deep_research.can_start(RECIPES, ["someone/else"])
+
+
+def test_deep_research_model_bundles_are_only_its_own():
+    assert deep_research.model_bundles([COHOST, "someone/else"], "/usr/bin/ttdr", _Ttdr()) == [COHOST]
+    assert deep_research.model_bundles([COHOST], None, None) == []
+
+
+def test_deep_research_home_is_ttdr_home_else_its_default(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("TTDR_HOME", raising=False)
+    assert deep_research.home() == tmp_path / ".tt-deep-research"
+    monkeypatch.setenv("TTDR_HOME", str(tmp_path / "elsewhere"))
+    assert deep_research.home() == tmp_path / "elsewhere"
+
+
+def test_deep_research_waits_until_every_model_of_its_recipe_answers(monkeypatch):
+    model = RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1")
+    monkeypatch.setattr(
+        "tenstorrent.launchers.apps.deep_research.probe",
+        lambda url, **_: None if ":8004/" in url else [model],
+    )
+    with pytest.raises(TTError) as err:
+        deep_research.served_llm(RECIPES[0])
+    assert "Qwen3-VL-Reranker-8B" in err.value.what
+    assert "tt model logs raahemnabeel/qwen3-vl-reranker-8b" in err.value.next_step
+    monkeypatch.setattr("tenstorrent.launchers.apps.deep_research.probe", lambda url, **_: [model])
+    assert deep_research.served_llm(RECIPES[0]) == model
+
+
+def test_deep_research_plans_ttdr_up_and_asks_first(ttdr_home, with_docker, monkeypatch):
+    for serves in (False, True):
+        prep = _deep_research_plan(ttdr_home, _Ttdr(), serves=serves)
+        assert prep.steps == [
+            ["/usr/bin/ttdr", "up", "--recipe", "recipes/cohost-ornith-35b.toml"]
+        ]
+        assert prep.env == {"TTDR_HOME": str(ttdr_home), "HF_HOME": "/hf-cache"}
+        assert ("serves the recipe's models" in prep.consent) is serves
+    assert prep.url == "http://localhost:3000"
+    assert prep.rows["home"] == str(ttdr_home)
+
+
+def test_deep_research_already_running_on_the_same_recipe_does_nothing(
+    ttdr_home, with_docker, monkeypatch
+):
+    ttdr_home.mkdir()
+    (ttdr_home / ".env").write_text("KEY=1\nTTDR_RECIPE=recipes/cohost-ornith-35b.toml\n")
+    running = _Ttdr(f"engine\t{ttdr_home}\nui-deepagents\t{ttdr_home}\nqdrant\t{ttdr_home}\n")
+    prep = _deep_research_plan(ttdr_home, running)
+    assert prep.steps == [] and prep.consent is None
+    assert prep.url == "http://localhost:3000"
+    # Started with another recipe: `ttdr up` again, which recreates what changed.
+    prep = _deep_research_plan(ttdr_home, running, recipe="recipes/rerank-qwen3-vl.toml")
+    assert prep.steps[0][-1] == "recipes/rerank-qwen3-vl.toml"
+
+
+def test_deep_research_url_is_where_ttdr_put_the_ui(ttdr_home, with_docker):
+    (ttdr_home / "data").mkdir(parents=True)
+    (ttdr_home / "data" / "ports.json").write_text('{"ui": 3002, "api": 8200}')
+    assert _deep_research_plan(ttdr_home, _Ttdr()).url == "http://localhost:3002"
+
+
+def test_deep_research_state_counts_only_app_services(with_docker):
+    """Data services (Qdrant, Redis, SearXNG) outlive `ttdr down`, so they alone
+    do not make the app running."""
+    assert deep_research.container_state(None, _Ttdr("qdrant\t/x\nredis\t/x\n")) == "absent"
+    assert deep_research.container_state(None, _Ttdr("engine\t/x\n")) == "running"
+    assert deep_research.container_state(None, _Ttdr("", returncode=1)) == "unknown"
+
+
+def test_deep_research_state_is_unknown_without_docker(monkeypatch):
+    monkeypatch.setattr(
+        "tenstorrent.launchers.apps.deep_research.shutil.which", lambda name, **_: None
+    )
+    assert deep_research.container_state(None, None) == "unknown"

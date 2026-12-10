@@ -93,3 +93,15 @@ golden_version = "2.13.1"
 python = "3.12"
 # Only users who serve a studio-only model need it.
 lazy = true
+
+[tools.tt-deep-research]
+# The app `tt launch deep-research` starts. Not on PyPI yet, so uv installs it from a
+# git commit, like tt-model; `ttdr` keeps its files and data in ~/.tt-deep-research.
+kind = "uv-tool"
+package = "tt-deep-research"
+repo = "https://github.com/rnabeelTT/tt-deep-research"
+golden_version = "7b2cbeb38bb9fad6101e8b459c94520e2762a492"
+bin = "ttdr"
+python = "3.12"
+# Only users who launch it need it.
+lazy = true
