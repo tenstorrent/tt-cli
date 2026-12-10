@@ -29,7 +29,10 @@ from ..errors import ExitCode, TTError
 from ..secrets import DEFAULT_ALIAS, DEFAULT_PERIOD, SecretsManager, SecretsStatus
 
 secrets_app = typer.Typer(
-    help="Secrets (API keys, service tokens) kept in OpenBao, which tt runs and unseals.",
+    # Not "[experimental]": the help renderer reads square brackets as markup
+    # and drops them.
+    help="Experimental: secrets (API keys, service tokens) kept in OpenBao, which tt "
+    "runs and unseals. The command and library may change.",
     no_args_is_help=True,
 )
 identity_app = typer.Typer(

@@ -695,6 +695,18 @@ def _run(runner, *args, input=None):
     return runner.invoke(app, ["secrets", *args], input=input)
 
 
+def test_secrets_is_listed_as_experimental(runner, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "200")
+    [listed] = [
+        line for line in runner.invoke(app, ["--help"]).output.splitlines()
+        if line.strip("│ ").startswith("secrets")
+    ]
+    assert "Experimental" in listed
+    result = runner.invoke(app, ["secrets", "--help"])
+    assert result.exit_code == 0
+    assert "Experimental" in result.output
+
+
 def test_cli_init_then_status(runner, cli):
     result = _run(runner, "init")
     assert result.exit_code == 0, result.output

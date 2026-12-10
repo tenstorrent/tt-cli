@@ -1,5 +1,9 @@
 # Secrets
 
+> **Experimental.** `tt secrets` and the `tenstorrent.secrets` library may change in
+> a later release without notice, including the backend: OpenBao is the first one,
+> and the commands, Python API and error reasons may change when that does.
+
 `tt secrets` keeps API keys, service passwords and similar credentials in
 [OpenBao](https://openbao.org), which tt installs, configures, unseals and keeps
 running for you. Applications built on tt (TT Studio, its plugins) reach their
