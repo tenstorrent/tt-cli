@@ -19,8 +19,10 @@ service gets its own identity, a token whose policy covers only its own paths.
    sibling; `TT_DATA_DIR` moves it).
 4. Unseals it and mounts a KV version 2 engine at `secret/`.
 5. With `--network NAME` (or `secrets.network`), also attaches the container to that
-   Docker network, creating it if needed, where other containers reach it as
-   `http://openbao:8200`.
+   Docker network, where other containers reach it as `http://openbao:8200`. If the
+   network doesn't exist, tt creates it as an internal network (`--internal`): no
+   gateway, so joining it never changes how a service reaches the host or the
+   internet. An existing network is used as it is.
 
 OpenBao starts sealed whenever its container restarts. The container unseals itself:
 its start script waits for the server and unseals it with the stored key, so a reboot

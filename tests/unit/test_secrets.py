@@ -201,6 +201,7 @@ class FakeDocker:
         self.container: dict | None = None
         self.images = {"present": False}
         self.networks: set[str] = set()
+        self.internal: set[str] = set()
 
     def capture(self, argv, *, env=None, cwd=None, timeout=None, check=True, tool=None):
         argv = list(argv)
@@ -242,7 +243,9 @@ class FakeDocker:
         if args[:2] == ["network", "inspect"]:
             return ok if args[2] in self.networks else missing
         if args[:2] == ["network", "create"]:
-            self.networks.add(args[2])
+            self.networks.add(args[-1])
+            if "--internal" in args:
+                self.internal.add(args[-1])
             return ok
         if args[:2] == ["network", "connect"]:
             self.container["NetworkSettings"]["Networks"][args[4]] = {"Aliases": [args[3]]}
@@ -469,11 +472,20 @@ def test_unsupported_backend(manager, config):
 
 def test_network_attach_creates_and_joins_with_alias(ready, docker):
     result = ready.ensure_running(network="tt-secrets", alias="openbao")
-    assert "created network tt-secrets" in result.actions
+    assert "created internal network tt-secrets" in result.actions
+    assert docker.internal == {"tt-secrets"}
     assert "attached to network tt-secrets as openbao" in result.actions
     assert docker.container["NetworkSettings"]["Networks"]["tt-secrets"] == {"Aliases": ["openbao"]}
     # Again: nothing to do.
     assert ready.ensure_running(network="tt-secrets").actions == ()
+
+
+def test_existing_network_is_joined_as_it_is(ready, docker):
+    docker.networks.add("shared")
+    result = ready.ensure_running(network="shared", alias="openbao")
+    assert not any(a.startswith("created") and "network" in a for a in result.actions)
+    assert docker.internal == set()
+    assert "shared" in docker.container["NetworkSettings"]["Networks"]
 
 
 def test_network_comes_from_config(ready, docker, config):

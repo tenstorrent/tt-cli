@@ -746,8 +746,12 @@ class SecretsManager:
     def _ensure_network(self, runtime: str, container: str, network: str, alias: str,
                         actions: list[str]) -> None:
         if self._cli(runtime, "network", "inspect", network, check=False).returncode != 0:
-            self._cli(runtime, "network", "create", network)
-            actions.append(f"created network {network}")
+            # Internal: OpenBao needs no way out, and a network with a gateway can become
+            # the default route of the services that join it, so their traffic to host
+            # ports would leave from an address the host firewall doesn't expect. A
+            # network that already exists is used as it is.
+            self._cli(runtime, "network", "create", "--internal", network)
+            actions.append(f"created internal network {network}")
         info = self._inspect(runtime, container) or {}
         attached = ((info.get("NetworkSettings") or {}).get("Networks")) or {}
         if network in attached:
