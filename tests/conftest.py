@@ -31,6 +31,13 @@ from types import SimpleNamespace
 import pytest
 from typer.testing import CliRunner
 
+from tenstorrent import features
+from tenstorrent.channel import Channel
+
+# The suite runs on the beta channel, so beta features are mounted and tested.
+# test_features checks that the stable channel hides them, in fresh processes.
+features.startup_channel = lambda: Channel.BETA
+
 from tenstorrent.backends.serving import boot as serving_boot
 from tenstorrent.backends.serving.bare_metal import SERVE_PID_FILE
 from tenstorrent.telemetry.env import CI_ENV_VARS

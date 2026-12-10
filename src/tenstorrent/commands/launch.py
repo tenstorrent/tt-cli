@@ -147,7 +147,9 @@ def _discover_local(appctx) -> list[RunningModel]:
 def _app_llm(appctx, served: list[RunningModel]) -> str | None:
     """With several models up and no --model: deep-research's LLM, when its recipe's models
     are the ones serving (the others embed and rerank, and tt's catalog may know none)."""
-    app = LAUNCHERS["deep-research"]
+    app = LAUNCHERS.get("deep-research")  # absent on the stable channel
+    if app is None:
+        return None
     bundles = _running_bundles(appctx)
     executable = _installed_or_none(appctx, app) if bundles else None
     if executable is None:

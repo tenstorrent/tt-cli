@@ -999,3 +999,29 @@ def test_deep_research_state_is_unknown_without_docker(monkeypatch):
         "tenstorrent.launchers.apps.deep_research.shutil.which", lambda name, **_: None
     )
     assert deep_research.container_state(None, None) == "unknown"
+
+
+# -- deep-research is a beta feature ----------------------------------------------------
+def _launch_in_fresh_process(tmp_path, channel: str) -> tuple[list[str], str]:
+    """Modules loaded by importing the CLI, and `tt launch list --json`, on `channel`."""
+    import subprocess
+    import sys
+
+    (tmp_path / "config.toml").write_text(f'[update]\nchannel = "{channel}"\n')
+    env = {**os.environ, "TT_CONFIG_DIR": str(tmp_path)}
+    modules = subprocess.run(
+        [sys.executable, "-c", "import sys, tenstorrent.cli; print(*sys.modules)"],
+        capture_output=True, text=True, check=True, env=env,
+    ).stdout.split()
+    listed = subprocess.run(
+        [sys.executable, "-m", "tenstorrent", "launch", "list", "--json"],
+        capture_output=True, text=True, env=env,
+    ).stdout
+    return modules, listed
+
+
+@pytest.mark.parametrize(("channel", "on"), [("beta", True), ("stable", False)])
+def test_deep_research_is_only_on_the_beta_channel(tmp_path, channel, on):
+    modules, listed = _launch_in_fresh_process(tmp_path, channel)
+    assert ("tenstorrent.launchers.apps.deep_research" in modules) is on
+    assert ('"deep-research"' in listed) is on

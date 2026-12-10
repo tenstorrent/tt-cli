@@ -25,6 +25,8 @@ To switch a web UI to another model, launch it again once the new model is serve
 
 ## Deep research: tt installs and starts it
 
+> **Beta:** `tt launch deep-research` is on the beta channel only (`tt self update --channel beta`).
+
 [tt-deep-research](https://github.com/rnabeelTT/tt-deep-research) is a deep-research app (an agent that searches the web and your documents and writes a cited report). `tt launch deep-research` installs it at tt's pinned version on first launch and runs `ttdr up --recipe <recipe>`, after asking you once. The app keeps its files and data in `~/.tt-deep-research` (`$TTDR_HOME`).
 
 | Client | Command | Prerequisites (install first) | Model must support | What tt runs |

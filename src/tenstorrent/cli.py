@@ -285,23 +285,10 @@ def _register_commands() -> None:
 
 
 def _mount_features(groups: dict) -> None:
-    from .features import FEATURES, mount
+    from .features import FEATURES, mount, startup_channel
 
-    if FEATURES:
-        mount(groups, _startup_channel())
-
-
-def _startup_channel():
-    """The channel that decides which features are mounted; stable if config can't be read."""
-    from .channel import Channel, current_channel
-
-    try:
-        from .config.paths import get_paths
-        from .config.store import ConfigStore
-
-        return current_channel(ConfigStore(get_paths()))
-    except Exception:
-        return Channel.STABLE
+    if any(feature.loader for feature in FEATURES):
+        mount(groups, startup_channel())
 
 
 _register_commands()
