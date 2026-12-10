@@ -479,7 +479,10 @@ def test_update_uses_a_fresh_cache_instead_of_fetching(runner, cached, uv_tool_l
     assert not C.UpdateState(get_paths()).notice_due(NEWER)
 
 
-def test_update_refreshes_a_stale_cache_once(runner, source, uv_tool_layout, monkeypatch):
+def test_update_refreshes_a_stale_cache_once(
+    runner, source, uv_tool_layout, installer_bin, monkeypatch
+):
+    # installer_bin: `tt update --yes` runs tt-installer, and the real one updates firmware.
     state = C.UpdateState(get_paths())
     state.record(latest=None, current=__version__, now=time.time() - C.CHECK_INTERVAL_S)
     assert state.is_stale()
