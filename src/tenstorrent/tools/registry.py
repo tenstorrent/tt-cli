@@ -137,7 +137,9 @@ class ToolRegistry:
             )
         return found[0]
 
-    def ensure(self, name: str, *, offline: bool = False) -> Path:
+    def ensure(
+        self, name: str, *, offline: bool = False, reuse_concurrent: bool = False
+    ) -> Path:
         """Resolve, installing at the golden pin if missing or stale.
 
         env/override resolutions are the user's business and never touched, but a
@@ -147,7 +149,7 @@ class ToolRegistry:
         (golden.json not fetched yet) never triggers a reinstall. The installer-venv
         fallback is a resolve-time convenience only: `tt update` still installs the
         pinned copy, which then wins at step 3. Two tt that find a tool stale at once
-        install it once: see install()."""
+        install it once: see install(), also for `reuse_concurrent`."""
         spec = self.spec(name)
         found = self._resolve_or_none(name)
         if found is not None:
@@ -155,10 +157,12 @@ class ToolRegistry:
             if source in ("env", "override"):
                 return path
             if source == "installer":
-                return self.install(spec, offline=offline).path
+                return self.install(
+                    spec, offline=offline, reuse_concurrent=reuse_concurrent
+                ).path
             if self._behind(spec) is None:
                 return path
-        result = self.install(spec, offline=offline)
+        result = self.install(spec, offline=offline, reuse_concurrent=reuse_concurrent)
         return result.path
 
     def behind_pin(self, name: str) -> tuple[str, str] | None:
@@ -184,7 +188,9 @@ class ToolRegistry:
             return None
         return installed.version, spec.golden_version
 
-    def install(self, spec: ToolSpec, *, offline: bool = False) -> InstallResult:
+    def install(
+        self, spec: ToolSpec, *, offline: bool = False, reuse_concurrent: bool = False
+    ) -> InstallResult:
         """Install `spec` at its golden version and record it.
 
         Serialised per tool across tt processes, whichever path asks (`ensure()`,
@@ -194,6 +200,13 @@ class ToolRegistry:
         writing and what the first already handed the terminal to. So once it holds
         the lock, an install of this same version that another tt finished meanwhile
         is reused, not redone.
+
+        `reuse_concurrent` widens that to an install of any version another tt
+        finished while this one waited, for a tool any version of which can serve the
+        call at hand (`tt robotics` hands every argument to whatever TT-Robotics is
+        there). Two tt builds with different pins, one being replaced by the other,
+        then do not force one install over the other, from under the command that
+        has just started it; this tt's own pin takes over again on its next call.
 
         That covers installs that overlap, not a tool already running: reinstalling
         a tool after a pin bump still deletes the old version's files from under a
@@ -213,10 +226,17 @@ class ToolRegistry:
                 exit_code=ExitCode.CONFIG,
                 reason="tool.unknown_kind",
             )
+        before = self.state.get(spec.name) if reuse_concurrent else None
         with self._install_lock(spec.name):
             done = self.state.get(spec.name)
-            if done is not None and done.version == spec.golden_version and done.path.exists():
-                return InstallResult(spec.name, done.version, done.path)
+            if done is not None and done.path.exists():
+                if done.version == spec.golden_version:
+                    return InstallResult(spec.name, done.version, done.path)
+                if reuse_concurrent and done != before:
+                    self._ui.note(
+                        f"Using the {spec.name} {done.version} another tt command just installed."
+                    )
+                    return InstallResult(spec.name, done.version, done.path)
             result = installer.install(spec, offline=offline)
             self.state.record(spec.name, version=result.version, path=result.path)
             return result

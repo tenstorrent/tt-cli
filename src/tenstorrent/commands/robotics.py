@@ -103,5 +103,7 @@ def robotics(ctx: typer.Context) -> None:
     appctx = get_app_context(ctx)
     if _will_install(appctx):
         appctx.output.ui.note(FIRST_USE)
-    binary = appctx.registry.ensure(TOOL, offline=appctx.offline)
+    # Another tt may be installing TT-Robotics (at its own pin, mid-upgrade): run what it
+    # installs rather than force a second install over the venv it is about to run.
+    binary = appctx.registry.ensure(TOOL, offline=appctx.offline, reuse_concurrent=True)
     appctx.runner.exec_tty([str(binary), *ctx.args], env=_env(appctx))

@@ -161,6 +161,56 @@ def test_offline_asks_uv_to_install_offline(runner, handoff, uv_bin, model_manag
     assert "--offline" in install
 
 
+def _wait_for(condition, what: str, timeout: float = 30) -> None:
+    import time
+
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"timed out waiting for {what}")
+        time.sleep(0.05)
+
+
+@pytest.mark.parametrize("second_pin", ["same", "other"])
+def test_a_call_that_waited_for_another_install_runs_it_instead_of_installing_again(
+    tmp_path, uv_bin, model_manager_bin, second_pin
+):
+    """qa F14: two `tt robotics` at once while TT-Robotics installs, also from two tt
+    builds with different pins (one replacing the other). The one that waited runs
+    what the other installed; a second `uv tool install --force` would delete the venv
+    the first one is about to run, and uv failed on it ('Directory not empty')."""
+    from importlib import resources
+
+    gate = tmp_path / "uv-may-finish"
+    env = {**os.environ, "FAKE_UV_GATE": str(gate)}
+    second_env = dict(env)
+    if second_pin == "other":
+        supplement = tmp_path / "supplement.toml"
+        bundled = (resources.files("tenstorrent.tools") / "supplement.toml").read_text()
+        supplement.write_text(bundled.replace(_spec().golden_version, "0" * 40))
+        second_env["TT_MANIFEST_PATH"] = str(supplement)
+    argv = [sys.executable, "-m", "tenstorrent", "robotics", "--version"]
+    out = {name: tmp_path / f"{name}.out" for name in ("first", "second")}
+
+    with open(out["first"], "w") as first_out:
+        first = subprocess.Popen(argv, env=env, stdout=first_out, stderr=subprocess.STDOUT)
+    _wait_for(lambda: _uv_calls(uv_bin), "the first tt to start installing")
+    with open(out["second"], "w") as second_out:
+        second = subprocess.Popen(
+            argv, env=second_env, stdout=second_out, stderr=subprocess.STDOUT
+        )
+    _wait_for(
+        lambda: "Waiting for another tt command" in out["second"].read_text(),
+        "the second tt to wait for the first install",
+    )
+    gate.touch()
+
+    assert first.wait(timeout=60) == 0, out["first"].read_text()
+    assert second.wait(timeout=60) == 0, out["second"].read_text()
+    assert len(_uv_calls(uv_bin)) == 1, _uv_calls(uv_bin)  # installed once, not forced twice
+    assert "fake tt-robotics" in out["second"].read_text()  # it ran what the first installed
+
+
 def test_a_failed_install_ends_in_a_failure_card_and_runs_nothing(
     runner, handoff, uv_bin, model_manager_bin, monkeypatch
 ):
