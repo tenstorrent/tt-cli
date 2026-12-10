@@ -31,6 +31,8 @@ Deliberately absent, and must stay absent:
 - `tt compile` / `tt train` argv — permissive by design, so arbitrary local filenames.
 - `tt report feedback` — specced to carry free-text feedback and optionally an email.
 - `tt launch <client> --url` — free text; the client is identified by the command path.
+- `tt secrets *` — secret paths, prefixes and identity names name what a user keeps
+  secret, so even they stay home; values and tokens never reach argv in the first place.
 
 `EVENT_PROPERTY_NAMES` is the complete, closed set of property names an event may
 carry. A test pins it, so adding a property is a deliberate, reviewed change.
