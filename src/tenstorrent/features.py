@@ -5,9 +5,10 @@
 
 * `off`: hidden on every channel.
 * `beta`: visible on the beta channel only.
-* `stable`: visible everywhere. A convenience to set it locally to 
-run a feature from a checkout while developing it, or to graduate it in a release with a one-line change.
-A graduated feature then moves into `cli._register_commands()` and its entry here is deleted.
+* `stable`: visible everywhere. A convenience for running a feature from a checkout
+  while developing it, or for graduating it in a release with a one-line change. A
+  graduated feature then moves into `cli._register_commands()` and its entry here
+  is deleted.
 
 The team changes a state through a PR to `main`. A hidden feature's module is never
 imported.

@@ -555,6 +555,15 @@ def test_switching_back_to_stable_from_a_beta_build_goes_down(
     assert _channel() == "stable"
 
 
+def test_check_describes_a_switch_down_as_a_switch(runner, source, uv_tool_layout, monkeypatch):
+    monkeypatch.setattr(U, "__version__", BETA)
+    source("1.0.0", BETA)
+    result = runner.invoke(app, ["self", "update", "--check", "--channel", "stable"])
+    assert result.exit_code == 0, result.output
+    assert f"Switching to the stable channel installs tt 1.0.0 (you have {BETA})" in result.output
+    assert "is available" not in result.output
+
+
 def test_an_unconfirmed_switch_leaves_the_channel_alone(runner, source, uv_tool_layout, uv_bin):
     source("0.0.1", BETA)
     result = runner.invoke(app, ["self", "update", "--channel", "beta"])

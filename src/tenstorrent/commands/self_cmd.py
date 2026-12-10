@@ -149,12 +149,19 @@ def self_update(
     result = run_self_update(appctx, check_only=check, yes=yes, channel=channel)
 
     def render(data: dict) -> str:
+        from ..selfupdate.check import is_newer
+
         status = data["status"]
         switched = f" Now on the {data['channel']} channel." if data.get("channel_changed") else ""
         if status == "up-to-date":
             where = "" if data["channel"] == Channel.STABLE.value else " on the beta channel"
             return f"tt {data['current']} is the newest release{where}.{switched}"
         if status == "available":
+            if not is_newer(data["latest"], data["current"]):
+                return (
+                    f"Switching to the {data['channel']} channel installs tt {data['latest']} "
+                    f"(you have {data['current']}). To switch: {data['hint']}"
+                )
             return (
                 f"tt {data['latest']} is available (you have {data['current']}). "
                 f"To upgrade: {data['hint']}"
