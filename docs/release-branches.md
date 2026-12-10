@@ -1,55 +1,82 @@
 # Release branches
 
-Releasing a new version of tt-cli starts with a short-lived release branch cut
-from `main`. Stabilization happens on that branch, so `main` stays open for
-ongoing feature work throughout the release.
+Every tt-cli release, stable or beta, ships from a short-lived `rc-v<version>`
+branch cut from `main`. Stabilization happens there, the release is tagged at
+the branch's head, and a stable branch is then merged back into `main`. Beta
+branches follow [beta-releases.md](beta-releases.md) and are never merged
+back. `main` stays open for feature work throughout.
+
+```mermaid
+gitGraph
+  commit id: "v1.1.0"
+  commit id: "feature A"
+  branch rc-v1.2.0
+  commit id: "hot fix"
+  commit id: "bump 1.2.0" tag: "v1.2.0"
+  checkout main
+  commit id: "feature B"
+  merge rc-v1.2.0
+```
+
+| Release | Branch        | Tag        |
+| ------- | ------------- | ---------- |
+| Stable  | `rc-v1.2.0`   | `v1.2.0`   |
+| Patch   | `rc-v1.2.1`   | `v1.2.1`   |
+| Beta    | `rc-v1.3.0b1` | `v1.3.0b1` |
+
+Unfinished features are already on `main` behind feature flags, so a stable
+release keeps anything in `off` or `beta` hidden (see
+[beta-releases.md](beta-releases.md)).
 
 ## 1. Cut the branch
 
 ```console
-git checkout -b release/1.2.x main
-git push origin release/1.2.x
+git checkout -b rc-v1.2.0 main
+git push origin rc-v1.2.0
 ```
 
 ## 2. Stress-test it without publishing anything
 
 Trigger `release.yml` manually (Actions tab → "release" → "Run workflow",
-selecting `release/1.2.x`). It builds the sdist/wheel, checks the distribution
-metadata, smoke-tests the installed wheel, and runs the full test suite
-(fake-tool matrix + real hardware) — but publishes nothing, since neither the
-`github-release` nor `publish-pypi` job runs without a `refs/tags/v*` ref.
+selecting `rc-v1.2.0`). It builds the sdist/wheel, checks the metadata,
+smoke-tests the installed wheel, and runs the full test suite (fake-tool
+matrix + real hardware), but publishes nothing without a `refs/tags/v*` ref.
 Testers can install the wheel from that run's `dist` workflow artifact.
 
-## 3. Hot fixes go directly on the release branch
+## 3. Hot fixes go directly on the branch
 
-A bug found during stress testing is fixed directly on the release branch
-with a PR targeting `release/1.2.x`. There is no cherry-pick: the fixes reach
-`main` when the release branch is merged back (step 5).
+Fix bugs found in testing with a PR targeting `rc-v1.2.0`. There is no
+cherry-pick: the fixes reach `main` when the branch merges back (step 6).
+Re-test and repeat as needed. On a beta branch it's the other way round: fix on
+`main` first, then cherry-pick onto the branch.
 
-Re-test and repeat as needed.
+## 4. Bump the version and flags
 
-## 4. Merge the branch into `main`
+On the branch, set `__version__` in `src/tenstorrent/__init__.py` to the
+release (`1.2.0`) and flip any flags graduating in this release to `stable`.
+Merge that through a PR into the branch. A beta branch bumps to `1.3.0b1` as
+its first commit instead, right after it is cut.
 
-Once stable, bump `__version__` in `src/tenstorrent/__init__.py`, commit to
-the release branch, and open a PR from `release/1.2.x` into `main`. This brings
-the hot fixes and the version bump onto `main` in one go.
-
-## 5. Tag the release
-
-Tag the merged commit on `main` and push the tag:
+## 5. Tag the head and write the notes
 
 ```console
-git checkout main && git pull
+git checkout rc-v1.2.0 && git pull
 git tag v1.2.0
 git push origin v1.2.0
 ```
 
-This triggers `release.yml` for real: build → full test suite → GitHub
-Release → PyPI. The workflow refuses a tag whose commit is not on `main`, so
-tagging the release branch itself stops the run before anything is built.
+This triggers `release.yml`: build → full test suite → GitHub Release → PyPI.
+The workflow accepts a tag only on its own `rc-v<version>` branch (or `main`)
+and only if it matches `__version__`.
 
-## 6. Delete the branch
+Then replace the auto-generated release body with formatted notes (🚀 New
+Features / 🐛 Bug Fixes / 🔧 Technical Improvements), drafted with the
+`draft-release-notes` skill from `rc-v1.2.0` against the previous tag.
 
-Delete `release/1.2.x` once it's merged into `main` and the release is tagged.
-A later patch release (`v1.2.1`, `v1.2.2`, ...) is cut the same way, from
-`main`.
+## 6. Merge back and delete the branch
+
+Open a PR from `rc-v1.2.0` into `main` to bring the hot fixes, flag changes
+and version bump over, then delete the branch. The published tag stays.
+
+A beta branch is only deleted: its fixes already landed on `main` first, and
+its version must not reach `main`.
