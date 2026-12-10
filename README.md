@@ -86,7 +86,7 @@ This is not an exhaustive list. For the full list of commands and options in eac
 | `tt agent [GOAL]` | Set up Claude Code with the Tenstorrent skills for today's task (deploy a model, bring up a model, or develop) and launch it (`--dry-run` to preview; `--no-launch` to only install the plugins) |
 | `tt launch <client>` | Attach a chat UI or coding agent to the served model (`tt launch list` shows them) — see [Client launchers](/docs/client-launchers.md) |
 | `tt secrets` | Experimental: keep API keys and service credentials in a local OpenBao that tt runs, initialises and unseals (`init`, `status`, `put`/`get`/`rm`/`ls`; `identity create NAME --prefix P` issues a token limited to one prefix) — see [Secrets](/docs/secrets.md) |
-| `tt robotics <command>` | Serve robot policies, check and benchmark them, train, simulate, and run the reference app with [TT-Robotics](https://github.com/jashansinghTT/tacit/tree/main/docs/robotics), installed on first use; every argument goes to its `tt-robotics` command (`tt robotics --help` lists them) |
+| `tt robotics <command>` | Serve robot policies, check and benchmark them, train, simulate, and run the reference app with [TT-Robotics](https://github.com/jashansinghTT/tacit/tree/main/docs/robotics), installed on first use; every argument goes to its `tt-robotics` command (`tt robotics --help` lists them). To change a command or add a robot policy, see its [contribution guide](https://github.com/jashansinghTT/tacit/blob/main/CONTRIBUTING.md) |
 
 For a comprehensive view on packaging, publishing and pulling down community models [read more here](/docs/community-models.md)
 
