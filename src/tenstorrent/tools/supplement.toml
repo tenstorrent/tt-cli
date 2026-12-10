@@ -195,7 +195,7 @@ package = "tt-robotics[robot]"
 # extra and all.
 bin = "tt-robotics"
 repo = "https://github.com/jashansinghTT/tacit"
-golden_version = "53dc37e3a8e640f00e0aec4d602fd8ec6689320e"
+golden_version = "1e4a07ffefb6cfcf7d6b416f7319fa57560b066e"
 python = "3.12"
 health = ["--version"]
 # Only users who run TT-Robotics need it: installed on first use of `tt robotics`
