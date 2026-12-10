@@ -13,7 +13,8 @@ command's exit code, and a verb TT-Robotics adds works here the day it ships.
 What tt adds:
 
 * the install: TT-Robotics is a lazy uv tool, installed at its pin on first use
-  under the registry's per-tool lock, so two first uses install it once;
+  under the registry's per-tool lock, so two first uses install it once, and said
+  in one line first, so the wait before the first help is not a silent pause;
 * tt's own pieces, in the environment (`_env`): the tt-model tt pins (TT-Robotics
   serves stacks with it, and the one on PATH may not be the pinned one), the `tt`
   that is running, tt's Hugging Face cache and token, and `TT_ROBOTICS_FRONTEND=tt`
@@ -33,8 +34,14 @@ from typer.core import TyperCommand
 from ..cli import handle_tt_errors
 from ..context import AppContext, get_app_context
 from ..modelhub.hub import hf_home_dir, hf_token
+from ..tools.registry import env_var_for
 
 TOOL = "tt-robotics"
+
+# Said before the install, so the first `tt robotics …` is not a long pause before any
+# help. The size is the installed tool at the pin, its simulator and the CPU build of
+# torch included (re-measure when the pin moves).
+FIRST_USE = "Installing TT-Robotics for its first use (once per version, about 2 GB on disk)…"
 
 
 class Verbatim(TyperCommand):
@@ -80,9 +87,21 @@ def _env(appctx: AppContext) -> dict[str, str]:
     return env
 
 
+def _will_install(appctx: AppContext) -> bool:
+    """What registry.ensure(TOOL) is about to decide: install, unless an env or config
+    override names a binary or TT-Robotics is already installed at its pin."""
+    registry = appctx.registry
+    if os.environ.get(env_var_for(TOOL)) or appctx.config.get(f"tools.override.{TOOL}"):
+        return False
+    done = registry.state.get(TOOL)
+    return not (done and done.path.exists() and done.version == registry.spec(TOOL).golden_version)
+
+
 @handle_tt_errors
 def robotics(ctx: typer.Context) -> None:
     """Robot policies on Tenstorrent: serve, check, bench, train, simulate (TT-Robotics)."""
     appctx = get_app_context(ctx)
+    if _will_install(appctx):
+        appctx.output.ui.note(FIRST_USE)
     binary = appctx.registry.ensure(TOOL, offline=appctx.offline)
     appctx.runner.exec_tty([str(binary), *ctx.args], env=_env(appctx))

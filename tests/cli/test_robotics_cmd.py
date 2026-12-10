@@ -86,6 +86,7 @@ def test_every_argument_reaches_tt_robotics_unchanged(runner, robotics_bin, hand
     result = runner.invoke(app, ["robotics", *args])
     assert result.exit_code == 0, result.output
     assert handoff["argv"] == [str(robotics_bin), *args]
+    assert "first use" not in result.output  # an override names the binary: nothing to install
 
 
 def test_tt_help_lists_robotics_under_workloads(runner):
@@ -141,13 +142,16 @@ def test_first_use_installs_tt_robotics_at_its_pin_then_runs_it(
     assert install[install.index("--python") + 1] == "3.12"
     installed = get_paths().tool_bin_dir / "tt-robotics"
     assert handoff["argv"] == [str(installed), "list", "--json"]
+    # The wait is announced, not a silent pause before the first help.
+    assert "Installing TT-Robotics for its first use" in result.output
 
-    # The second use finds it at the pin and installs nothing.
+    # The second use finds it at the pin and installs nothing, silently.
     handoff.clear()
     result = runner.invoke(app, ["robotics", "status"])
     assert result.exit_code == 0, result.output
     assert len(_uv_calls(uv_bin)) == 1
     assert handoff["argv"] == [str(installed), "status"]
+    assert "first use" not in result.output
 
 
 def test_offline_asks_uv_to_install_offline(runner, handoff, uv_bin, model_manager_bin):
