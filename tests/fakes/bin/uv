@@ -26,7 +26,8 @@ def main() -> int:
         if spec is None:
             print("fake uv: no package spec", file=sys.stderr)
             return 2
-        name = spec.split(" @ ")[0].split("==")[0]
+        # The executable is named for the package, not its extras: tt-robotics[robot] → tt-robotics.
+        name = spec.split(" @ ")[0].split("==")[0].split("[")[0]
         bin_dir = os.environ.get("UV_TOOL_BIN_DIR")
         if not bin_dir:
             print("fake uv: UV_TOOL_BIN_DIR not set", file=sys.stderr)

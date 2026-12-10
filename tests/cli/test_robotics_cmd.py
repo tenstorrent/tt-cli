@@ -1,0 +1,224 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 Tenstorrent USA, Inc.
+
+"""`tt robotics` — a pass-through to TT-Robotics' own `tt-robotics` command: the
+first-use install, the arguments and exit code, and the environment it gets."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from tenstorrent.cli import app
+from tenstorrent.commands import robotics as robotics_cmd
+from tenstorrent.config.paths import get_paths
+from tenstorrent.errors import ExitCode
+from tenstorrent.tools.manifest import LocalManifestSource
+
+FAKE_BIN = Path(__file__).parent.parent / "fakes" / "bin"
+
+# Asserts on the fakes' recorded argv and environment.
+pytestmark = pytest.mark.fakes_only
+
+
+@pytest.fixture(autouse=True)
+def handoff(monkeypatch):
+    """Capture the exec_tty hand-off instead of replacing the test process.
+
+    autouse, and deliberately so: every `tt robotics` ends in os.execvpe, so a test
+    that reaches it without this replaces the *pytest* process.
+    """
+    recorded: dict = {}
+
+    def fake_exec(file, argv, env):
+        recorded["argv"] = argv
+        recorded["env"] = env
+        raise SystemExit(0)
+
+    monkeypatch.setattr("tenstorrent.tools.runner.os.execvpe", fake_exec)
+    return recorded
+
+
+@pytest.fixture(autouse=True)
+def no_robotics_env(monkeypatch):
+    """The developer's own TT-Robotics variables and token must not decide what tt sets."""
+    for name in ("TT_ROBOTICS_TT_MODEL", "TT_ROBOTICS_TT", "TT_ROBOTICS_FRONTEND", "HF_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def robotics_bin(monkeypatch, model_manager_bin) -> Path:
+    """The fake tt-robotics, and the fake tt-model tt hands it."""
+    fake = FAKE_BIN / "tt-robotics"
+    monkeypatch.setenv("TT_TOOL_BIN_TT_ROBOTICS", str(fake))
+    return fake
+
+
+def _spec():
+    return LocalManifestSource(get_paths()).load().spec("tt-robotics")
+
+
+def _uv_calls(log: Path) -> list[list[str]]:
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+# -- forwarding -------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["serve", "changh95/GR00T-N1.6-3B-p150", "--yes", "--json"],
+        ["--help"],
+        ["check", "--help"],
+        ["--version"],
+        ["demo", "run", "--", "-v", "--json"],
+        [],
+    ],
+    ids=["verb-and-flags", "help", "verb-help", "version", "double-dash", "bare"],
+)
+def test_every_argument_reaches_tt_robotics_unchanged(runner, robotics_bin, handoff, args):
+    """tt parses nothing after `robotics`: --help is TT-Robotics' help, and `--` survives."""
+    result = runner.invoke(app, ["robotics", *args])
+    assert result.exit_code == 0, result.output
+    assert handoff["argv"] == [str(robotics_bin), *args]
+
+
+def test_tt_help_lists_robotics_under_workloads(runner):
+    result = runner.invoke(app, ["--help"])
+    assert result.exit_code == 0
+    workloads = re.search(r"─ Workloads ─(.*?)╰", result.output, re.DOTALL)
+    assert workloads and re.search(r"\brobotics\b", workloads.group(1)), result.output
+
+
+def test_the_exit_code_and_stdout_are_tt_robotics_own(tmp_path, robotics_bin, uv_bin):
+    """Through the real entry point: exec replaces tt, so nothing of tt's reaches
+    stdout and tt-robotics' exit code is the command's."""
+    env = {
+        **os.environ,
+        "FAKE_TT_ROBOTICS_EXIT": "7",
+        "FAKE_TT_ROBOTICS_LOG": str(tmp_path / "tt-robotics.jsonl"),
+    }
+    proc = subprocess.run(
+        [sys.executable, "-m", "tenstorrent", "robotics", "--version"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 7, proc.stderr
+    assert proc.stdout == "tt-robotics 2.0.0b2\n"
+    (call,) = [json.loads(line) for line in (tmp_path / "tt-robotics.jsonl").read_text().splitlines()]
+    assert call["argv"] == ["--version"]
+    assert call["env"]["TT_ROBOTICS_FRONTEND"] == "tt"
+    assert not _uv_calls(uv_bin)  # both tools were already there: nothing installed
+
+
+# -- the install ------------------------------------------------------------------------
+def test_tt_robotics_is_a_lazy_uv_tool_pinned_to_a_release_commit():
+    spec = _spec()
+    assert spec.kind == "uv-tool"
+    assert spec.lazy  # `tt update` does not fetch it for people who never run it
+    assert spec.package == "tt-robotics[robot]"
+    assert spec.bin_name == "tt-robotics"
+    assert spec.python == "3.12"
+    assert re.fullmatch(r"[0-9a-f]{40}", spec.golden_version)
+
+
+def test_first_use_installs_tt_robotics_at_its_pin_then_runs_it(
+    runner, handoff, uv_bin, model_manager_bin
+):
+    spec = _spec()
+    result = runner.invoke(app, ["robotics", "list", "--json"])
+    assert result.exit_code == 0, result.output
+    (install,) = _uv_calls(uv_bin)
+    assert install[:3] == ["tool", "install", f"tt-robotics[robot] @ git+{spec.repo}@{spec.golden_version}"]
+    assert install[install.index("--python") + 1] == "3.12"
+    installed = get_paths().tool_bin_dir / "tt-robotics"
+    assert handoff["argv"] == [str(installed), "list", "--json"]
+
+    # The second use finds it at the pin and installs nothing.
+    handoff.clear()
+    result = runner.invoke(app, ["robotics", "status"])
+    assert result.exit_code == 0, result.output
+    assert len(_uv_calls(uv_bin)) == 1
+    assert handoff["argv"] == [str(installed), "status"]
+
+
+def test_offline_asks_uv_to_install_offline(runner, handoff, uv_bin, model_manager_bin):
+    result = runner.invoke(app, ["--offline", "robotics", "list"])
+    assert result.exit_code == 0, result.output
+    (install,) = _uv_calls(uv_bin)
+    assert "--offline" in install
+
+
+def test_a_failed_install_ends_in_a_failure_card_and_runs_nothing(
+    runner, handoff, uv_bin, model_manager_bin, monkeypatch
+):
+    monkeypatch.setenv("FAKE_UV_FAIL", "1")
+    result = runner.invoke(app, ["robotics", "list"])
+    assert result.exit_code == ExitCode.TOOL_FAILED, result.output
+    assert "tt-robotics" in result.output
+    assert not handoff
+
+
+# -- the environment --------------------------------------------------------------------
+def test_tt_robotics_gets_tts_own_pieces(runner, robotics_bin, handoff, tmp_path):
+    hf_home = Path(os.environ["HF_HOME"])  # isolated per test
+    hf_home.mkdir(parents=True, exist_ok=True)
+    (hf_home / "token").write_text("hf_from_the_login_store\n")
+    result = runner.invoke(app, ["robotics", "status"])
+    assert result.exit_code == 0, result.output
+    env = handoff["env"]
+    assert env["TT_ROBOTICS_TT_MODEL"] == os.environ["TT_TOOL_BIN_TT_MODEL"]
+    assert env["TT_ROBOTICS_TT"] == robotics_cmd._tt_binary()
+    assert Path(env["TT_ROBOTICS_TT"]).name == "tt"
+    assert env["TT_ROBOTICS_FRONTEND"] == "tt"
+    assert env["HF_HOME"] == str(hf_home)
+    assert env["HF_TOKEN"] == "hf_from_the_login_store"
+
+
+def test_hf_home_is_the_cache_tt_serve_uses(runner, robotics_bin, handoff, tmp_path, monkeypatch):
+    """A stack TT-Robotics serves and a model `tt serve` serves share one copy of the
+    weights: tt's configured cache wins over an exported HF_HOME, as for tt-model."""
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "exported"))
+    configured = tmp_path / "configured-cache"
+    result = runner.invoke(app, ["config", "set", "paths.hf_model_cache_directory", str(configured)])
+    assert result.exit_code == 0, result.output
+    result = runner.invoke(app, ["robotics", "list"])
+    assert result.exit_code == 0, result.output
+    assert handoff["env"]["HF_HOME"] == str(configured)
+
+
+def test_tts_pinned_tt_model_is_installed_rather_than_the_one_on_path(
+    runner, robotics_bin, handoff, uv_bin, monkeypatch
+):
+    """The v2 lesson: given only what was on PATH, the reference app found a
+    tt-model that could not serve its stack."""
+    monkeypatch.delenv("TT_TOOL_BIN_TT_MODEL")
+    result = runner.invoke(app, ["robotics", "serve", "--stack", "stacks/reference.yaml"])
+    assert result.exit_code == 0, result.output
+    (install,) = _uv_calls(uv_bin)
+    assert install[2].startswith("tt-model @ git+")
+    assert handoff["env"]["TT_ROBOTICS_TT_MODEL"] == str(get_paths().tool_bin_dir / "tt-model")
+
+
+def test_values_the_user_exported_win_and_install_nothing(
+    runner, robotics_bin, handoff, uv_bin, monkeypatch
+):
+    monkeypatch.delenv("TT_TOOL_BIN_TT_MODEL")
+    monkeypatch.setenv("TT_ROBOTICS_TT_MODEL", "/opt/tt-model/bin/tt-model")
+    monkeypatch.setenv("TT_ROBOTICS_FRONTEND", "tt-robotics")
+    monkeypatch.setenv("HF_TOKEN", "hf_exported")
+    result = runner.invoke(app, ["robotics", "list"])
+    assert result.exit_code == 0, result.output
+    env = handoff["env"]
+    assert env["TT_ROBOTICS_TT_MODEL"] == "/opt/tt-model/bin/tt-model"
+    assert env["TT_ROBOTICS_FRONTEND"] == "tt-robotics"
+    assert env["HF_TOKEN"] == "hf_exported"
+    assert not _uv_calls(uv_bin)  # no tt-model install for a value the user chose

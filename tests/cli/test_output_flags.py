@@ -28,7 +28,9 @@ runner = CliRunner()
 #   Every `tt bio` leaf is one: it hands what was typed to tt-bio-adapter, which
 #   declares the flags on the commands that print output of its own and has this
 #   same test for them. `tt host` is hidden, for programs, and always prints JSON.
+#   `tt robotics` is one too: it hands every argument to tt-robotics.
 NO_OUTPUT_OF_OURS = {
+    "robotics",
     "train",
     "compile",
     "report feedback",

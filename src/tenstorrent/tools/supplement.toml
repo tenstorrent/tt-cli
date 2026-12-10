@@ -182,6 +182,26 @@ health = ["--version"]
 # `tt launch jupyter` (`tt update --include-lazy` forces it).
 lazy = true
 
+[tools.tt-robotics]
+# TT-Robotics: serve robot policies on Tenstorrent chips, check and benchmark them
+# against one policy-server contract, train, simulate, and a reference app.
+# `tt robotics ...` hands every argument to its `tt-robotics` command. Not on PyPI,
+# so uv installs it from git at a release commit: one with the web UI built into
+# the tree (web/dist), which the wheel needs (there is no Node at install time).
+# The [robot] extra is the simulator and the CPU build of torch.
+kind = "uv-tool"
+package = "tt-robotics[robot]"
+# bin is set explicitly because bin_name would otherwise be the package string,
+# extra and all.
+bin = "tt-robotics"
+repo = "https://github.com/jashansinghTT/tacit"
+golden_version = "53dc37e3a8e640f00e0aec4d602fd8ec6689320e"
+python = "3.12"
+health = ["--version"]
+# Only users who run TT-Robotics need it: installed on first use of `tt robotics`
+# (`tt update --include-lazy` forces it).
+lazy = true
+
 [images.openbao]
 # OpenBao, the secrets store behind `tt secrets` (src/tenstorrent/secrets/). tt runs
 # it as a container, so the pin is an image, not a tool: `repository:tag@digest`,
