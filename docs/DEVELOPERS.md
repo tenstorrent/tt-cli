@@ -97,6 +97,20 @@ Experimental features are declared in `src/tenstorrent/features.py`, each with a
 of `off`, `beta` (beta channel only) or `stable`. Existing commands are not in the
 registry; they are registered in `cli._register_commands()` as always.
 
+Registering a beta feature takes one entry in `FEATURES`, plus one check if the feature
+lives in another registry:
+
+- **A new command:** give the entry a `loader` (`"module:attribute"` for the command
+  function or Typer app). It is mounted at `command` on the channels its state allows,
+  and its module is never imported elsewhere.
+- **An entry in another registry**, such as a `tt launch` client: leave `loader` out,
+  and have the registry add it only when `features.enabled("<name>")`. For example,
+  `launchers/__init__.py` adds deep-research that way, so `tt launch deep-research`,
+  `launch list`, `launch stop` and completion all leave it out on stable.
+
+The fake test suite runs on the beta channel, so beta features are tested; the tests in
+`test_features.py` start fresh processes to check that stable hides them.
+
 `stable` is a developer convenience: set it locally to run a feature from a checkout
 with `uv run tt` while you work on it, or flip it in a release to graduate the feature
 with a one-line change. A graduated feature should not stay in the registry: move its
