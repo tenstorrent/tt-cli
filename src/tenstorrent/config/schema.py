@@ -45,6 +45,7 @@ DEFAULTS: dict[str, Any] = {
         # Once a day, in a detached background process, look up the newest tt release
         # and mention it on the next interactive run. Off: never look.
         "check": True,
+        "channel": "stable",
     },
     "output": {
         # Page listings taller than the terminal through less. Off: print them
@@ -138,6 +139,10 @@ backend = "smi"
 # next interactive run. `tt self update` applies it where tt owns its environment.
 # false = never look. Per-run: TT_NO_UPDATE_CHECK=1; --offline also skips it.
 check = true
+# Release channel: "stable", or "beta" for pre-releases and features still in beta.
+# Switch with `tt self update --channel beta|stable`, which also installs the
+# matching release.
+channel = "stable"
 
 [output]
 # Listings taller than the terminal (e.g. `tt model list`) open in less; press q to
@@ -171,6 +176,12 @@ container = "tt-openbao"
 # alias "openbao", so containers on it reach http://openbao:8200. Empty = none.
 network = ""
 """
+
+
+# Keys that only accept a fixed set of values.
+CHOICES: dict[str, tuple[str, ...]] = {
+    "update.channel": ("stable", "beta"),
+}
 
 
 def flatten(tree: dict[str, Any], prefix: str = "") -> dict[str, Any]:
