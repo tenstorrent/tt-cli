@@ -17,10 +17,14 @@ class ServedModel:
     """One model server on this machine.
 
     health:
-      healthy  — GET http://127.0.0.1:<port>/v1/models answered with a model list
-      starting — the container is running but nothing OpenAI-compatible answered
-                 yet (refused, timeout, a foreign server); loading is the usual
-                 cause, `docker logs -f <container>` the next step
+      healthy  — GET http://127.0.0.1:<port>/v1/models answered with a model list;
+                 for a tt-model co-host group, its status endpoint reports every
+                 member ready; for a tt-model server labelled as not speaking
+                 the OpenAI API, GET /health answered 200
+      starting — the container is running but has not passed that check yet
+                 (refused, timeout, a foreign server, a member still loading);
+                 loading is the usual cause, `docker logs -f <container>` the
+                 next step
       stopped  — the container is not running (only listed with --all)
       unknown  — not probed (--no-probe), or running with no published port
     """
