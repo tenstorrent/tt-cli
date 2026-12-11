@@ -42,6 +42,19 @@ from ..models.model import DeviceSupport, ModelInfo, Unsupported
 SUPPORT_SCHEMA_VERSION = 1
 SUPPORT_PATH_ENV = "TT_MODEL_SUPPORT_PATH"
 
+# The catalog's model_type as a Hugging Face pipeline tag: the task vocabulary
+# `tt-model check` takes and the gateway advertises by.
+TASK_BY_MODEL_TYPE = {
+    "llm": "text-generation",
+    "vlm": "image-text-to-text",
+    "image": "text-to-image",
+    "embedding": "feature-extraction",
+    "audio": "automatic-speech-recognition",
+    "text_to_speech": "text-to-speech",
+    "video": "text-to-video",
+    "cnn": "image-classification",
+}
+
 
 def _load_support_text() -> tuple[str, str]:
     override = os.environ.get(SUPPORT_PATH_ENV)

@@ -216,3 +216,42 @@ points the tool-driving tests at the real binaries installed on the machine (res
 via `PATH`, then the tt-installer venv) and runs the real read-only smoke tests in
 `tests/hardware/`; tests that assert fake-tool internals are skipped. Add
 `--run-destructive` to also test device resets.
+
+## Gateway (`tt advertise`, experimental)
+
+`tt advertise start` puts every model `tt model ps` reports as healthy behind
+one port and announces it on the local network over mDNS, so a client needs one
+address instead of a port per model. It is a test implementation and **has no
+authentication**: anyone who can reach the port can use the models.
+
+```console
+$ uv tool install 'tenstorrent[gateway]'   # starlette, uvicorn, zeroconf
+$ tt advertise start
+Gateway listening on http://0.0.0.0:21000/v1 (no authentication)
+Advertising "Tenstorrent Local AI Server" as _ai-gateway._tcp
+Routing 2 models: Qwen3-32B (chat), whisper-large-v3 (transcription)
+```
+
+- It runs in the foreground; Ctrl-C stops it and withdraws the advertisement.
+  `--port` and `--host` choose where it listens, `--no-mdns` serves without
+  advertising. `tt advertise status`, from another terminal, lists the models a
+  running gateway routes and the protocol each is advertised under over mDNS
+  (or that it is not advertised).
+- `GET /v1/models` lists the models by name. Any other request under `/v1` is
+  forwarded to the model named in its `model` field (JSON body or multipart
+  form), by friendly name or served id, and the response is streamed back as
+  the model server sent it. No `model` is a 400, an unknown one a 404.
+- The table of models is refreshed every 5 seconds. A model that stops is gone
+  within about 10 seconds; a container restart shorter than that does not drop
+  it.
+- The mDNS record follows
+  [draft-su-ai-gateway-discovery-01](https://datatracker.ietf.org/doc/draft-su-ai-gateway-discovery/):
+  service type `_ai-gateway._tcp`, instance `Tenstorrent Local AI Server`
+  (a second gateway on the network becomes `… Server-2`), SRV target
+  `<hostname>-tenstorrent.local` (a name the gateway publishes itself, apart
+  from the machine's own `<hostname>.local`), and TXT keys
+  `txtvers=1`, `path=/v1`, `tls=0`, `auth=0`, `protocols`, `product=tt-cli`,
+  `id`. `protocols` lists what the routed models offer (`chat-completions`,
+  `audio`, `images`, plus the provisional `transcriptions` and `embeddings`,
+  which the draft does not define). DNS-SD subtypes are not published:
+  python-zeroconf cannot register one instance under several.

@@ -46,7 +46,7 @@ from ..errors import ExitCode, TTError
 from ..launchers.base import tool_call_parser
 from ..launchers.discovery import DEFAULT_PORT, discover
 from ..models.model import ModelInfo
-from ..modelhub.catalog import ModelCatalog, unknown_model_error
+from ..modelhub.catalog import TASK_BY_MODEL_TYPE, ModelCatalog, unknown_model_error
 from ..modelhub import bundles, hub
 from ..modelhub.studio import studio_only
 from ..modelhub.completions import complete_bundle_id, complete_local_model, complete_model
@@ -1647,19 +1647,6 @@ def _served_base_url(appctx, *, port: int | None, url: str | None) -> str:
     return f"http://127.0.0.1:{ports[0] if ports else DEFAULT_PORT}"
 
 
-# The catalog's model_type, as the Hugging Face pipeline tag `tt-model check` takes.
-_TASK_BY_MODEL_TYPE = {
-    "llm": "text-generation",
-    "vlm": "image-text-to-text",
-    "image": "text-to-image",
-    "embedding": "feature-extraction",
-    "audio": "automatic-speech-recognition",
-    "text_to_speech": "text-to-speech",
-    "video": "text-to-video",
-    "cnn": "image-classification",
-}
-
-
 def _catalog_task(base_url: str, model: str | None) -> tuple[str | None, bool | None]:
     """Task and tool-calling for a catalog model being served, from the support list.
 
@@ -1675,7 +1662,7 @@ def _catalog_task(base_url: str, model: str | None) -> tuple[str | None, bool | 
     entry = ModelCatalog().find(wanted, cached_sizes={}) if wanted else None
     if entry is None:
         return None, None
-    task = _TASK_BY_MODEL_TYPE.get(entry.model_type)
+    task = TASK_BY_MODEL_TYPE.get(entry.model_type)
     return task, (True if task == "text-generation" and tool_call_parser(entry) else None)
 
 
