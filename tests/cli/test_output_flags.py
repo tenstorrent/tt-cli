@@ -15,6 +15,8 @@ from typer.main import get_command
 from typer.testing import CliRunner
 
 from tenstorrent.cli import app
+from tenstorrent.commands.tacit import FORWARDED as TACIT_FORWARDED
+from tenstorrent.commands.tacit import FRONT_DOOR as TACIT_FRONT_DOOR
 
 runner = CliRunner()
 
@@ -32,6 +34,12 @@ NO_OUTPUT_OF_OURS = {
     "model package",
     "model package-thin",
     "model push",
+}
+# `tt tacit <verb>` forwards every argument to Tacit's own `tacit` CLI untouched
+# (--json and -v included), and `up`/`down` only point at `tt launch`. `tt tacit
+# status`, which prints output of ours, is not exempt and declares the flags.
+NO_OUTPUT_OF_OURS |= {f"tacit {verb}" for verb, _ in TACIT_FORWARDED} | {
+    f"tacit {verb}" for verb in (*TACIT_FRONT_DOOR, "exec")
 }
 # Leaves that emit data but have nothing worth suppressing separately.
 NO_QUIET = {"self check-update", "self send-telemetry"}

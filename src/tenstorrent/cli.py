@@ -234,6 +234,7 @@ def _register_commands() -> None:
     from .commands.report import report_app
     from .commands.serve import SERVE_CONTEXT_SETTINGS, serve
     from .commands.stubs import compile_, train
+    from .commands.tacit import tacit_app
     from .commands.update import update
 
     app.add_typer(device_app, name="device", rich_help_panel=PANEL_DEVICES)
@@ -248,6 +249,7 @@ def _register_commands() -> None:
         context_settings=SERVE_CONTEXT_SETTINGS,
     )(serve)
     app.add_typer(launch_app, name="launch", rich_help_panel=PANEL_WORKLOADS)
+    app.add_typer(tacit_app, name="tacit", rich_help_panel=PANEL_WORKLOADS)
     app.command(
         "agent",
         rich_help_panel=PANEL_WORKLOADS,
