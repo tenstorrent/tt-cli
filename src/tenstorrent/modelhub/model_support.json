@@ -1,6 +1,6 @@
 {
  "schema_version": 1,
- "release_version": "0.26.0",
+ "release_version": "0.27.0",
  "models": [
   {
    "name": "AFM-4.5B",
@@ -1155,12 +1155,12 @@
      "engines": [
       "vLLM"
      ],
-     "status": "EXPERIMENTAL",
+     "status": "COMPLETE",
      "max_context": 524288,
      "supported": true,
-     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002",
+     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.1-09acccb-6098002",
      "impl_id": "k2_horizon_7b_qb2",
-     "version": "0.26.0",
+     "version": "0.26.1",
      "tool_call_parser": "k2_horizon",
      "reasoning_parser": "k2_horizon",
      "override_tt_config": {
@@ -1177,18 +1177,74 @@
      "engines": [
       "vLLM"
      ],
-     "status": "EXPERIMENTAL",
+     "status": "COMPLETE",
      "max_context": 524288,
      "supported": true,
-     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002",
+     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.1-09acccb-6098002",
      "impl_id": "k2_horizon_7b_qb2",
-     "version": "0.26.0",
+     "version": "0.26.1",
      "tool_call_parser": "k2_horizon",
      "reasoning_parser": "k2_horizon",
      "override_tt_config": {
       "sample_on_device_mode": "all",
       "trace_mode": "all",
       "trace_region_size": 200000000,
+      "fabric_config": "FABRIC_1D_RING"
+     },
+     "mesh_graph_desc": null
+    }
+   }
+  },
+  {
+   "name": "K2-Horizon-MoVA-36B-A4B",
+   "hf_repo": "IFM/K2-Horizon-MoVA-36B-A4B",
+   "model_type": "llm",
+   "engines": [
+    "vLLM"
+   ],
+   "tt_model_id": "K2-Horizon-MoVA-36B-A4B",
+   "param_count": 4,
+   "min_disk_gb": 28,
+   "min_ram_gb": 10.0,
+   "devices": {
+    "p150x4": {
+     "engines": [
+      "vLLM"
+     ],
+     "status": "FUNCTIONAL",
+     "max_context": 524288,
+     "supported": true,
+     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:0.27.0-37178622051a-f6fe76b",
+     "impl_id": "k2_horizon_mova_qb2",
+     "version": "0.27.0",
+     "tool_call_parser": "k2_horizon",
+     "reasoning_parser": "k2_horizon",
+     "override_tt_config": {
+      "sample_on_device_mode": "all",
+      "trace_mode": "all",
+      "trace_region_size": 0,
+      "fabric_config": "FABRIC_1D_RING"
+     },
+     "mesh_graph_desc": null,
+     "serve_as": "p300x2",
+     "support_source": "mesh-equivalent"
+    },
+    "p300x2": {
+     "engines": [
+      "vLLM"
+     ],
+     "status": "FUNCTIONAL",
+     "max_context": 524288,
+     "supported": true,
+     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:0.27.0-37178622051a-f6fe76b",
+     "impl_id": "k2_horizon_mova_qb2",
+     "version": "0.27.0",
+     "tool_call_parser": "k2_horizon",
+     "reasoning_parser": "k2_horizon",
+     "override_tt_config": {
+      "sample_on_device_mode": "all",
+      "trace_mode": "all",
+      "trace_region_size": 0,
       "fabric_config": "FABRIC_1D_RING"
      },
      "mesh_graph_desc": null
@@ -2459,12 +2515,12 @@
      "engines": [
       "vLLM"
      ],
-     "status": "EXPERIMENTAL",
+     "status": "COMPLETE",
      "max_context": 131072,
      "supported": true,
-     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002",
+     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.1-09acccb-6098002",
      "impl_id": "muse_glimmer_30b_qb2",
-     "version": "0.26.0",
+     "version": "0.26.1",
      "tool_call_parser": "muse_glimmer",
      "reasoning_parser": "muse_glimmer",
      "override_tt_config": {
@@ -2480,12 +2536,12 @@
      "engines": [
       "vLLM"
      ],
-     "status": "EXPERIMENTAL",
+     "status": "COMPLETE",
      "max_context": 131072,
      "supported": true,
-     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002",
+     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.1-09acccb-6098002",
      "impl_id": "muse_glimmer_30b_qb2",
-     "version": "0.26.0",
+     "version": "0.26.1",
      "tool_call_parser": "muse_glimmer",
      "reasoning_parser": "muse_glimmer",
      "override_tt_config": {
@@ -2494,6 +2550,62 @@
       "fabric_config": "FABRIC_1D_RING"
      },
      "mesh_graph_desc": "../../tt-metal/tt_metal/fabric/mesh_graph_descriptors/p300_x2_mesh_graph_descriptor.textproto"
+    }
+   }
+  },
+  {
+   "name": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+   "hf_repo": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+   "model_type": "llm",
+   "engines": [
+    "vLLM"
+   ],
+   "tt_model_id": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+   "param_count": 3,
+   "min_disk_gb": 26,
+   "min_ram_gb": 7.5,
+   "devices": {
+    "p150x4": {
+     "engines": [
+      "vLLM"
+     ],
+     "status": "FUNCTIONAL",
+     "max_context": 262144,
+     "supported": true,
+     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:0.27.0-37178622051a-f6fe76b",
+     "impl_id": "nemotron35_lightning_qb2",
+     "version": "0.27.0",
+     "tool_call_parser": "qwen3_coder",
+     "reasoning_parser": "nemotron_v3",
+     "override_tt_config": {
+      "sample_on_device_mode": "all",
+      "trace_region_size": 256000000,
+      "fabric_config": "FABRIC_1D",
+      "l1_small_size": 16384
+     },
+     "mesh_graph_desc": null,
+     "serve_as": "p300x2",
+     "support_source": "mesh-equivalent"
+    },
+    "p300x2": {
+     "engines": [
+      "vLLM"
+     ],
+     "status": "FUNCTIONAL",
+     "max_context": 262144,
+     "supported": true,
+     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:0.27.0-37178622051a-f6fe76b",
+     "impl_id": "nemotron35_lightning_qb2",
+     "version": "0.27.0",
+     "tool_call_parser": "qwen3_coder",
+     "reasoning_parser": "nemotron_v3",
+     "override_tt_config": {
+      "sample_on_device_mode": "all",
+      "trace_region_size": 256000000,
+      "fabric_config": "FABRIC_1D",
+      "l1_small_size": 16384
+     },
+     "mesh_graph_desc": null
     }
    }
   },
@@ -2524,6 +2636,120 @@
      "override_tt_config": {
       "sample_on_device_mode": "decode_only",
       "trace_region_size": 60000000
+     },
+     "mesh_graph_desc": null
+    }
+   }
+  },
+  {
+   "name": "Ornith-1.5-35B-A3B",
+   "hf_repo": "ornith-ai/Ornith-1.5-35B-A3B",
+   "model_type": "llm",
+   "engines": [
+    "vLLM"
+   ],
+   "tt_model_id": "Ornith-1.5-35B-A3B",
+   "param_count": 3,
+   "min_disk_gb": 26,
+   "min_ram_gb": 7.5,
+   "devices": {
+    "p150x4": {
+     "engines": [
+      "vLLM"
+     ],
+     "status": "EXPERIMENTAL",
+     "max_context": 262144,
+     "supported": true,
+     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:0.27.0-37178622051a-f6fe76b",
+     "impl_id": "ornith15_35b_a3b_qb2",
+     "version": "0.27.0",
+     "tool_call_parser": "qwen3_coder",
+     "reasoning_parser": "qwen3",
+     "override_tt_config": {
+      "sample_on_device_mode": "all",
+      "trace_region_size": 134217728,
+      "fabric_config": "FABRIC_1D"
+     },
+     "mesh_graph_desc": null,
+     "serve_as": "p300x2",
+     "support_source": "mesh-equivalent"
+    },
+    "p300x2": {
+     "engines": [
+      "vLLM"
+     ],
+     "status": "EXPERIMENTAL",
+     "max_context": 262144,
+     "supported": true,
+     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:0.27.0-37178622051a-f6fe76b",
+     "impl_id": "ornith15_35b_a3b_qb2",
+     "version": "0.27.0",
+     "tool_call_parser": "qwen3_coder",
+     "reasoning_parser": "qwen3",
+     "override_tt_config": {
+      "sample_on_device_mode": "all",
+      "trace_region_size": 134217728,
+      "fabric_config": "FABRIC_1D"
+     },
+     "mesh_graph_desc": null
+    }
+   }
+  },
+  {
+   "name": "Ornith-1.5-9B",
+   "hf_repo": "ornith-ai/Ornith-1.5-9B",
+   "model_type": "llm",
+   "engines": [
+    "vLLM"
+   ],
+   "tt_model_id": "Ornith-1.5-9B",
+   "param_count": 9,
+   "min_disk_gb": 38,
+   "min_ram_gb": 22.5,
+   "devices": {
+    "p150x4": {
+     "engines": [
+      "vLLM"
+     ],
+     "status": "FUNCTIONAL",
+     "max_context": 262144,
+     "supported": true,
+     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:0.27.0-37178622051a-f6fe76b",
+     "impl_id": "ornith15_9b_qb2",
+     "version": "0.27.0",
+     "tool_call_parser": "qwen3_coder",
+     "reasoning_parser": "qwen3",
+     "override_tt_config": {
+      "sample_on_device_mode": "all",
+      "trace_region_size": 200000000,
+      "fabric_config": "FABRIC_1D",
+      "trace_mode": "decode_only",
+      "decode_interleave_prefill_steps": 1,
+      "decode_interleave_decode_steps": 2
+     },
+     "mesh_graph_desc": null,
+     "serve_as": "p300x2",
+     "support_source": "mesh-equivalent"
+    },
+    "p300x2": {
+     "engines": [
+      "vLLM"
+     ],
+     "status": "FUNCTIONAL",
+     "max_context": 262144,
+     "supported": true,
+     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:0.27.0-37178622051a-f6fe76b",
+     "impl_id": "ornith15_9b_qb2",
+     "version": "0.27.0",
+     "tool_call_parser": "qwen3_coder",
+     "reasoning_parser": "qwen3",
+     "override_tt_config": {
+      "sample_on_device_mode": "all",
+      "trace_region_size": 200000000,
+      "fabric_config": "FABRIC_1D",
+      "trace_mode": "decode_only",
+      "decode_interleave_prefill_steps": 1,
+      "decode_interleave_decode_steps": 2
      },
      "mesh_graph_desc": null
     }
@@ -3278,6 +3504,64 @@
       "sample_on_device_mode": "decode_only"
      },
      "mesh_graph_desc": "../../tt-metal/tt_metal/fabric/mesh_graph_descriptors/p300_x2_mesh_graph_descriptor.textproto"
+    }
+   }
+  },
+  {
+   "name": "Qwen3.6-35B-A3B",
+   "hf_repo": "Qwen/Qwen3.6-35B-A3B",
+   "model_type": "llm",
+   "engines": [
+    "vLLM"
+   ],
+   "tt_model_id": "Qwen3.6-35B-A3B",
+   "param_count": 3,
+   "min_disk_gb": 26,
+   "min_ram_gb": 7.5,
+   "devices": {
+    "p150x4": {
+     "engines": [
+      "vLLM"
+     ],
+     "status": "FUNCTIONAL",
+     "max_context": 262144,
+     "supported": true,
+     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:0.27.0-37178622051a-f6fe76b",
+     "impl_id": "qwen36_35b_a3b_qb2",
+     "version": "0.27.0",
+     "tool_call_parser": "qwen3_coder",
+     "reasoning_parser": "qwen3",
+     "override_tt_config": {
+      "sample_on_device_mode": "all",
+      "trace_region_size": 805306368,
+      "fabric_config": "FABRIC_1D",
+      "trace_mode": "decode_only",
+      "prefill_chunk_alignment": 256
+     },
+     "mesh_graph_desc": null,
+     "serve_as": "p300x2",
+     "support_source": "mesh-equivalent"
+    },
+    "p300x2": {
+     "engines": [
+      "vLLM"
+     ],
+     "status": "FUNCTIONAL",
+     "max_context": 262144,
+     "supported": true,
+     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server:0.27.0-37178622051a-f6fe76b",
+     "impl_id": "qwen36_35b_a3b_qb2",
+     "version": "0.27.0",
+     "tool_call_parser": "qwen3_coder",
+     "reasoning_parser": "qwen3",
+     "override_tt_config": {
+      "sample_on_device_mode": "all",
+      "trace_region_size": 805306368,
+      "fabric_config": "FABRIC_1D",
+      "trace_mode": "decode_only",
+      "prefill_chunk_alignment": 256
+     },
+     "mesh_graph_desc": null
     }
    }
   },
