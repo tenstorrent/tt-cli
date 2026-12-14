@@ -144,7 +144,7 @@ bin = "tt-cli-bio"
 # anywhere (a tenstorrent GitHub repository, or PyPI and a plain version here).
 # `TT_TOOL_SOURCE_TT_CLI_BIO=<path or URL>` installs it from somewhere else.
 repo = "file:///home/ndaly/ttbio/tt-cli-bio"
-golden_version = "0000000000000000000000000000000000000000"
+golden_version = "d07c8e99060306a2f3a163fe87af14a4a66ca210"
 python = "3.12"
 health = ["--version"]
 # It prints with tt's own output and error code, as a library, so tt installs
