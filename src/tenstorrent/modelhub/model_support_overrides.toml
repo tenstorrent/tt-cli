@@ -316,6 +316,262 @@ Verified on wh-glx6u-02 (6U Galaxy) 2026-12-02 with tt serve (tt 1.2.2, \
 tt-inference-server 0.26.0) on the spec image 0.17.0-8c48a10: real speech clip \
 transcribed exactly. Earlier deploy bring-up under ttsim matched."""
 
+[[validated_device]]
+model = "gemma-3-27b-it"
+device = "galaxy"
+version = "0.9.0"
+details = """
+Verified on wh-glx6u-02 (6U Galaxy) 2026-12-03 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.26.0-09acccb-6098002: chat 200: 'Red.'."""
+
+[[serve_override]]
+model = "gemma-3-27b-it"
+device = "galaxy"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002"
+verified_on = "2026-12-03"
+source = "tt-cli validation"
+details = "The spec's 0.9.0 image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "Llama-3.1-70B"
+device = "galaxy"
+version = "0.9.0"
+details = """
+Verified on wh-glx6u-02 (6U Galaxy) 2026-12-03 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.16.0-669d59e-3334377: completions 200 (chat 400 chat template missing): 'Paris, which is also the largest city'."""
+
+[[serve_override]]
+model = "Llama-3.1-70B"
+device = "galaxy"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.16.0-669d59e-3334377"
+verified_on = "2026-12-03"
+source = "tt-cli validation"
+details = "The spec's 0.9.0 image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "Llama-3.1-70B-Instruct"
+device = "galaxy"
+version = "0.9.0"
+details = """
+Verified on wh-glx6u-02 (6U Galaxy) 2026-12-03 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.16.0-669d59e-3334377: chat 200: 'Ready.'; tools check ok."""
+
+[[serve_override]]
+model = "Llama-3.1-70B-Instruct"
+device = "galaxy"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.16.0-669d59e-3334377"
+verified_on = "2026-12-03"
+source = "tt-cli validation"
+details = "The spec's 0.9.0 image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "Llama-3.1-8B"
+device = "galaxy"
+version = "0.11.1"
+details = """
+Verified on wh-glx6u-02 (6U Galaxy) 2026-12-03 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.19.0-b204341-9bd099c: completions 200 (chat 400 chat template missing): 'a city of many faces. It is'."""
+
+[[serve_override]]
+model = "Llama-3.1-8B"
+device = "galaxy"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.19.0-b204341-9bd099c"
+verified_on = "2026-12-03"
+source = "tt-cli validation"
+details = "The spec image does not serve this model on this board; verified working on this image."
+
+[[validated_device]]
+model = "Llama-3.1-8B-Instruct"
+device = "galaxy"
+version = "0.11.0"
+details = """
+Verified on wh-glx6u-02 (6U Galaxy) 2026-12-03 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.19.0-b204341-9bd099c: chat 200: 'Ready'; tools check ok."""
+
+[[serve_override]]
+model = "Llama-3.1-8B-Instruct"
+device = "galaxy"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.19.0-b204341-9bd099c"
+verified_on = "2026-12-03"
+source = "tt-cli validation"
+details = "The spec image does not serve this model on this board; verified working on this image."
+
+[[validated_device]]
+model = "Llama-3.3-70B-Instruct"
+device = "galaxy"
+version = "0.9.0"
+details = """
+Verified on wh-glx6u-02 (6U Galaxy) 2026-12-03 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.16.0-669d59e-3334377: chat 200: 'ready'; tools check ok."""
+
+[[serve_override]]
+model = "Llama-3.3-70B-Instruct"
+device = "galaxy"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.16.0-669d59e-3334377"
+verified_on = "2026-12-03"
+source = "tt-cli validation"
+details = "The spec's 0.9.0 image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "mochi-1-preview"
+device = "galaxy"
+version = "0.10.0"
+details = """
+Verified on wh-glx6u-02 (6U Galaxy) 2026-12-03 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.25.0-978f93b: video job 375066d9 completed after 180s."""
+
+[[serve_override]]
+model = "mochi-1-preview"
+device = "galaxy"
+docker_image = "ghcr.io/tenstorrent/tt-media-inference-server:0.25.0-978f93b"
+verified_on = "2026-12-03"
+source = "tt-cli validation"
+details = "The spec image does not serve this model on this board; verified working on this image."
+
+[[validated_device]]
+model = "Qwen2.5-VL-7B-Instruct"
+device = "galaxy"
+version = "0.26.0"
+details = """
+Verified on wh-glx6u-02 (6U Galaxy) 2026-12-03 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on the spec image: chat 200: 'Red.'; tools check ok."""
+
+[[validated_device]]
+model = "stable-diffusion-xl-base-1.0"
+device = "galaxy"
+version = "0.11.1"
+details = """
+Verified on wh-glx6u-02 (6U Galaxy) 2026-12-03 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.25.0-978f93b: images 200 (124712 bytes of image data)."""
+
+[[serve_override]]
+model = "stable-diffusion-xl-base-1.0"
+device = "galaxy"
+docker_image = "ghcr.io/tenstorrent/tt-media-inference-server:0.25.0-978f93b"
+verified_on = "2026-12-03"
+source = "tt-cli validation"
+details = "The spec image does not serve this model on this board; verified working on this image."
+
+[[validated_device]]
+model = "stable-diffusion-xl-base-1.0-img-2-img"
+device = "galaxy"
+version = "0.11.1"
+details = """
+Verified on wh-glx6u-02 (6U Galaxy) 2026-12-03 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.25.0-978f93b: image-to-image 200 (28650 bytes of image data)."""
+
+[[serve_override]]
+model = "stable-diffusion-xl-base-1.0-img-2-img"
+device = "galaxy"
+docker_image = "ghcr.io/tenstorrent/tt-media-inference-server:0.25.0-978f93b"
+verified_on = "2026-12-03"
+source = "tt-cli validation"
+details = "The spec image does not serve this model on this board; verified working on this image."
+
+[[validated_device]]
+model = "Wan2.2-T2V-A14B-Diffusers"
+device = "galaxy"
+version = "0.10.0"
+details = """
+Verified on wh-glx6u-02 (6U Galaxy) 2026-12-03 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on the all-board serve_override above (image 0.17.0-8c48a10): video job 7cd682d3 completed after 120s."""
+
+[[validated_device]]
+model = "Llama-3.1-8B"
+device = "galaxy_t3k"
+version = "0.11.1"
+details = """
+Verified on wh-glx6u-02 (one 8-chip tray of a 6U Galaxy) 2026-12-03 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.19.0-b204341-9bd099c: completions 200 (chat 400 chat template missing): 'a city of many faces. It is'."""
+
+[[serve_override]]
+model = "Llama-3.1-8B"
+device = "galaxy_t3k"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.19.0-b204341-9bd099c"
+verified_on = "2026-12-03"
+source = "tt-cli validation"
+details = "The spec image does not serve this model on this board; verified working on this image."
+
+[[validated_device]]
+model = "Llama-3.1-8B-Instruct"
+device = "galaxy_t3k"
+version = "0.11.1"
+details = """
+Verified on wh-glx6u-02 (one 8-chip tray of a 6U Galaxy) 2026-12-03 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.19.0-b204341-9bd099c: chat 200: 'Ready'; tools check ok."""
+
+[[serve_override]]
+model = "Llama-3.1-8B-Instruct"
+device = "galaxy_t3k"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.19.0-b204341-9bd099c"
+verified_on = "2026-12-03"
+source = "tt-cli validation"
+details = "The spec image does not serve this model on this board; verified working on this image."
+
+[[validated_device]]
+model = "Llama-3.3-70B-Instruct"
+device = "galaxy_t3k"
+version = "0.2.0"
+details = """
+Verified on wh-glx6u-02 (one 8-chip tray of a 6U Galaxy) 2026-12-03 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.16.0-669d59e-3334377: chat 200: 'ready'."""
+
+[[serve_override]]
+model = "Llama-3.3-70B-Instruct"
+device = "galaxy_t3k"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.16.0-669d59e-3334377"
+verified_on = "2026-12-03"
+source = "tt-cli validation"
+details = "The spec's 0.2.0 image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "Qwen3-32B"
+device = "galaxy_t3k"
+version = "0.4.0"
+details = """
+Verified on wh-glx6u-02 (one 8-chip tray of a 6U Galaxy) 2026-12-03 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.25.0-978f93b-a723030: chat 200: 'ready'; reasoning check ok."""
+
+[[serve_override]]
+model = "Qwen3-32B"
+device = "galaxy_t3k"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.25.0-978f93b-a723030"
+verified_on = "2026-12-03"
+source = "tt-cli validation"
+details = "The spec's 0.4.0 image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "Qwen3-8B"
+device = "galaxy_t3k"
+version = "0.4.0"
+details = """
+Verified on wh-glx6u-02 (one 8-chip tray of a 6U Galaxy) 2026-12-03 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.26.0-09acccb-6098002: chat 200: 'ready'; reasoning check ok."""
+
+[[serve_override]]
+model = "Qwen3-8B"
+device = "galaxy_t3k"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002"
+verified_on = "2026-12-03"
+source = "tt-cli validation"
+details = "The spec's 0.4.0 image is older than run.py accepts; verified working on this image."
+
+[[validated_device]]
+model = "QwQ-32B"
+device = "galaxy_t3k"
+version = "0.4.0"
+details = """
+Verified on wh-glx6u-02 (one 8-chip tray of a 6U Galaxy) 2026-12-03 with tt serve (tt 1.2.2, \
+tt-inference-server 0.26.0) on image 0.25.0-978f93b-a723030: chat 200: 'ready'; reasoning check ok; tools check ok."""
+
+[[serve_override]]
+model = "QwQ-32B"
+device = "galaxy_t3k"
+docker_image = "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.25.0-978f93b-a723030"
+verified_on = "2026-12-03"
+source = "tt-cli validation"
+details = "The spec's 0.4.0 image is older than run.py accepts; verified working on this image."
+
 # --- Wormhole N150 ----------------------------------------------------------
 
 [[validated_device]]
