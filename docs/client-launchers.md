@@ -35,10 +35,11 @@ tt builds the folder's image with Docker's classic builder, as Studio does, and 
 - a named volume for each `storage` entry
 - the manifest's memory and CPU
 
-The plugin runs in standalone mode, and its model calls go to the model tt found. It's published on `127.0.0.1` only, because a standalone plugin has no login of its own. tt prints the app's URL and the plugin's settings page, `/_tt/configure`, where you set its options and secrets.
+The plugin runs in standalone mode, and its text and vision calls go to the model tt found. An image or speech capability shows as not set up until you give it a server with `--cap`. It's published on `127.0.0.1` only, because a standalone plugin has no login of its own. tt prints the app's URL and the plugin's settings page, `/_tt/configure`, where you set its options and secrets.
 
 - `--cap CAPABILITY=URL` (repeatable) gives one capability its own server, e.g. `--cap image-generation=http://127.0.0.1:8001/v1`. The discovered model serves the rest.
 - `--image TAG` runs an image that's already built, instead of building the folder.
+- `--host-network` is for a host whose firewall drops traffic from containers to the model's port, as ufw does by default. The plugin shares the host's network, binds `127.0.0.1` only, and reaches the model over loopback. The plugin's own internal ports are then the host's, so two plugins that use the same port can't run side by side.
 - `tt launch stop plugin:<id>` stops it. `tt launch disconnect plugin:<id>` removes the container and keeps its volumes.
 - A plugin on an older SDK is refused, with the version it needs.
 

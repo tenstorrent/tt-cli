@@ -58,7 +58,9 @@ def test_plans_a_build_and_a_standalone_run_on_loopback(tmp_path):
     assert "tt-plugin-com-example-chat-data:/data" in run
     assert "tt-plugin-com-example-chat-models:/models:ro" in run
     assert "TT_PLUGIN_HOST=standalone" in run
-    assert "TT_CAP_URL_DEFAULT=http://host.docker.internal:8000/v1" in run
+    assert "TT_CAP_URL_TEXT_GENERATION=http://host.docker.internal:8000/v1" in run
+    assert "TT_CAP_URL_VISION=http://host.docker.internal:8000/v1" in run
+    assert not any(x.startswith("TT_CAP_URL_DEFAULT=") for x in run)
     assert "TT_CAP_URL_IMAGE_GENERATION=http://host.docker.internal:8001/v1" in run
     assert run[-1] == "tt-plugin/com-example-chat:0.2.0"
 
@@ -68,7 +70,7 @@ def test_an_image_is_pulled_not_built(tmp_path):
     model = RunningModel(served_id="m", base_url="http://quietbox:8000/v1")
     prep = launcher.plan(model, LaunchOptions(), executable="/usr/bin/docker", runner=Absent())
     assert prep.steps[0] == ["/usr/bin/docker", "pull", "ghcr.io/x/chat:0.2.0"]
-    assert "TT_CAP_URL_DEFAULT=http://quietbox:8000/v1" in prep.steps[1]
+    assert "TT_CAP_URL_TEXT_GENERATION=http://quietbox:8000/v1" in prep.steps[1]
 
 
 def test_build_uses_the_classic_builder(tmp_path):
@@ -109,3 +111,15 @@ def test_stop_and_disconnect_find_the_container_by_id():
     launcher = PluginLauncher.from_id("com.example.chat")
     assert launcher.container == "tt-plugin-com-example-chat"
     assert plugin_slug("Com.Example_Chat") == "com-example-chat"
+
+
+def test_host_network_binds_loopback_and_keeps_the_loopback_endpoint(tmp_path):
+    launcher = PluginLauncher.from_folder(str(plugin_folder(tmp_path)), host_network=True)
+    model = RunningModel(served_id="m", base_url="http://127.0.0.1:20000/v1")
+    prep = launcher.plan(model, LaunchOptions(web_port=3190), executable="/usr/bin/docker", runner=Absent())
+    run = prep.steps[1]
+    assert run[run.index("--network") + 1] == "host"
+    assert "HOST=127.0.0.1" in run and "PORT=3190" in run
+    assert "-p" not in run and "--add-host" not in run
+    assert "TT_CAP_URL_TEXT_GENERATION=http://127.0.0.1:20000/v1" in run
+    assert prep.url == "http://localhost:3190/"
