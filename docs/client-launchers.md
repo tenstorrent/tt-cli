@@ -23,6 +23,27 @@ For these, tt pulls the image and starts the container itself, after asking you 
 
 To switch a web UI to another model, launch it again once the new model is served (add `--model NAME` if several are). tt recreates the container for that model on the same port and keeps your chats, whether it was running or stopped with `tt launch stop`.
 
+## TT Studio plugins: run one on its own
+
+A [TT Studio](https://github.com/tenstorrent/studio2) plugin is a folder with a `manifest.json` and a `Dockerfile`. From plugin SDK 1.7, the same plugin also runs without Studio:
+
+```bash
+tt launch plugin path/to/plugin
+```
+
+tt builds the folder's image with Docker's classic builder, as Studio does, and runs it with the settings Studio uses for every plugin:
+- a read-only root
+- no capabilities
+- a named volume for each `storage` entry
+- the manifest's memory and CPU
+
+The plugin runs in standalone mode, and its model calls go to the model tt found. It's published on `127.0.0.1` only, because a standalone plugin has no login of its own. tt prints the app's URL and the plugin's settings page, `/_tt/configure`, where you set its options and secrets.
+
+- `--cap CAPABILITY=URL` (repeatable) gives one capability its own server, e.g. `--cap image-generation=http://127.0.0.1:8001/v1`. The discovered model serves the rest.
+- `--image TAG` runs an image that's already built, instead of building the folder.
+- `tt launch stop plugin:<id>` stops it. `tt launch disconnect plugin:<id>` removes the container and keeps its volumes.
+- A plugin on an older SDK is refused, with the version it needs.
+
 ## Terminal coding agents: you install them, tt configures them
 
 tt never installs these. Install the agent yourself, then `tt launch` writes the smallest config needed to reach your model and hands the terminal over to the agent.

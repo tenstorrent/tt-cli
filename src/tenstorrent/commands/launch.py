@@ -32,6 +32,7 @@ from ..cli import JsonFlag, NoColorFlag, QuietFlag, VerboseFlag, handle_tt_error
 from ..context import get_app_context
 from ..errors import ExitCode, TTError
 from ..launchers import LAUNCHERS, Launcher
+from ..launchers.apps.plugin import PluginLauncher, parse_caps
 from ..launchers.base import (
     DEFAULT_WEB_PORT,
     LaunchEnv,
@@ -50,7 +51,7 @@ launch_app = typer.Typer(
     help="Connect a client to a model tt is already serving.", no_args_is_help=True
 )
 # Reserved by the group itself: a client may not be named any of these.
-SUBCOMMANDS = ("list", "stop", "disconnect")
+SUBCOMMANDS = ("list", "stop", "disconnect", "plugin")
 
 
 def complete_tool(incomplete: str) -> list[str]:
@@ -63,6 +64,10 @@ def _stdin_isatty() -> bool:
 
 
 def _launcher(tool: str) -> Launcher:
+    # A TT Studio plugin started with `tt launch plugin FOLDER` is stopped and removed
+    # by its id: `tt launch stop plugin:com.example.chat`.
+    if tool.lower().startswith("plugin:") and len(tool) > len("plugin:"):
+        return PluginLauncher.from_id(tool.split(":", 1)[1])
     launcher = LAUNCHERS.get(tool.lower())
     if launcher is None:
         raise TTError(
@@ -308,6 +313,74 @@ for _name, _launcher_obj in LAUNCHERS.items():
         _name,
         help=f"Connect {_name} ({'terminal client' if _launcher_obj.hands_over_terminal else 'web service'}).",
     )(handle_tt_errors(_connect))
+
+
+# -- plugin: a TT Studio plugin folder, run without Studio ---------------------------
+@launch_app.command("plugin", no_args_is_help=True)
+@handle_tt_errors
+def plugin(
+    ctx: typer.Context,
+    folder: str = typer.Argument(help="The plugin's folder: its manifest.json and Dockerfile."),
+    image: str = typer.Option(
+        None, "--image", help="Run this already-built image instead of building the folder."
+    ),
+    cap: list[str] = typer.Option(
+        None,
+        "--cap",
+        help="CAPABILITY=URL: an OpenAI-style server for one capability (repeatable), "
+        "e.g. image-generation=http://127.0.0.1:8001/v1. The discovered model serves the rest.",
+    ),
+    model: str = typer.Option(
+        None, "--model", help="Which served model to use, when more than one is running."
+    ),
+    port: int = typer.Option(None, "--port", min=1, max=65535, help="Port the model is served on."),
+    url: str = typer.Option(None, "--url", help="Full OpenAI-compatible base URL, ending in /v1."),
+    web_port: int = typer.Option(
+        None,
+        "--web-port",
+        min=1,
+        max=65535,
+        help=f"Host port for the plugin (default {DEFAULT_WEB_PORT}, or the next free one).",
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip the confirmation prompt."),
+    no_exec: bool = typer.Option(False, "--no-exec", help="Show the plan, start nothing."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be done, and change nothing."),
+    json_mode: JsonFlag = False,
+    quiet: QuietFlag = False,
+    verbose: VerboseFlag = False,
+    no_color: NoColorFlag = False,
+) -> None:
+    """Run a TT Studio plugin on its own, against the model tt is serving.
+
+    Builds the folder's Dockerfile, runs it the way TT Studio runs plugins (read-only,
+    no capabilities, its storage as volumes) with plugin SDK 1.7's standalone mode, and
+    publishes it on 127.0.0.1. Its settings page is at /_tt/configure. Stop it with
+    `tt launch stop plugin:<id>`, remove it with `tt launch disconnect plugin:<id>`.
+    """
+    appctx = get_app_context(ctx)
+    appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
+    launcher = PluginLauncher.from_folder(folder, image=image, caps=parse_caps(cap))
+    if url is None and port is None:
+        served = _discover_local(appctx)
+    else:
+        served = discover(base_url_for(url, port))
+    target = _select(appctx, served, model)
+    executable = (
+        _installed_or_none(launcher, appctx.config, appctx.output)
+        if dry_run
+        else resolve_executable(launcher, appctx.config, appctx.output)
+    )
+    options = LaunchOptions(web_port=web_port or DEFAULT_WEB_PORT, web_port_pinned=web_port is not None)
+    prep = launcher.plan(target, options, executable=executable, runner=appctx.runner)
+    start = not dry_run and not no_exec
+    env = LaunchEnv(executable, appctx.runner, appctx.output)
+    if start:
+        if prep.consent:
+            _ask(appctx, prep.consent, yes=yes)
+        launcher.apply(target, prep, env)
+    appctx.output.emit(_payload(launcher, target, prep, acted=start), renderer=_renderer)
+    if start:
+        launcher.handoff(target, prep, env)
 
 
 # -- list -------------------------------------------------------------------------
