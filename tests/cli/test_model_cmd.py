@@ -481,6 +481,31 @@ def test_model_stop_bundle_delegates_to_tt_model(
     assert record["argv"] == ["stop", "ns/bundle"]
 
 
+@pytest.fixture
+def local_manifest(tmp_path):
+    """A locally built package, served from its manifest path (tt serve accepts it)."""
+    path = tmp_path / "cohost-vision" / "tt_kernel_manifest.json"
+    path.parent.mkdir()
+    path.write_text('{"name": "cohost-vision", "kind": "container"}')
+    return path
+
+
+@pytest.mark.fakes_only
+def test_model_stop_accepts_a_local_manifest_path(
+    runner, fake_model_manager, local_manifest, isolated_dirs
+):
+    result = runner.invoke(app, ["model", "stop", str(local_manifest)])
+    assert result.exit_code == 0, result.output
+    record = json.loads(fake_model_manager.read_text().splitlines()[-1])
+    assert record["argv"] == ["stop", str(local_manifest)]
+
+
+def test_model_stop_a_missing_manifest_path_is_an_unknown_model(runner, tmp_path, isolated_dirs):
+    result = runner.invoke(app, ["model", "stop", str(tmp_path / "x" / "tt_kernel_manifest.json")])
+    assert result.exit_code == ExitCode.USAGE
+    assert "Unknown model" in result.output
+
+
 def test_model_rm_removes_only_the_named_models_artifacts(
     runner, fake_checkout, always_tty, isolated_dirs
 ):
@@ -746,6 +771,16 @@ def test_model_logs_bundle_forwards_follow_and_profile(
     assert result.exit_code == 0, result.output
     record = json.loads(fake_model_manager.read_text().splitlines()[-1])
     assert record["argv"] == ["logs", "ns/bundle", "--follow", "--profile", "fast"]
+
+
+@pytest.mark.fakes_only
+def test_model_logs_accepts_a_local_manifest_path(
+    runner, fake_model_manager, fake_docker, local_manifest, isolated_dirs
+):
+    result = runner.invoke(app, ["model", "logs", str(local_manifest), "--follow"])
+    assert result.exit_code == 0, result.output
+    record = json.loads(fake_model_manager.read_text().splitlines()[-1])
+    assert record["argv"] == ["logs", str(local_manifest), "--follow"]
 
 
 @pytest.mark.fakes_only
@@ -2255,6 +2290,37 @@ def test_model_check_with_several_servers_asks_for_a_port(
     assert result.exit_code == ExitCode.USAGE
     assert "--port" in result.output
     assert not fake_model_manager.exists()
+
+
+@pytest.mark.fakes_only
+def test_only_a_cohost_groups_vllm_ports_are_offered_to_clients(
+    runner, fake_model_manager, fake_docker, isolated_dirs, monkeypatch, answering
+):
+    """A co-host group publishes a port per member plus its status port, and only
+    a vLLM member speaks the OpenAI API: `tt model check` (and `tt launch`) must
+    find that one server, not refuse with "Several model servers are running"."""
+    monkeypatch.setattr(
+        "tenstorrent.backends.serving.model_manager.shutil.which",
+        lambda name: str(Path(__file__).parent.parent / "fakes" / "bin" / "docker")
+        if name == "docker" else None,
+    )
+    members: dict = {}
+    status = answering({"members": members})  # read on each request
+    chat, asr = status - 2, status - 1  # the status port is the group's highest
+    members["asr"] = {"kind": "app", "port": asr, "ready": True}
+    members["chat"] = {"kind": "vllm", "port": chat, "ready": True}
+    set_containers, _ = fake_docker
+    set_containers([{
+        "Id": "dddddddddddd",
+        "Name": "/tt-model-assistant-p150",
+        "Labels": {"org.tenstorrent.tt-model": "assistant", "tt.model.kind": "cohost"},
+        # docker collapses consecutive ports into one range
+        "Ports": f"0.0.0.0:{chat}-{status}->{chat}-{status}/tcp, "
+                 f"[::]:{chat}-{status}->{chat}-{status}/tcp",
+    }])
+    result = runner.invoke(app, ["model", "check"])
+    assert result.exit_code == 0, result.output
+    assert _last_argv(fake_model_manager) == ["check", "--base-url", f"http://127.0.0.1:{chat}"]
 
 
 @pytest.mark.fakes_only

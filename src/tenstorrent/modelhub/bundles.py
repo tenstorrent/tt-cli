@@ -44,7 +44,7 @@ _KIND_TAGS = {
     "self-contained": "self-contained",
     "thin": "thin",
 }
-_ENGINE_TAGS = ("vllm-plugin", "vllm", "tt-dit-server")
+_ENGINE_TAGS = ("vllm-plugin", "vllm", "tt-dit-server", "cohost")
 _ENGINE_SUFFIXES = ("-server", "-plugin")
 
 
@@ -218,6 +218,17 @@ def installed_bundles() -> dict[str, dict]:
     }
 
 
+def installed_repo_named(name: str) -> str | None:
+    """The installed bundle whose manifest is called `name` (the name tt-model
+    labels its containers with), or None."""
+    for key, entry in installed_bundles().items():
+        repo = str(entry.get("repo_id") or key)
+        manifest = _manifest_for(repo, entry) or {}
+        if str(manifest.get("name") or "").lower() == name.lower():
+            return repo
+    return None
+
+
 def installed_bundle_ids() -> set[str]:
     """Repo ids tt-model records as installed locally; empty if it never ran."""
     return set(installed_bundles())
@@ -233,10 +244,11 @@ def install_root(entry: dict) -> Path | None:
 
 
 def _manifest_for(repo_id: str, entry: dict) -> dict | None:
-    """A pulled bundle's manifest. The index records its path for a container
-    package; a thin install holds a copy of it. Fall back to the conventional
-    location for an older entry that records neither."""
-    candidates = []
+    """A pulled bundle's manifest, or a local package's by its own path. The
+    index records its path for a container package; a thin install holds a
+    copy of it. Fall back to the conventional location for an older entry that
+    records neither."""
+    candidates = [Path(repo_id).expanduser()] if is_manifest_path(repo_id) else []
     recorded = entry.get("manifest")
     if recorded:
         candidates.append(Path(str(recorded)))
@@ -367,7 +379,8 @@ def serve_details(repo_id: str) -> dict | None:
     tt-model owns these values and applies them itself; tt neither passes nor
     overrides them, so this is reporting, not configuration.
     """
-    entry = installed_bundles().get(repo_id.lower())
+    # A local package is not in the index; its manifest is at the path itself.
+    entry = {} if is_manifest_path(repo_id) else installed_bundles().get(repo_id.lower())
     if entry is None:
         return None
     manifest = _manifest_for(repo_id, entry)
@@ -404,6 +417,25 @@ def serve_details(repo_id: str) -> dict | None:
         # only profile is it (container_manifest.resolved_default, mirrored).
         "default_profile": container.get("default_profile")
         or (profiles[0] if profiles else None),
+        # A cohost group: one port per member, from the serve port, then the
+        # status endpoint on the port after the last.
+        **_cohost_ports(container),
+    }
+
+
+def _cohost_ports(container: dict) -> dict:
+    """members [{name, kind, port_offset}] and status_offset of a cohost
+    container, as offsets from its serve port; empty for any other kind."""
+    if container.get("kind") != "cohost":
+        return {"members": [], "status_offset": None}
+    members = [
+        {"name": str(m.get("name")), "kind": m.get("kind"), "port_offset": int(m.get("port_offset") or 0)}
+        for m in ((container.get("runtime") or {}).get("members") or [])
+        if isinstance(m, dict) and m.get("name")
+    ]
+    return {
+        "members": members,
+        "status_offset": max((m["port_offset"] for m in members), default=-1) + 1,
     }
 
 
@@ -426,6 +458,18 @@ def _classify(tags: list[str]) -> tuple[str | None, str | None, list[str], list[
 
 
 MANIFEST_NAME = "tt_kernel_manifest.json"  # tt-model's on-disk contract, unrenamed
+
+
+def is_manifest_path(name: str) -> bool:
+    """Whether `name` is a path to a package's own manifest on this machine.
+
+    tt-model serves, stops and shows the logs of a package by that path as well as
+    by its Hub id; it is how an author runs a build before it is published. Only
+    an existing file with the manifest's name counts, so any other path keeps the
+    catalog's "unknown model" error.
+    """
+    path = Path(name).expanduser()
+    return path.name == MANIFEST_NAME and path.is_file()
 
 
 def is_bundle_repo(repo_id: str) -> bool | None:

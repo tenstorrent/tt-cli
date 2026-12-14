@@ -45,6 +45,14 @@ def test_an_entry_gains_its_arch_and_nulls_for_unknown_fields():
     }
 
 
+@pytest.mark.parametrize("engine", ["cohost", "http-server"])
+def test_every_container_kind_tt_model_serves_is_an_engine(engine):
+    """tt-model's container kinds: vllm-plugin, vllm-fork, tt-dit-server,
+    http-server and cohost (several models on one chip)."""
+    (bundle,) = _build(_entry(engine=engine))["bundles"]
+    assert bundle["engine"] == engine
+
+
 def test_bundles_are_sorted_case_insensitively():
     document = _build(_entry(repo="zz/b"), _entry(repo="AA/c"), _entry(repo="mm/a"))
     assert [b["repo"] for b in document["bundles"]] == ["AA/c", "mm/a", "zz/b"]
