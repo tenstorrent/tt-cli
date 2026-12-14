@@ -14,12 +14,14 @@ Missing everywhere → TTError(TOOL_MISSING) pointing at `tt update`.
 from __future__ import annotations
 
 import os
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 
 from ..config.store import ConfigStore
 from ..config.paths import Paths
 from ..errors import ExitCode, TTError
+from ..ui.console import null_ui
 from .installers import (
     DockerInstaller,
     GitVenvInstaller,
@@ -36,7 +38,7 @@ from .manifest import (
     ToolSpec,
 )
 from .runner import Runner
-from .state import ToolState
+from .state import ToolState, exclusive_lock
 
 
 def env_var_for(tool_name: str) -> str:
@@ -73,6 +75,7 @@ class ToolRegistry:
         self.paths = paths
         self.config = config
         self.state = ToolState(paths)
+        self._ui = ui if ui is not None else null_ui()
         self._manifest_source = manifest_source or LocalManifestSource(paths)
         self._manifest: Manifest | None = None
         self._runner = runner or Runner(sudo_command=str(config.get("tools.sudo_command")))
@@ -143,7 +146,8 @@ class ToolRegistry:
         for tools installed on demand (script, git-venv). An unknown golden pin
         (golden.json not fetched yet) never triggers a reinstall. The installer-venv
         fallback is a resolve-time convenience only: `tt update` still installs the
-        pinned copy, which then wins at step 3."""
+        pinned copy, which then wins at step 3. Two tt that find a tool stale at once
+        install it once: see install()."""
         spec = self.spec(name)
         found = self._resolve_or_none(name)
         if found is not None:
@@ -163,6 +167,19 @@ class ToolRegistry:
         return result.path
 
     def install(self, spec: ToolSpec, *, offline: bool = False) -> InstallResult:
+        """Install `spec` at its golden version and record it.
+
+        Serialised per tool across tt processes, whichever path asks (`ensure()`,
+        `tt update`, a requested tt-installer release). Two that find a tool stale at
+        once (a pin bump, then two commands) would otherwise both run
+        `uv tool install --force` into the same venv, each deleting what the other is
+        writing and what the first already handed the terminal to. So once it holds
+        the lock, an install of this same version that another tt finished meanwhile
+        is reused, not redone.
+
+        That covers installs that overlap, not a tool already running: reinstalling
+        a tool after a pin bump still deletes the old version's files from under a
+        command using it, which only a venv per version would avoid."""
         if not spec.golden_version:
             raise TTError(
                 f"No golden version is known for {spec.name}.",
@@ -178,9 +195,23 @@ class ToolRegistry:
                 exit_code=ExitCode.CONFIG,
                 reason="tool.unknown_kind",
             )
-        result = installer.install(spec, offline=offline)
-        self.state.record(spec.name, version=result.version, path=result.path)
-        return result
+        with self._install_lock(spec.name):
+            done = self.state.get(spec.name)
+            if done is not None and done.version == spec.golden_version and done.path.exists():
+                return InstallResult(spec.name, done.version, done.path)
+            result = installer.install(spec, offline=offline)
+            self.state.record(spec.name, version=result.version, path=result.path)
+            return result
+
+    def _install_lock(self, name: str) -> AbstractContextManager[None]:
+        """The per-tool install lock. Installing Tacit takes minutes, so a tt that has
+        to wait for it says so instead of looking hung."""
+        return exclusive_lock(
+            self.paths.tools_dir / f".{name}.install.lock",
+            on_wait=lambda: self._ui.note(
+                f"Waiting for another tt command to finish installing {name}…"
+            ),
+        )
 
     # -- reporting ------------------------------------------------------------------
     def status(self) -> list[ToolStatus]:

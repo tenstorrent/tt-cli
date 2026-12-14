@@ -16,8 +16,10 @@ survive a studio restart), so `tt model stop --studio` stops each model first
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import urllib.request
 from pathlib import Path
 
 from ...config.store import ConfigStore
@@ -34,6 +36,9 @@ TOOL = "tt-studio"
 # the filter (tt_setup/cleanup/_resource_ops.py).
 STUDIO_NETWORK = "tt_studio_network"
 COMPOSE_PROJECT_LABEL = "com.docker.compose.project"
+# Studio's backend, and the label it puts on a model it runs on the host (a v6 bundle).
+STUDIO_BACKEND = "http://localhost:8000"
+BARE_METAL_LABEL = "org.tenstorrent.tt-studio.bare-metal"
 
 
 def runtime_root() -> Path:
@@ -248,6 +253,19 @@ class StudioBackend:
                 models.append((str(entry.get("Id") or "")[:12], name))
         return services, models
 
+    def _host_models(self) -> list[str]:
+        """Models studio runs on the host (v6 bundles), which docker cannot see,
+        from studio's own deployment list. [] when its backend does not answer."""
+        try:
+            with urllib.request.urlopen(f"{STUDIO_BACKEND}/models/deployed/", timeout=5) as resp:
+                deployed = json.loads(resp.read() or b"{}")
+            return [
+                str(e["name"]) for e in deployed.values()
+                if e.get("name") and (e.get("labels") or {}).get(BARE_METAL_LABEL) == "true"
+            ]
+        except (OSError, ValueError, AttributeError, TypeError):
+            return []
+
     def stop_all(self) -> dict:
         """`tt model stop --studio`: every model studio deployed, then its services.
 
@@ -261,8 +279,9 @@ class StudioBackend:
         if not services and not models:
             return {"running": False, "stopped": [], "services_stopped": False}
         binary = self._installed_binary() if services else None
+        host = self._host_models() if binary is not None else []
         if binary is not None:
-            for _, name in models:
+            for name in [n for _, n in models] + host:
                 self.output.status(f"Stopping {name} via TT-Studio …")
                 self.runner.stream(
                     [str(binary), "--stop-model", name],
@@ -290,6 +309,6 @@ class StudioBackend:
             )
         return {
             "running": True,
-            "stopped": [name for _, name in models],
+            "stopped": [name for _, name in models] + host,
             "services_stopped": bool(services),
         }

@@ -288,6 +288,18 @@ def isolated_dirs(request, tmp_path, monkeypatch):
     # binary makes that mistake a fast TOOL_MISSING instead. `uv_bin` overrides this
     # in both modes (fake uv, or the real one under --hardware).
     monkeypatch.setenv("TT_UV_BIN", str(tmp_path / "no-uv-bin-fixture-requested"))
+    # The same for tt-installer, which is worse to reach by accident: `tt update`
+    # downloads the real install.sh and runs it, and it installs system packages and
+    # updates firmware. A test that drove `tt update --yes` without the
+    # `installer_bin` fixture did exactly that, flashing a developer machine's chips
+    # whenever its firmware was older than the installer's. A missing binary makes the
+    # mistake a fast TOOL_MISSING instead. `installer_bin` overrides this in fake mode;
+    # under --hardware the real installer is fetched on demand and those tests are
+    # gated separately.
+    if not request.config.getoption("--hardware"):
+        monkeypatch.setenv(
+            "TT_TOOL_BIN_TT_INSTALLER", str(tmp_path / "no-installer-fixture-requested")
+        )
     return tmp_path
 
 
