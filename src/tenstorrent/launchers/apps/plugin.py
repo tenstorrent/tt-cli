@@ -6,7 +6,7 @@
 A TT Studio plugin is a folder with a `manifest.json` and a `Dockerfile`. From plugin
 SDK 1.7 the same image runs without Studio when `TT_PLUGIN_HOST=standalone`: the SDK
 starts a small core on loopback inside the plugin and sends model calls to the
-OpenAI-style server in `TT_CAP_URL_DEFAULT` (or `TT_CAP_URL_<CAPABILITY>`). So tt builds
+OpenAI-style servers in `TT_CAP_URL_<CAPABILITY>`. So tt builds
 the folder, runs the image with the flags Studio runs plugins with, publishes it on
 127.0.0.1 only (a standalone plugin has no login), and prints the app and its settings
 page (`/_tt/configure`). Design: studio2 `docs/proposals/sdk-standalone.md`.
@@ -98,7 +98,11 @@ class PluginLauncher(ContainerLauncher):
     """One TT Studio plugin, built from its folder and run standalone."""
 
     id = "plugin"
-    base_url_env = "TT_CAP_URL_DEFAULT"  # what an existing container was set up for
+    # What an existing container was set up for. The discovered server is a chat server, so
+    # it serves text and vision only: an image or speech capability shows as missing in the
+    # plugin's /_tt/setup instead of being sent to it.
+    base_url_env = "TT_CAP_URL_TEXT_GENERATION"
+    CHAT_CAPABILITIES = ("text-generation", "vision")
     ready_timeout_s = 300.0  # a first start may unpack weights or build a database
 
     def __init__(
@@ -108,8 +112,14 @@ class PluginLauncher(ContainerLauncher):
         *,
         image: str | None = None,
         caps: dict[str, str] | None = None,
+        host_network: bool = False,
     ) -> None:
         self.folder = folder
+        # --host-network: share the host's network, bind 127.0.0.1 only, and reach a
+        # loopback model server as is. For hosts whose firewall drops container traffic
+        # to the model port (ufw's default INPUT policy does).
+        self.host_network = host_network
+        self._host_url: str | None = None
         self.manifest = manifest
         self.plugin_id = manifest["id"]
         slug = plugin_slug(self.plugin_id)
@@ -126,9 +136,10 @@ class PluginLauncher(ContainerLauncher):
         self.caps = dict(caps or {})
 
     @classmethod
-    def from_folder(cls, folder: str, *, image: str | None = None, caps: dict[str, str] | None = None):
+    def from_folder(cls, folder: str, *, image: str | None = None, caps: dict[str, str] | None = None,
+                    host_network: bool = False):
         path = Path(folder).expanduser().resolve()
-        return cls(path, read_plugin(path), image=image, caps=caps)
+        return cls(path, read_plugin(path), image=image, caps=caps, host_network=host_network)
 
     @classmethod
     def from_id(cls, plugin_id: str) -> "PluginLauncher":
@@ -142,16 +153,15 @@ class PluginLauncher(ContainerLauncher):
         return [(f"{self.container}-{s['name']}", s["path"], bool(s.get("read_only"))) for s in self.storage]
 
     def container_env(self, model: RunningModel, inner_url: str) -> dict:
-        env = {
-            "TT_PLUGIN_HOST": "standalone",
-            "TT_PLUGIN_ID": self.plugin_id,
-            self.base_url_env: inner_url,
-        }
+        env = {"TT_PLUGIN_HOST": "standalone", "TT_PLUGIN_ID": self.plugin_id}
+        for cap in self.CHAT_CAPABILITIES:
+            env[cap_env(cap)] = inner_url
         for cap, url in sorted(self.caps.items()):
-            env[cap_env(cap)] = container_base_url(url)
+            env[cap_env(cap)] = url if self.host_network else container_base_url(url)
         return env
 
     def plan(self, model, options, *, executable, runner) -> Preparation:
+        self._host_url = model.base_url
         prep = super().plan(model, options, executable=executable, runner=runner)
         url = prep.url.rstrip("/") if prep.url else None
         steps = list(prep.steps)
@@ -165,6 +175,8 @@ class PluginLauncher(ContainerLauncher):
         rows = {**prep.rows, "plugin": f"{self.manifest.get('name', self.plugin_id)} {self.manifest['version']}"}
         if url:
             rows["settings"] = f"{url}/_tt/configure"
+        if self.host_network:
+            rows["endpoint_in_container"] = f"{model.base_url} (host network)"
         if self.caps:
             rows["capabilities"] = ", ".join(f"{c}={u}" for c, u in sorted(self.caps.items()))
         return Preparation(
@@ -203,14 +215,35 @@ class PluginLauncher(ContainerLauncher):
         kept = ", ".join(v for v, _, _ in self.volumes()) or "none"
         return f"remove the {self.container} container (its data volumes are kept: {kept})"
 
+    def _check_endpoint(self, configured_for, wanted) -> None:
+        super()._check_endpoint(configured_for, self._host_url if self.host_network and self._host_url else wanted)
+
+    def _existing(self, executable: str, runner):
+        state, configured_for, published = super()._existing(executable, runner)
+        if state != "absent" and published is None:  # host network: the port is in PORT
+            result = runner.capture([executable, "inspect", "--format", "{{json .Config.Env}}", self.container],
+                                    check=False)
+            try:
+                for item in json.loads(result.stdout or "[]") or []:
+                    if item.startswith("PORT="):
+                        published = int(item.split("=", 1)[1])
+            except (ValueError, TypeError):
+                pass
+        return state, configured_for, published
+
     def _run_argv(self, executable: str, model: RunningModel, inner_url: str, web_port: int) -> list[str]:
         res = self.manifest.get("resources") or {}
+        if self.host_network:
+            inner_url = model.base_url
+            network = ["--network", "host", "-e", "HOST=127.0.0.1", "-e", f"PORT={web_port}"]
+        else:
+            # Loopback only: a standalone plugin has no login of its own.
+            network = ["-p", f"127.0.0.1:{web_port}:{self.container_port}",
+                       "--add-host", f"{_HOST_ALIAS}:host-gateway"]
         argv = [
             executable, "run", "-d",
             "--name", self.container,
-            # Loopback only: a standalone plugin has no login of its own.
-            "-p", f"127.0.0.1:{web_port}:{self.container_port}",
-            "--add-host", f"{_HOST_ALIAS}:host-gateway",
+            *network,
             # The settings Studio runs every plugin with.
             "--read-only", "--tmpfs", "/tmp:rw,noexec,nosuid,size=256m",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--pids-limit", "512",

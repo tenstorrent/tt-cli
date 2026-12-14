@@ -330,6 +330,12 @@ def plugin(
         help="CAPABILITY=URL: an OpenAI-style server for one capability (repeatable), "
         "e.g. image-generation=http://127.0.0.1:8001/v1. The discovered model serves the rest.",
     ),
+    host_network: bool = typer.Option(
+        False,
+        "--host-network",
+        help="Share the host's network (bound to 127.0.0.1) so the plugin reaches a loopback "
+        "model server directly, for hosts whose firewall drops container traffic to it.",
+    ),
     model: str = typer.Option(
         None, "--model", help="Which served model to use, when more than one is running."
     ),
@@ -359,7 +365,7 @@ def plugin(
     """
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
-    launcher = PluginLauncher.from_folder(folder, image=image, caps=parse_caps(cap))
+    launcher = PluginLauncher.from_folder(folder, image=image, caps=parse_caps(cap), host_network=host_network)
     if url is None and port is None:
         served = _discover_local(appctx)
     else:
