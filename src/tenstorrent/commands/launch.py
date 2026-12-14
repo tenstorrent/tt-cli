@@ -124,17 +124,16 @@ def _discover_local(appctx) -> list[RunningModel]:
         except TTError as exc:
             last_error = exc
     if not served:
-        from ..backends.bio import serving
+        from ..modelhub import toolmodels
 
-        controllers = serving.all_running(appctx.paths)
-        if controllers:
-            # Something *is* being served, which is why "serve one" would be the
-            # wrong advice: say what it is, and that no client here can use it.
-            raise serving.not_openai_error(
-                controllers,
-                "There is no server here for a client to connect to.",
-                wanted="every `tt launch` client",
-            ) from last_error
+        # Something may be being served all the same, which is why "serve one"
+        # would be the wrong advice: the tool says what it is, and that no client
+        # here can use it.
+        toolmodels.refuse_non_openai(
+            appctx,
+            "There is no server here for a client to connect to.",
+            wanted="every `tt launch` client",
+        )
         raise last_error
     return served
 

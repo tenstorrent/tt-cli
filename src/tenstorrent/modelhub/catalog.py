@@ -171,7 +171,7 @@ def scan_hf_cache(cache_dir: Path | None = None) -> dict[str, int]:
     """repo_id → size on disk, for models present in a HuggingFace cache.
 
     `cache_dir` names one other than the ordinary one — tt-bio puts its hub cache
-    under `$TT_BIO_CACHE` (see `backends/bio/catalogue.hf_cache`).
+    under `$TT_BIO_CACHE`.
     """
     from huggingface_hub import scan_cache_dir
     from huggingface_hub.errors import CacheNotFound
@@ -190,7 +190,7 @@ def scan_hf_cache(cache_dir: Path | None = None) -> dict[str, int]:
 # The order `backends` is reported in, which is also the order `tt serve` prefers
 # with no path flag: tt-inference-server first, then studio. "tt-bio" is last and
 # is never a serving path — `tt serve` refuses it and says which `tt bio` command
-# runs the model instead (backends/bio/catalogue.py).
+# runs the model instead (modelhub/toolmodels.py).
 BACKEND_ORDER = ("inference-server", "studio", "tt-bio")
 
 
@@ -204,22 +204,6 @@ def merge_backends(*groups: Sequence[str]) -> list[str]:
                 seen.append(backend)
     rank = {name: i for i, name in enumerate(BACKEND_ORDER)}
     return sorted(seen, key=lambda b: (rank.get(b, len(rank)), seen.index(b)))
-
-
-def _on_disk() -> dict[str, int]:
-    """repo_id → size on disk, over every cache tt knows how to read.
-
-    The Hugging Face cache, corrected for the tt-bio models: some of their
-    weights live in tt-bio's own cache root rather than this one, most of them
-    need more than the repo their entry names, and `$TT_BIO_CACHE` moves the hub
-    cache tt-bio reads out from under this scan entirely
-    (`backends/bio/catalogue.resolved`).
-    """
-    from ..backends.bio.catalogue import hf_cache, resolved
-
-    sizes = scan_hf_cache()
-    elsewhere = hf_cache()
-    return resolved(sizes, scan_hf_cache(elsewhere) if elsewhere is not None else None)
 
 
 def unknown_model_error(name: str, origin: str) -> TTError:
@@ -239,19 +223,26 @@ class ModelCatalog:
         # can override the released spec's entry of the same name. tt-model
         # bundles are kept out of this list on purpose — see modelhub/bundles.py.
         if sources is None:
-            from ..backends.bio.catalogue import BioModelsSource
             from .studio import StudioModelsSource
+            from .toolmodels import ToolModelsSource
 
             # tt-bio last: its models share no name with the served catalogue, so
             # the order only decides where a future collision would land, and the
             # entry that can actually be served should win it.
             support = ModelSupportSource()
-            sources = [StudioModelsSource(support), support, BioModelsSource()]
+            sources = [StudioModelsSource(support), support, ToolModelsSource()]
         self.sources: list[CatalogSource] = list(sources)
         self.origin = " + ".join(s.origin for s in self.sources)
 
     def list(self, *, cached_sizes: dict[str, int] | None = None) -> list[ModelInfo]:
-        cached_sizes = cached_sizes if cached_sizes is not None else _on_disk()
+        if cached_sizes is None:
+            cached_sizes = scan_hf_cache()
+            # A source that keeps weights where that scan does not look, or that
+            # needs more than one repo per model, corrects it for its own models.
+            for source in self.sources:
+                correct = getattr(source, "on_disk", None)
+                if correct is not None:
+                    cached_sizes = correct(cached_sizes)
         merged: dict[str, ModelInfo] = {}
         for source in self.sources:
             for entry in source.entries():
