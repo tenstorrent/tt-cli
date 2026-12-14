@@ -118,8 +118,9 @@ def handle_tt_errors(fn: F) -> F:
                     return result
                 except TTError as err:
                     event.record_error(err)
-                    output = appctx.output if appctx is not None else OutputManager()
-                    render_error(err, output)
+                    if not err.shown:
+                        output = appctx.output if appctx is not None else OutputManager()
+                        render_error(err, output)
                     raise typer.Exit(int(err.exit_code)) from err
                 except typer.Exit as exit_exc:
                     event.set_exit_code(getattr(exit_exc, "exit_code", 0) or 0)
@@ -267,6 +268,10 @@ def _register_commands() -> None:
     app.add_typer(config_app, name="config", rich_help_panel=PANEL_CONFIG)
     app.add_typer(report_app, name="report", rich_help_panel=PANEL_TROUBLESHOOTING)
     app.add_typer(self_app, name="self", rich_help_panel=PANEL_SOFTWARE)
+    # For the tools tt starts, not for people (commands/host.py).
+    from .commands.host import host_app
+
+    app.add_typer(host_app, name="host", hidden=True)
 
     # Muscle-memory alias for tt-smi users: `tt smi` == `tt device top`.
     from .commands.device import top

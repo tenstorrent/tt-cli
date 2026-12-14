@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Fake `tt-cli-bio` for tests: records how tt started it, and answers the three
+questions tt asks it (`--version`, `host models`, `host served`).
+
+  FAKE_TT_CLI_BIO_LOG      append {"argv", "host", "result"} here, one JSON per line
+  FAKE_TT_CLI_BIO_EXIT     exit status of any other command (default 0)
+  FAKE_TT_CLI_BIO_REASON   leave this reason slug where tt asked for a failure's
+  FAKE_TT_CLI_BIO_MODELS   a file to print for `host models` (default: tt's snapshot)
+  FAKE_TT_CLI_BIO_SERVED   a file to print for `host served` (default: no rows)
+  FAKE_TT_CLI_BIO_SAYS     printed on stdout by any other command
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+SNAPSHOT = Path(__file__).resolve().parents[3] / "src/tenstorrent/modelhub/bio_models.json"
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    host = os.environ.get("TT_CLI_BIO_HOST")
+    log = os.environ.get("FAKE_TT_CLI_BIO_LOG")
+    if log:
+        with open(log, "a") as fh:
+            record = {
+                "argv": args,
+                "host": json.loads(host) if host else None,
+                "result": bool(os.environ.get("TT_CLI_BIO_RESULT")),
+            }
+            fh.write(json.dumps(record) + "\n")
+    if args == ["--version"]:
+        print("tt-cli-bio 0.0.0 (fake)")
+        return 0
+    if args[:2] == ["host", "models"]:
+        given = os.environ.get("FAKE_TT_CLI_BIO_MODELS")
+        print(Path(given).read_text() if given else SNAPSHOT.read_text())
+        return 0
+    if args[:2] == ["host", "served"]:
+        given = os.environ.get("FAKE_TT_CLI_BIO_SERVED")
+        print(Path(given).read_text() if given else json.dumps({"rows": []}))
+        return 0
+    print(os.environ.get("FAKE_TT_CLI_BIO_SAYS", "fake tt-cli-bio ran"))
+    code = int(os.environ.get("FAKE_TT_CLI_BIO_EXIT", "0"))
+    reason = os.environ.get("FAKE_TT_CLI_BIO_REASON")
+    result = os.environ.get("TT_CLI_BIO_RESULT")
+    if reason and result:
+        Path(result).write_text(json.dumps({"reason": reason, "exit_code": code}))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

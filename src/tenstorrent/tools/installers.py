@@ -61,6 +61,30 @@ def find_uv_bin() -> str:
     )
 
 
+def source_env_for(tool_name: str) -> str:
+    return "TT_TOOL_SOURCE_" + tool_name.upper().replace("-", "_")
+
+
+def host_requirement() -> str:
+    """This tt, as something uv can install beside a tool that uses it as a
+    library: the checkout it runs from when it was installed from one, else its
+    released version. Either way the tool gets the code of the tt that starts it."""
+    import json
+    from importlib import metadata
+    from urllib.parse import unquote, urlparse
+
+    from .. import __version__
+
+    try:
+        direct = metadata.distribution("tenstorrent").read_text("direct_url.json")
+        url = json.loads(direct)["url"] if direct else ""
+    except (metadata.PackageNotFoundError, ValueError, KeyError):
+        url = ""
+    if url.startswith("file://"):
+        return unquote(urlparse(url).path)
+    return f"tenstorrent=={__version__}"
+
+
 class UvToolInstaller:
     def __init__(
         self,
@@ -80,7 +104,14 @@ class UvToolInstaller:
         """What uv installs: a pinned PyPI version, or a PEP 508 direct reference
         when the tool declares a `repo` (not on PyPI yet — golden_version is then
         the git ref). Publishing such a tool later is a supplement edit: drop
-        `repo` and set golden_version to the released version."""
+        `repo` and set golden_version to the released version.
+
+        `TT_TOOL_SOURCE_<TOOL>` replaces it with anything uv can install (a
+        checkout's path, another git URL), for working on a tool before a pin
+        names it. What is recorded as installed is still the pin."""
+        source = os.environ.get(source_env_for(spec.name))
+        if source:
+            return source
         if spec.repo:
             return f"{spec.package} @ git+{spec.repo}@{spec.golden_version}"
         return f"{spec.package}=={spec.golden_version}"
@@ -101,6 +132,8 @@ class UvToolInstaller:
         # interpreter with everything on it.
         for dep in spec.deps:
             argv += ["--with", dep]
+        if spec.host_library:
+            argv += ["--with", host_requirement()]
         if spec.python:
             argv += ["--python", spec.python]
         if offline:
