@@ -44,7 +44,7 @@ _KIND_TAGS = {
     "self-contained": "self-contained",
     "thin": "thin",
 }
-_ENGINE_TAGS = ("vllm-plugin", "vllm", "tt-dit-server")
+_ENGINE_TAGS = ("vllm-plugin", "vllm", "tt-dit-server", "cohost")
 _ENGINE_SUFFIXES = ("-server", "-plugin")
 
 
@@ -218,18 +218,43 @@ def installed_bundles() -> dict[str, dict]:
     }
 
 
+def installed_repo_named(name: str) -> str | None:
+    """The installed bundle whose manifest is called `name` (the name tt-model
+    labels its containers with), or None."""
+    for key, entry in installed_bundles().items():
+        repo = str(entry.get("repo_id") or key)
+        manifest = _manifest_for(repo, entry) or {}
+        if str(manifest.get("name") or "").lower() == name.lower():
+            return repo
+    return None
+
+
 def installed_bundle_ids() -> set[str]:
     """Repo ids tt-model records as installed locally; empty if it never ran."""
     return set(installed_bundles())
 
 
+def install_root(entry: dict) -> Path | None:
+    """Where tt-model installed a thin bundle (its copy of the snapshot), or None."""
+    root = entry.get("install_dir") or entry.get("bundle_path")
+    if root:
+        return Path(str(root))
+    run_script = entry.get("run_script")
+    return Path(str(run_script)).parent if run_script else None
+
+
 def _manifest_for(repo_id: str, entry: dict) -> dict | None:
-    """A pulled bundle's manifest. The index records its path; fall back to the
-    conventional location for an older entry that does not."""
-    candidates = []
+    """A pulled bundle's manifest, or a local package's by its own path. The
+    index records its path for a container package; a thin install holds a
+    copy of it. Fall back to the conventional location for an older entry that
+    records neither."""
+    candidates = [Path(repo_id).expanduser()] if is_manifest_path(repo_id) else []
     recorded = entry.get("manifest")
     if recorded:
         candidates.append(Path(str(recorded)))
+    root = install_root(entry)
+    if root is not None:
+        candidates.append(root / MANIFEST_NAME)
     candidates.append(
         _cache_root() / "pulled" / repo_id.replace("/", "__") / "tt_kernel_manifest.json"
     )
@@ -242,15 +267,28 @@ def _manifest_for(repo_id: str, entry: dict) -> dict | None:
 
 
 def engine_for(repo_id: str, entry: dict) -> str | None:
-    """The server a pulled bundle runs, from its manifest's container.kind.
+    """The server a pulled bundle runs.
 
     Bundles are NOT all vLLM — an LLM package is "vllm-plugin", a diffusion one
     "tt-dit-server" — so this is read rather than assumed."""
-    manifest = _manifest_for(repo_id, entry) or {}
-    container = manifest.get("container")
-    if isinstance(container, dict) and container.get("kind"):
-        return str(container["kind"])
+    return engine_of(_manifest_for(repo_id, entry))
+
+
+def engine_of(manifest: dict | None) -> str | None:
+    """A manifest's engine: a container's `container.kind`, a thin bundle's `deps.kind`."""
+    for section in ("container", "deps"):
+        kind = ((manifest or {}).get(section) or {}).get("kind")
+        if kind:
+            return str(kind)
     return None
+
+
+def kind_of(manifest: dict | None) -> str | None:
+    """"container" (v5.1) or "thin" (v6), as the Hub tags name them."""
+    manifest = manifest or {}
+    if manifest.get("container"):
+        return "container"
+    return "thin" if manifest.get("deps") else None
 
 
 def weights_repo_for(repo_id: str, entry: dict) -> str | None:
@@ -259,8 +297,18 @@ def weights_repo_for(repo_id: str, entry: dict) -> str | None:
     A bundle ships no weights, only a reference, so this is the join between a
     bundle and the shared HF cache. The index records the manifest path; fall back
     to the conventional location for an older entry that does not."""
-    manifest = _manifest_for(repo_id, entry) or {}
-    weights = manifest.get("weights")
+    return _weights_repo_of(_manifest_for(repo_id, entry))
+
+
+def weights_repo(repo_id: str) -> str | None:
+    """The HF weights repo a bundle points at: from its pulled manifest, else the Hub's."""
+    entry = installed_bundles().get(repo_id.lower())
+    manifest = _manifest_for(repo_id, entry) if entry is not None else hub_manifest(repo_id)
+    return _weights_repo_of(manifest)
+
+
+def _weights_repo_of(manifest: dict | None) -> str | None:
+    weights = (manifest or {}).get("weights")
     if isinstance(weights, dict):
         # tt-model serializes the field name (repo_id); "repo" is its JSON alias.
         found = weights.get("repo_id") or weights.get("repo")
@@ -282,6 +330,9 @@ def _hardware_from_manifest(manifest: dict) -> list[str]:
         hw = profile.get("hardware") or profile.get("mesh_device") or default_hw
         if hw:
             found.add(str(hw).strip().lower())
+    topology = (manifest.get("mesh") or {}).get("topology")  # a thin bundle's one board
+    if topology:
+        found.add(str(topology).strip().lower())
     return sorted(found)
 
 
@@ -289,6 +340,17 @@ def hardware_for(repo_id: str, entry: dict) -> list[str]:
     """Board/mesh targets a *pulled* bundle's manifest declares. [] when there is
     no manifest to read, same as engine_for/weights_repo_for."""
     return _hardware_from_manifest(_manifest_for(repo_id, entry) or {})
+
+
+def hub_manifest(repo_id: str) -> dict | None:
+    """A bundle's manifest fetched from the Hub, or None on any failure."""
+    try:
+        from huggingface_hub import hf_hub_download
+
+        manifest = json.loads(Path(hf_hub_download(repo_id, MANIFEST_NAME)).read_text())
+    except Exception:  # noqa: BLE001 — network/404/auth/malformed all mean "unknown"
+        return None
+    return manifest if isinstance(manifest, dict) else None
 
 
 def hardware_from_hub_manifest(repo_id: str) -> list[str]:
@@ -302,13 +364,7 @@ def hardware_from_hub_manifest(repo_id: str) -> list[str]:
     by the listing as a whole. [] on any failure (network, 404, private,
     malformed manifest): the tag gap this covers is rare enough that a silent
     miss is the right default, same as is_bundle_repo's None-means-unknown."""
-    try:
-        from huggingface_hub import hf_hub_download
-
-        manifest = json.loads(Path(hf_hub_download(repo_id, MANIFEST_NAME)).read_text())
-    except Exception:  # noqa: BLE001 — network/404/auth/malformed all mean "no data"
-        return []
-    return _hardware_from_manifest(manifest)
+    return _hardware_from_manifest(hub_manifest(repo_id) or {})
 
 
 def serve_details(repo_id: str) -> dict | None:
@@ -323,7 +379,8 @@ def serve_details(repo_id: str) -> dict | None:
     tt-model owns these values and applies them itself; tt neither passes nor
     overrides them, so this is reporting, not configuration.
     """
-    entry = installed_bundles().get(repo_id.lower())
+    # A local package is not in the index; its manifest is at the path itself.
+    entry = {} if is_manifest_path(repo_id) else installed_bundles().get(repo_id.lower())
     if entry is None:
         return None
     manifest = _manifest_for(repo_id, entry)
@@ -331,24 +388,28 @@ def serve_details(repo_id: str) -> dict | None:
         return {}  # installed, but nothing on disk to read
     container = manifest.get("container") or {}
     serve = container.get("serve") or {}
-    capabilities = serve.get("capabilities") or {}
+    resources = manifest.get("resources") or {}  # a thin bundle's launch settings
+    capabilities = serve.get("capabilities") or manifest.get("capabilities") or {}
     image = container.get("image") or {}
     profiles = [
         str(p.get("name"))
         for p in (container.get("serve_profiles") or [])
         if isinstance(p, dict) and p.get("name")
     ]
+    if not profiles and manifest.get("deps"):
+        profiles = ["default"]  # a thin bundle has one launch config
     return {
-        "engine": container.get("kind"),
+        "engine": engine_of(manifest),
         "image": image.get("tag") or image.get("repository"),
         "arch": manifest.get("arch"),
         "device_count": manifest.get("device_count"),
-        "hardware": serve.get("hardware") or serve.get("mesh_device"),
+        "hardware": serve.get("hardware") or serve.get("mesh_device")
+        or (manifest.get("mesh") or {}).get("topology"),
         "tool_call_parser": capabilities.get("tool_parser"),
         "reasoning_parser": capabilities.get("reasoning_parser"),
         "tt_config": (serve.get("additional_config") or {}).get("tt"),
         "port": serve.get("port"),
-        "max_model_len": serve.get("max_model_len"),
+        "max_model_len": serve.get("max_model_len") or resources.get("max_model_len"),
         "tt_metal_version": manifest.get("tt_metal_version"),
         "weights_repo": weights_repo_for(repo_id, entry),
         "profiles": profiles,
@@ -356,6 +417,25 @@ def serve_details(repo_id: str) -> dict | None:
         # only profile is it (container_manifest.resolved_default, mirrored).
         "default_profile": container.get("default_profile")
         or (profiles[0] if profiles else None),
+        # A cohost group: one port per member, from the serve port, then the
+        # status endpoint on the port after the last.
+        **_cohost_ports(container),
+    }
+
+
+def _cohost_ports(container: dict) -> dict:
+    """members [{name, kind, port_offset}] and status_offset of a cohost
+    container, as offsets from its serve port; empty for any other kind."""
+    if container.get("kind") != "cohost":
+        return {"members": [], "status_offset": None}
+    members = [
+        {"name": str(m.get("name")), "kind": m.get("kind"), "port_offset": int(m.get("port_offset") or 0)}
+        for m in ((container.get("runtime") or {}).get("members") or [])
+        if isinstance(m, dict) and m.get("name")
+    ]
+    return {
+        "members": members,
+        "status_offset": max((m["port_offset"] for m in members), default=-1) + 1,
     }
 
 
@@ -380,6 +460,18 @@ def _classify(tags: list[str]) -> tuple[str | None, str | None, list[str], list[
 MANIFEST_NAME = "tt_kernel_manifest.json"  # tt-model's on-disk contract, unrenamed
 
 
+def is_manifest_path(name: str) -> bool:
+    """Whether `name` is a path to a package's own manifest on this machine.
+
+    tt-model serves, stops and shows the logs of a package by that path as well as
+    by its Hub id; it is how an author runs a build before it is published. Only
+    an existing file with the manifest's name counts, so any other path keeps the
+    catalog's "unknown model" error.
+    """
+    path = Path(name).expanduser()
+    return path.name == MANIFEST_NAME and path.is_file()
+
+
 def is_bundle_repo(repo_id: str) -> bool | None:
     """Whether a Hub repo is a tt-model bundle rather than a plain weights repo.
 
@@ -395,6 +487,28 @@ def is_bundle_repo(repo_id: str) -> bool | None:
         return bool(file_exists(repo_id, MANIFEST_NAME))
     except Exception:  # noqa: BLE001 — 404/auth/network all mean "unknown", not "no"
         return None
+
+
+def is_thin(repo_id: str, *, offline: bool = False) -> bool:
+    """Whether a bundle is a v6 thin bundle, which tt serves on the host rather
+    than in a container.
+
+    Read from the pulled manifest, else the Hub's. Unknown is False, which keeps
+    the container path."""
+    entry = installed_bundles().get(repo_id.lower())
+    if entry is not None:
+        return is_thin_entry(repo_id, entry)
+    return not offline and _is_thin_manifest(hub_manifest(repo_id))
+
+
+def is_thin_entry(repo_id: str, entry: dict) -> bool:
+    """Whether an install-index entry is a v6 thin bundle."""
+    return _is_thin_manifest(_manifest_for(repo_id, entry))
+
+
+def _is_thin_manifest(manifest: dict | None) -> bool:
+    # tt-model's Manifest.is_thin: only schema 6 carries a `deps` block.
+    return bool((manifest or {}).get("deps"))
 
 
 def _weights_state(
@@ -427,7 +541,8 @@ def local_bundles(config: ConfigStore | None = None) -> list[BundleInfo]:
             BundleInfo(
                 name=repo_id,
                 source="local",
-                kind="container" if entry.get("container") else None,
+                kind="container" if entry.get("container")
+                else ("thin" if is_thin_entry(repo_id, entry) else None),
                 engine=engine_for(repo_id, entry),
                 arch=[arch] if arch else [],
                 hardware=hardware_for(repo_id, entry),

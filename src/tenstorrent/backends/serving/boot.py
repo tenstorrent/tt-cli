@@ -20,16 +20,18 @@ directory.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import os
 import re
 import selectors
+import signal
 import socket
 import subprocess
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Sequence
@@ -42,6 +44,7 @@ from ...tools.runlog import open_secure_file
 from ...tools.runner import LineSplitter, Runner
 from ...ui.cards import interrupted_panel, ready_panel
 from ...ui.format import fmt_bytes, fmt_duration
+from . import readiness
 from .preparation import Preparation
 from .progress import Checklist, PhaseTracker, WeightsProgress, phases_for
 
@@ -77,10 +80,15 @@ class BootResult:
     follow the boot at all — a failure raises instead."""
 
     ready: bool
-    endpoint: str
+    #: the OpenAI /v1 base; None for a co-host group with no vLLM member
+    endpoint: str | None
     container: str | None
     raw_log: Path
     elapsed: float
+    #: how readiness was judged, when not by /v1/models (readiness.py)
+    check: readiness.ReadyCheck | None = None
+    #: a co-host group's members, as its status endpoint reports them
+    members: dict[str, readiness.CohostMember] = field(default_factory=dict)
 
 
 def report_watched(
@@ -114,31 +122,61 @@ def report_watched(
             "`tt model ps` shows what is up."
         )
         return 0
-    output.emit(
-        {
-            "model": name,
-            "backend": backend,
-            "endpoint": result.endpoint,
-            "container": result.container,
-            "log": str(result.raw_log),
-            "ready_seconds": round(result.elapsed, 1),
-            "timings": ui.timings.to_dict(),
-        },
-        renderer=_ready_card,
-    )
+    payload = {
+        "model": name,
+        "backend": backend,
+        "endpoint": result.endpoint,
+        "container": result.container,
+        "log": str(result.raw_log),
+        "ready_seconds": round(result.elapsed, 1),
+        "timings": ui.timings.to_dict(),
+    }
+    check = result.check
+    if check is not None and check.how == readiness.COHOST:
+        payload |= {
+            "ready_by": check.how,
+            "members": [
+                {
+                    "name": member,
+                    "kind": info.kind,
+                    "url": f"http://127.0.0.1:{info.port}" if info.port else None,
+                }
+                for member, info in result.members.items()
+            ],
+            "status": check.url,
+        }
+    elif check is not None and check.how == readiness.HEALTH:
+        payload |= {"ready_by": check.how, "health": check.url}
+    output.emit(payload, renderer=_ready_card)
     return 0
 
 
 def _ready_card(data: dict):
-    """The end-of-serve card: where the server is, and what to do with it next."""
+    """The end-of-serve card: where the server is, and what to do with it next.
+    A co-host group lists its members and status endpoint (and `tt launch` when
+    a member speaks the OpenAI API), and a server without the OpenAI API its
+    health URL, instead of the OpenAI client rows."""
     name = data["model"]
-    return ready_panel(
-        f"{name} ready",
-        [
+    ready_by = data.get("ready_by")
+    if ready_by == readiness.COHOST:
+        rows = [(m["name"], m["url"] or "—") for m in data["members"]]
+        rows.append(("status", f"curl {data['status']}"))
+        if data["endpoint"]:
+            rows.append(("chat", "tt launch"))
+    elif ready_by == readiness.HEALTH:
+        rows = [
+            ("endpoint", data["health"].removesuffix("/health")),
+            ("health", f"curl {data['health']}"),
+        ]
+    else:
+        rows = [
             ("endpoint", data["endpoint"]),
             ("models", f"curl {data['endpoint']}/models"),
             ("chat", "tt launch"),
-        ],
+        ]
+    return ready_panel(
+        f"{name} ready",
+        rows,
         footer_lines=[
             f"[muted]Ready in {fmt_duration(data['ready_seconds'])} · via {data['backend']}[/muted]",
             f"[muted]Logs · tt model logs {name} --follow[/muted]",
@@ -175,6 +213,133 @@ def raw_log_path(logs_dir: Path, model_name: str) -> Path:
     """Where this serve's full output is teed, one file per run."""
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     return logs_dir / f"serve-{model_name}-{stamp}.log"
+
+
+def newest_raw_log(logs_dir: Path, model_name: str) -> Path | None:
+    """The latest raw_log_path() written for `model_name`, or None."""
+    pattern = re.compile(rf"serve-{re.escape(model_name)}-\d{{8}}-\d{{6}}\.log")
+    logs = [p for p in logs_dir.glob(f"serve-{model_name}-*.log") if pattern.fullmatch(p.name)]
+    return max(logs, key=lambda p: p.stat().st_mtime, default=None)
+
+
+def start_detached(
+    runner: Runner, argv: Sequence[str], *, env: dict[str, str], raw_log: Path, tool: str
+) -> subprocess.Popen:
+    """Start a serve that outlives tt, its output going straight to `raw_log`."""
+    with open_secure_file(raw_log, "wb") as sink:
+        return runner.popen_detached(argv, log=sink, env=env, tool=tool)
+
+
+#: The line tt-model prints as a self-contained bundle hands over to its run.sh.
+_SERVER_START_RE = re.compile(r"^\[vLLM self-contained: ")
+#: Engine rows that download weights; their bytes land in the host cache.
+_FETCH_KEYS = ("fetch", "fetch_late")
+
+
+def watch_detached_serve(
+    *,
+    runner: Runner,
+    output: OutputManager,
+    prepare: Preparation,
+    argv: Sequence[str],
+    env: dict[str, str],
+    tool: str,
+    model_name: str,
+    engines: Sequence[str],
+    port: int,
+    raw_log: Path,
+    weights: WeightsProgress | None = None,
+    weights_repo: str | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> BootResult:
+    """Start a bare-metal serve in the background and follow its log file to ready.
+
+    The server writes the log itself, so it keeps running after tt exits. The
+    preparation drives the checklist until the engine's own log takes over. A
+    weights download the server makes itself is measured in the host cache, as
+    bytes, like any other.
+    """
+    if not port_is_free(port):
+        raise TTError(
+            f"{model_name} could not start: port {port} is already taken.",
+            next_step=f"Serve it elsewhere: `tt serve {model_name} --port <other>`.",
+            exit_code=ExitCode.TOOL_FAILED,
+        )
+    started = time.monotonic()
+    deadline = started + ready_timeout_s()
+    base_url = f"http://127.0.0.1:{port}/v1"
+    engine = PhaseTracker(phases_for(engines))
+    proc = start_detached(runner, argv, env=env, raw_log=raw_log, tool=tool)
+    lines = LineSplitter()
+    serving = fatal = False
+    next_probe = next_weigh = 0.0
+    weighed = 0  # bytes of the server's own weights download seen so far
+
+    def fetching() -> bool:
+        phase = engine.current
+        return weights is not None and phase is not None and phase.key in _FETCH_KEYS
+
+    with open(raw_log, "rb") as log, Checklist(output) as view:
+        view.plan([*prepare.planned, *_boot_steps(engines)])
+        view.begin(prepare.label, placeholder=True)
+
+        def read() -> bool:
+            nonlocal serving, fatal, weighed
+            chunk = log.read(_CHUNK * _MAX_CHUNKS_PER_PASS)
+            for line in lines.feed(chunk):
+                output.raw(line)
+                prepared = prepare.feed(line)
+                was_fetching = fetching()
+                booted = engine.feed(line)
+                if was_fetching or fetching():
+                    # Its own bar counts files; the bytes are measured instead.
+                    booted = [
+                        dataclasses.replace(e, detail=fmt_bytes(weighed))
+                        if e.kind == "done" and weighed else e
+                        for e in booted if e.kind != "progress"
+                    ]
+                if not serving and (booted or _SERVER_START_RE.match(line)):
+                    serving = True
+                    _apply(view, prepare.finish())
+                _apply(view, booted if serving else prepared)
+                fatal = fatal or bool(_FATAL_RE.search(line))
+            return bool(chunk)
+
+        def fail(exited: bool) -> TTError:
+            read()
+            view.fail(detail=fmt_bytes(weighed) if fetching() and weighed else None)
+            return _boot_error(
+                model_name,
+                engine if serving and engine.evidence() else prepare,
+                raw_log=raw_log,
+                exited=exited,
+                deadline_s=int(deadline - started),
+                verbose=output.verbose,
+                diagnosis=getattr(prepare, "diagnosis", None),
+            )
+
+        while True:
+            if not read():
+                sleep(_TAIL_POLL_S)
+            if proc.poll() is not None:
+                raise fail(exited=True)
+            if fatal:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGTERM)
+                raise fail(exited=True)
+            now = time.monotonic()
+            if fetching() and now >= next_weigh:
+                next_weigh = now + _WEIGH_INTERVAL_S
+                weights.track(weights_repo)
+                weighed = _show_weights(view, weights) or weighed
+            if now >= next_probe:
+                next_probe = now + _PROBE_INTERVAL_S
+                if discovery.probe(base_url, timeout_s=_PROBE_TIMEOUT_S) and _healthy(base_url):
+                    _apply(view, engine.finish() if serving else prepare.finish())
+                    view.instant(READY_ROW)
+                    return BootResult(True, base_url, None, raw_log, now - started)
+            if now >= deadline:
+                raise fail(exited=False)
 
 
 def watch_serve(
@@ -252,8 +417,16 @@ def watch_serve(
                 diagnosis=getattr(prepare, "diagnosis", None),
             )
 
+    check, members = _ready_detail(runner, runtime, str(prepare.container))
+    if check is not None and check.how == readiness.COHOST:
+        # The lowest port a group publishes is its first member's, often a plain
+        # HTTP app; the OpenAI endpoint is a vLLM member's, and an app-only group
+        # has none.
+        chat = next((m.port for m in members.values() if m.chat), None)
+        base_url = f"http://127.0.0.1:{chat}/v1" if chat else None
     return BootResult(
-        True, base_url, prepare.container, raw_log, time.monotonic() - started
+        True, base_url, prepare.container, raw_log, time.monotonic() - started,
+        check=check, members=members,
     )
 
 
@@ -286,6 +459,9 @@ def _watch(
     state: dict[str, object] = {
         "logs": None, "gone": False, "fatal": False, "next_look": 0.0, "next_weigh": 0.0,
         "fetching": None, "hf_home": None,
+        # The container's labels, read once it exists: they say which test of
+        # readiness applies (readiness.py), so nothing is probed before them.
+        "labels": None,
     }
 
     def pump_backend(chunk: bytes) -> None:
@@ -320,6 +496,7 @@ def _watch(
         )
         if exists.returncode != 0:
             return
+        state["labels"] = _labels(runner, runtime, str(prepare.container))
         if prepare.endpoint_port is None:
             prepare.endpoint_port = min(
                 _inspect_ports(runner, runtime, str(prepare.container))[1], default=None
@@ -381,16 +558,7 @@ def _watch(
         if prepare.weights_repo is None or now < state["next_weigh"]:
             return
         state["next_weigh"] = now + _WEIGH_INTERVAL_S
-        sample = weights.sample()
-        if sample is None:
-            return
-        done, total = sample
-        if total > 0:
-            view.progress(done, total, is_bytes=True)
-        elif done:
-            # No total from the Hub: say what has landed rather than guess at a
-            # percentage of something we do not know.
-            view.detail(fmt_bytes(done))
+        _show_weights(view, weights)
 
     def show_container_weights() -> None:
         """What has landed of a download the container makes itself, measured
@@ -497,14 +665,13 @@ def _watch(
             if drained and proc.returncode != 0 and ready_at is None:
                 return finish("failed")
 
-            if ready_at is None and prepare.container and now >= next_probe:
+            if (
+                ready_at is None and prepare.container and state["labels"] is not None
+                and now >= next_probe
+            ):
                 next_probe = now + _PROBE_INTERVAL_S
-                base_url = endpoint_for(prepare, port)
-                answers = discovery.probe(base_url, timeout_s=_PROBE_TIMEOUT_S)
-                if not answers and "media" in (prepare.engines() or engines):
-                    # Older media-server images serve no /v1/models.
-                    answers = _media_ready(base_url)
-                if answers and _healthy(base_url) and _serves_on(runner, runtime, str(prepare.container), prepare.endpoint_port or port):
+                media = "media" in (prepare.engines() or engines)
+                if _answering(runner, runtime, prepare, port, state["labels"], media=media):
                     # Not returned yet unless the backend is done: it may poll
                     # the same endpoint and be about to exit on its own, and
                     # cutting its pipe mid-write would break a serve that has
@@ -529,6 +696,61 @@ def _watch(
             _release(logs)
             logs.terminate()
         _release(proc)
+
+
+def _answering(
+    runner: Runner, runtime: str, prepare: Preparation, port: int, labels: dict,
+    *, media: bool = False,
+) -> bool:
+    """Whether this serve's server is ready, by the test its kind calls for, and
+    is this container's rather than a neighbour's on the same port."""
+    container = str(prepare.container)
+    if readiness.how(labels) != readiness.OPENAI:
+        # A co-host group or a server without the OpenAI API (readiness.py),
+        # asked on a port this container publishes.
+        running, ports = _inspect_ports(runner, runtime, container)
+        check = readiness.ready_check(labels, ports)
+        return running and check is not None and readiness.answers(
+            check, timeout_s=_PROBE_TIMEOUT_S
+        )
+    base_url = endpoint_for(prepare, port)
+    answers = discovery.probe(base_url, timeout_s=_PROBE_TIMEOUT_S)
+    if not answers and media:
+        # Older media-server images serve no /v1/models.
+        answers = _media_ready(base_url)
+    return bool(
+        answers
+        and _healthy(base_url)
+        and _serves_on(runner, runtime, container, prepare.endpoint_port or port)
+    )
+
+
+def _ready_detail(
+    runner: Runner, runtime: str, container: str
+) -> tuple[readiness.ReadyCheck | None, dict[str, readiness.CohostMember]]:
+    """For a ready server judged other than by /v1/models: its check and, for a
+    co-host group, its members (from its status endpoint), for the card."""
+    labels = _labels(runner, runtime, container)
+    if readiness.how(labels) == readiness.OPENAI:
+        return None, {}
+    check = readiness.ready_check(labels, _inspect_ports(runner, runtime, container)[1])
+    if check is None or check.how != readiness.COHOST:
+        return check, {}
+    return check, readiness.cohost_members(check.url, timeout_s=_PROBE_TIMEOUT_S) or {}
+
+
+def _labels(runner: Runner, runtime: str, container: str) -> dict:
+    """The container's labels; empty when docker cannot say (the /v1/models
+    test then applies, as it did before kinds were told apart)."""
+    listed = runner.capture(
+        [runtime, "inspect", "--format", "{{json .Config.Labels}}", container],
+        tool=runtime, check=False,
+    )
+    try:
+        labels = json.loads(listed.stdout or "null") if listed.returncode == 0 else None
+    except ValueError:
+        labels = None
+    return labels if isinstance(labels, dict) else {}
 
 
 def _media_ready(base_url: str) -> bool:
@@ -621,6 +843,21 @@ def _release(proc: subprocess.Popen) -> None:
     proc.poll()
 
 
+def _show_weights(view: Checklist, weights: WeightsProgress) -> int:
+    """Draw what has landed; returns the bytes on disk."""
+    sample = weights.sample()
+    if sample is None:
+        return 0
+    done, total = sample
+    if total > 0:
+        view.progress(done, total, is_bytes=True)
+    elif done:
+        # No total from the Hub: say what has landed rather than guess at a
+        # percentage of something we do not know.
+        view.detail(fmt_bytes(done))
+    return done
+
+
 def _apply(view: Checklist, events) -> None:
     for event in events:
         if event.kind == "start":
@@ -645,6 +882,7 @@ _CONTAINER_FETCH_RE = re.compile(
 )
 _RESET_RE = re.compile(
     r"Try resetting the board|Timed out while waiting for active ethernet core"
+    r"|reset chips first"  # qwen-tt, on chips a tt-metal model left its fabric firmware on
 )
 # A device that will not open: servers stay up after it (the media server,
 # tt-model's image servers answering /health 500), so the log has to say so.
@@ -736,7 +974,7 @@ def _boot_error(
         )
     return TTError(
         f"{model_name} did not report ready within {deadline_s // 60} minutes.",
-        why="The container is still running — a cold boot compiles kernels and can "
+        why="The server is still running — a cold boot compiles kernels and can "
         "simply be slow.",
         next_step=f"Keep watching with `tt model logs {model_name} --follow`, raise the "
         f"bound with {READY_TIMEOUT_ENV}=<seconds>, or stop it with "

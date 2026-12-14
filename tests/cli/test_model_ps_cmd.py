@@ -30,7 +30,7 @@ TT_MODEL_LABELS = {
 CONTRACT_KEYS = {
     "name", "backend", "container", "container_id", "image", "port", "base_url",
     "status", "health", "started_at", "uptime_s", "profile", "served_id",
-    "devices",
+    "devices", "pid",
 }
 
 
@@ -165,6 +165,24 @@ def test_ps_without_container_runtime_is_tool_missing(runner, monkeypatch):
     result = runner.invoke(app, ["model", "ps", "--json"])
     assert result.exit_code == ExitCode.TOOL_MISSING
     assert json.loads(result.output)["error"]["code"] == "TOOL_MISSING"
+
+
+@pytest.mark.fakes_only
+def test_ps_lists_a_thin_bundle_server_without_docker(runner, thin_bundle, monkeypatch):
+    monkeypatch.setattr(
+        "tenstorrent.backends.serving.inference_server.shutil.which", lambda name: None
+    )
+    proc = thin_bundle.serve(port=20009)
+    result = runner.invoke(app, ["model", "ps", "--no-probe", "--json"])
+    assert result.exit_code == 0, result.output
+    [row] = _served(result)["served"]
+    assert set(row) == CONTRACT_KEYS
+    assert (row["name"], row["backend"], row["pid"]) == ("acme/thin", "model-manager", proc.pid)
+    assert (row["container"], row["port"], row["devices"]) == (None, 20009, [0, 1])
+    assert row["base_url"] == "http://127.0.0.1:20009/v1"
+
+    names = runner.invoke(app, ["model", "ps", "--names"])
+    assert names.output.split() == ["acme/thin"]  # so `tt model stop $(tt model ps --names)` stops it
 
 
 @pytest.mark.fakes_only
@@ -315,6 +333,132 @@ def test_ps_probe_marks_a_silent_running_container_starting(runner, fake_docker)
     assert all(r["served_id"] is None for r in rows)
     # probes run in parallel with a short timeout: two dead ports must not add up
     assert elapsed < 4
+
+
+COHOST_LABELS = {
+    "org.tenstorrent.tt-model": "cohost-speech-blackhole",
+    "org.tenstorrent.tt-model.repo": "jashansinghTT/cohost-speech-blackhole",
+    "org.tenstorrent.tt-model.profile": "p150",
+    "tt.model.kind": "cohost",
+    # every co-host group is labelled OpenAI-compatible, whatever its members speak
+    "tt.model.openai_compatible": "true",
+}
+
+
+def _cohost(status_port: int) -> dict:
+    """A co-host group: three member ports, then its status port, the highest."""
+    record = _record(
+        "c0c0c0c0c0c0" + "0" * 52,
+        "tt-model-cohost-speech-blackhole-p150",
+        image="tt-model/cohost-speech:r3",
+        labels=COHOST_LABELS,
+    )
+    record["HostConfig"]["PortBindings"] = {
+        f"{p}/tcp": [{"HostIp": "0.0.0.0", "HostPort": str(p)}]
+        for p in range(status_port - 3, status_port + 1)
+    }
+    return record
+
+
+def _members(**ready: bool) -> dict:
+    return {
+        "mesh_device": "P150",
+        "members": {name: {"kind": "app", "port": 0, "ready": r} for name, r in ready.items()},
+    }
+
+
+@pytest.mark.fakes_only
+def test_ps_cohost_row_is_healthy_when_its_status_reports_every_member_ready(
+    runner, fake_docker, answering
+):
+    set_containers, _ = fake_docker
+    status = answering(_members(whisper=True, s2pro=True, music3=True))
+    set_containers([_cohost(status)])
+    result = runner.invoke(app, ["model", "ps", "--json"])
+    assert result.exit_code == 0, result.output
+    row = _served(result)["served"][0]
+    assert row["health"] == "healthy"
+    assert row["port"] == status - 3  # the first member, as for any row
+
+
+@pytest.mark.fakes_only
+def test_ps_cohost_row_with_a_member_still_loading_is_starting(
+    runner, fake_docker, answering
+):
+    set_containers, _ = fake_docker
+    status = answering(_members(whisper=True, s2pro=False, music3=True))
+    set_containers([_cohost(status)])
+    result = runner.invoke(app, ["model", "ps", "--json"])
+    assert _served(result)["served"][0]["health"] == "starting"
+
+
+@pytest.mark.fakes_only
+def test_ps_non_openai_row_is_healthy_on_health_alone(runner, fake_docker, answering):
+    """A robot policy server answers /health and has no /v1/models."""
+    set_containers, _ = fake_docker
+    port = answering({"status": "ok"})
+    record = _tt_model(port=port)
+    record["Config"]["Labels"] = {
+        **TT_MODEL_LABELS, "tt.model.kind": "container", "tt.model.openai_compatible": "false",
+    }
+    set_containers([record])
+    result = runner.invoke(app, ["model", "ps", "--json"])
+    row = _served(result)["served"][0]
+    assert row["health"] == "healthy"
+    assert row["served_id"] is None
+
+
+@pytest.mark.fakes_only
+def test_ps_non_openai_row_with_a_failing_health_is_starting(runner, fake_docker, answering):
+    set_containers, _ = fake_docker
+    port = answering({"status": "loading"}, status=503)
+    record = _tt_model(port=port)
+    record["Config"]["Labels"] = {**TT_MODEL_LABELS, "tt.model.openai_compatible": "false"}
+    set_containers([record])
+    result = runner.invoke(app, ["model", "ps", "--json"])
+    assert _served(result)["served"][0]["health"] == "starting"
+
+
+# The published speech group r3 as it runs: its image was built FROM the S2 Pro
+# package's, so it inherits that package's `.repo` label.
+R3_LABELS = {**COHOST_LABELS, "org.tenstorrent.tt-model.repo": "jashansinghTT/s2-pro-blackhole"}
+
+
+def _installed(tmp_path, monkeypatch, repo: str, name: str) -> None:
+    """tt-model's index with one pulled bundle whose manifest is named `name`."""
+    root = tmp_path / "xdg" / "tt-model"
+    pulled = root / "pulled" / repo.replace("/", "__")
+    pulled.mkdir(parents=True)
+    (pulled / "tt_kernel_manifest.json").write_text(json.dumps({"name": name}))
+    (root / "installed.json").write_text(json.dumps({repo: {"repo_id": repo}}))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+
+
+def test_ps_names_a_container_with_an_inherited_repo_label_by_its_installed_bundle(
+    runner, fake_docker, tmp_path, monkeypatch
+):
+    """The row name is what `tt model stop` takes; the inherited label names a
+    bundle that is not even installed."""
+    _installed(tmp_path, monkeypatch, "jashansinghTT/cohost-speech-blackhole",
+               "cohost-speech-blackhole")
+    set_containers, _ = fake_docker
+    record = _cohost(free_port())
+    record["Config"]["Labels"] = R3_LABELS
+    set_containers([record])
+    result = runner.invoke(app, ["model", "ps", "--no-probe", "--names"])
+    assert result.output.split() == ["jashansinghTT/cohost-speech-blackhole"]
+
+
+def test_ps_keeps_the_repo_label_when_no_installed_bundle_has_the_containers_name(
+    runner, fake_docker, tmp_path, monkeypatch
+):
+    _installed(tmp_path, monkeypatch, "ns/other", "other")
+    set_containers, _ = fake_docker
+    record = _cohost(free_port())
+    record["Config"]["Labels"] = R3_LABELS
+    set_containers([record])
+    result = runner.invoke(app, ["model", "ps", "--no-probe", "--names"])
+    assert result.output.split() == ["jashansinghTT/s2-pro-blackhole"]
 
 
 @pytest.mark.fakes_only

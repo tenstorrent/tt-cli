@@ -7,6 +7,7 @@ deployments all see each other."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -27,6 +28,21 @@ def all_ids() -> list[int]:
         return sorted(int(p.name) for p in root.iterdir() if p.name.isdigit())
     except OSError:
         return []
+
+
+def held_by_process(pid: int) -> set[int]:
+    """Chips a host process has open, from its /proc fd table."""
+    taken: set[int] = set()
+    try:
+        with os.scandir(f"/proc/{pid}/fd") as fds:
+            for fd in fds:
+                with contextlib.suppress(OSError):
+                    match = _NODE_RE.match(os.readlink(fd.path))
+                    if match:
+                        taken.add(int(match.group(1)))
+    except OSError:
+        pass
+    return taken
 
 
 def claimed(runner: Runner, runtime: str, ids: list[int]) -> set[int] | None:

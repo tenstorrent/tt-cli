@@ -4,6 +4,7 @@
 import json
 import os
 import stat
+import time
 from pathlib import Path
 
 import pytest
@@ -338,7 +339,9 @@ def test_serve_falls_back_to_tt_model_for_a_bundle_id(
     our HF cache root passed through so both paths share one copy of the weights."""
     result = runner.invoke(app, ["serve", "raahemnabeel/qwen3-coder-30b-a3b"])
     assert result.exit_code == 0, result.output
-    assert "not in the model catalog" in result.output
+    assert "is in the community catalog — serving it with tt-model" in result.output
+    # The build that runs, not the golden pin: the suite points TT_TOOL_BIN_TT_MODEL at a fake.
+    assert "(from TT_TOOL_BIN_TT_MODEL)" in " ".join(result.output.split())
     record = json.loads(fake_model_manager.read_text().splitlines()[-1])
     assert record["argv"] == ["--verbose", "serve", "raahemnabeel/qwen3-coder-30b-a3b", "--detach"]
     assert record["hf_home"]  # HF_HOME exported for the child
@@ -394,6 +397,68 @@ def test_serve_offline_makes_tt_model_use_the_local_bundle(
     assert record["argv"] == ["--verbose", "serve", "ns/bundle", "--detach", "--local-only"]
 
 
+@pytest.fixture
+def local_manifest(tmp_path):
+    """A locally built package: its manifest on disk, not on the Hub or in the catalog."""
+    path = tmp_path / "cohost-vision" / "tt_kernel_manifest.json"
+    path.parent.mkdir()
+    path.write_text('{"name": "cohost-vision", "kind": "container"}')
+    return path
+
+
+@pytest.mark.fakes_only
+def test_serve_accepts_a_local_manifest_path_and_passes_device_id(
+    runner, fake_model_manager, local_manifest, isolated_dirs
+):
+    """A package built on this machine is served from its manifest path, and
+    tt-model's own --device-id still passes through to pin it to a chip."""
+    result = runner.invoke(
+        app,
+        ["serve", str(local_manifest), "--device-id", "1", "--port", "21000", "--detach"],
+    )
+    assert result.exit_code == 0, result.output
+    assert _served(fake_model_manager) == [
+        ["serve", str(local_manifest), "--port", "21000", "--detach", "--device-id", "1"]
+    ]
+
+
+@pytest.mark.fakes_only
+def test_serve_a_local_manifest_is_not_checked_against_the_catalog(
+    runner, fake_model_manager, local_manifest, curated_catalog, isolated_dirs
+):
+    """No catalog row can vouch for the author's own build, so there is nothing
+    to warn about or confirm, even without a terminal to ask on."""
+    curated_catalog("ns/other")
+    result = runner.invoke(app, ["serve", str(local_manifest), "--detach"])
+    assert result.exit_code == 0, result.output
+    assert "not a verified community bundle" not in result.output
+    assert "not in the model catalog" not in result.output
+    assert f"local package {local_manifest}" in result.output
+    assert len(_served(fake_model_manager)) == 1
+
+
+@pytest.mark.fakes_only
+def test_serve_watched_local_manifest_names_its_log_after_the_package(
+    runner, fake_model_manager, local_manifest, isolated_dirs
+):
+    result = runner.invoke(app, ["serve", str(local_manifest)])
+    assert result.exit_code == 0, result.output
+    assert f"tt model logs {local_manifest} --follow" in result.output
+    assert sorted((isolated_dirs / "data" / "logs").glob("serve-cohost-vision-*.log"))
+
+
+@pytest.mark.parametrize("name", ["notes.json", "missing/tt_kernel_manifest.json"])
+def test_serve_a_path_that_is_not_a_local_manifest_is_an_unknown_model(
+    runner, tmp_path, isolated_dirs, name
+):
+    """Only an existing tt_kernel_manifest.json is a package; any other path keeps
+    the catalog's error rather than reaching tt-model."""
+    (tmp_path / "notes.json").write_text("{}")
+    result = runner.invoke(app, ["serve", str(tmp_path / name)])
+    assert result.exit_code == ExitCode.USAGE
+    assert "Unknown model" in result.output
+
+
 def test_serve_unknown_name_that_is_not_a_bundle_id_is_usage(runner, isolated_dirs):
     """A catalog typo must keep the catalog's error rather than becoming a Hub 404."""
     result = runner.invoke(app, ["serve", "Llama-3.1-8B-Instrukt"])
@@ -418,6 +483,8 @@ def test_serve_tt_model_warns_that_device_is_not_its_flag(
     result = runner.invoke(app, ["serve", "ns/bundle", "--device", "p300x2"])
     assert result.exit_code == 0, result.output
     assert "--device is a tt-inference-server option" in result.output
+    # what pins a bundle to a chip instead, so the warning is a way forward
+    assert "--device-id" in result.output
     record = json.loads(fake_model_manager.read_text().splitlines()[-1])
     assert "--device" not in record["argv"]
 
@@ -872,6 +939,48 @@ def test_serve_dry_run_reads_a_pulled_bundles_own_manifest(runner, pulled_bundle
     assert bundle["tt_config"] == {"trace_region_size": 50331648}
     assert bundle["weights_repo"] == "acme/demo-weights"
     assert bundle["hardware"] == "p300x2"
+
+
+COHOST_MANIFEST = {
+    "schema_version": "5.1",
+    "name": "cohost-vision",
+    "arch": "blackhole",
+    "device_count": 1,
+    "weights": {"repo_id": "changh95/hamer-weights"},
+    "container": {
+        "kind": "cohost",
+        "image": {"tag": "tt-model/cohost-vision:003ea810f61d"},
+        "runtime": {"members": [
+            {"name": "hamer", "kind": "app", "port_offset": 0},
+            {"name": "gaze", "kind": "app", "port_offset": 1},
+            {"name": "rfdetr", "kind": "app", "port_offset": 2},
+            {"name": "vggt", "kind": "app", "port_offset": 3},
+        ]},
+        "serve": {"port": 20000},
+        "serve_profiles": [{"name": "p150"}],
+    },
+}
+
+
+def test_serve_dry_run_reads_a_local_manifest_and_names_every_members_port(
+    runner, tmp_path, isolated_dirs, monkeypatch
+):
+    """A local package has no index entry, but its manifest is right there: a
+    cohost group's dry run says where each member and the status endpoint will
+    listen."""
+    path = tmp_path / "cohost-vision" / "tt_kernel_manifest.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(COHOST_MANIFEST))
+    result = runner.invoke(app, ["serve", str(path), "--port", "21000", "--dry-run", "--json"])
+    assert result.exit_code == 0, result.output
+    bundle = json.loads(result.stdout)["bundle"]
+    assert bundle["engine"] == "cohost"
+    assert bundle["image"] == "tt-model/cohost-vision:003ea810f61d"
+    assert [m["name"] for m in bundle["members"]] == ["hamer", "gaze", "rfdetr", "vggt"]
+    assert bundle["status_offset"] == 4
+    monkeypatch.setenv("COLUMNS", "200")
+    table = runner.invoke(app, ["serve", str(path), "--port", "21000", "--dry-run"])
+    assert "hamer 21000, gaze 21001, rfdetr 21002, vggt 21003 · status 21004" in table.output
 
 
 def test_serve_dry_run_does_not_fetch_a_manifest_for_an_unpulled_bundle(
@@ -1952,3 +2061,104 @@ def test_serve_refuses_the_whole_board_while_a_chip_is_held(
     result = runner.invoke(app, ["serve", "Llama-3.1-8B-Instruct", "--device", "p300x2"])
     assert result.exit_code == ExitCode.TOOL_FAILED, result.output
     assert "needs the whole board" in result.output
+
+
+@pytest.mark.fakes_only
+def test_serve_counts_the_chips_a_thin_bundle_server_holds(
+    runner, docker_present, fake_server, four_chips, thin_bundle, monkeypatch
+):
+    four_chips()
+    thin_bundle.serve()
+    monkeypatch.setattr(
+        "tenstorrent.backends.serving.chips.held_by_process", lambda pid: {1}
+    )
+    result = runner.invoke(app, ["serve", "Llama-3.1-8B-Instruct", "--device", "p300x2"])
+    assert result.exit_code == ExitCode.TOOL_FAILED, result.output
+    assert "chip(s) 1 are in use" in result.output
+
+
+# -- v6 thin bundles: served on the host, no container ----------------------------------
+def _wait_for_record(log: Path, timeout_s: float = 10.0) -> dict:
+    """The fake tt-model's argv record; a detached serve writes it after tt returns."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if log.exists() and log.read_text().strip():
+            return json.loads(log.read_text().splitlines()[-1])
+        time.sleep(0.05)
+    raise AssertionError("tt-model was never started")
+
+
+@pytest.mark.fakes_only
+def test_serve_thin_bundle_starts_in_the_background_without_docker(
+    runner, fake_model_manager, thin_bundle, isolated_dirs, monkeypatch
+):
+    def no_docker(self):
+        raise TTError("No container runtime found.", exit_code=ExitCode.TOOL_MISSING)
+
+    monkeypatch.setattr(
+        "tenstorrent.backends.serving.model_manager.ModelManagerBackend._docker", no_docker
+    )
+    result = runner.invoke(app, ["serve", thin_bundle.repo_id, "--yes", "--detach", "--port", "20011"])
+    assert result.exit_code == 0, result.output
+    assert "not needed: the bundle runs from its own venv" in result.output
+    shown = " ".join(result.output.split())
+    assert "tt model logs acme/thin --follow" in shown
+    assert "(pid" not in shown  # the launcher's pid is not the server's
+    record = _wait_for_record(fake_model_manager)
+    # No --detach for tt-model: tt itself runs the serve in the background.
+    assert record["argv"] == ["serve", "acme/thin", "--port", "20011"]
+    logs = (isolated_dirs / "data" / "logs").glob("serve-acme--thin-*.log")
+    assert list(logs), "the serve's output has no log file"
+
+
+@pytest.mark.fakes_only
+def test_serve_thin_bundle_follows_a_passthrough_port(
+    runner, fake_model_manager, thin_bundle
+):
+    result = runner.invoke(
+        app,
+        ["serve", thin_bundle.repo_id, "--yes", "--detach", "--port", "20011", "--", "--port", "20012"],
+    )
+    assert result.exit_code == 0, result.output
+    assert "on port 20012" in result.output
+    assert _wait_for_record(fake_model_manager)["argv"][-1] == "20012"
+
+
+@pytest.mark.fakes_only
+def test_serve_unpulled_thin_bundle_is_recognised_from_its_hub_manifest(
+    runner, fake_model_manager, monkeypatch
+):
+    monkeypatch.setattr(
+        "tenstorrent.modelhub.bundles.hub_manifest",
+        lambda repo_id: {"schema_version": "6", "deps": {"python": "3.12"}},
+    )
+    result = runner.invoke(app, ["serve", "ns/thin", "--yes", "--detach", "--port", "20013"])
+    assert result.exit_code == 0, result.output
+    assert "--detach" not in _wait_for_record(fake_model_manager)["argv"]
+
+
+def test_serve_dry_run_previews_a_thin_bundle_without_detach(runner, thin_bundle):
+    result = runner.invoke(app, ["serve", thin_bundle.repo_id, "--dry-run", "--json"])
+    assert result.exit_code == 0, result.output
+    assert "--detach" not in json.loads(result.stdout)["argv"]
+
+
+@pytest.mark.fakes_only
+def test_serve_v5_bundle_keeps_the_container_path(runner, fake_model_manager, thin_bundle):
+    """Only v6 is served on bare metal; anything else goes to tt-model as before."""
+    (thin_bundle.install / "tt_kernel_manifest.json").write_text(json.dumps({"schema_version": "5"}))
+    result = runner.invoke(app, ["serve", thin_bundle.repo_id, "--yes"])
+    assert result.exit_code == 0, result.output
+    record = json.loads(fake_model_manager.read_text().splitlines()[-1])
+    assert record["argv"] == ["--verbose", "serve", "acme/thin", "--detach"]
+
+
+@pytest.mark.fakes_only
+def test_serve_refuses_a_second_copy_of_a_running_thin_bundle(
+    runner, fake_model_manager, thin_bundle
+):
+    thin_bundle.serve(port=20014)
+    result = runner.invoke(app, ["serve", thin_bundle.repo_id, "--yes"])
+    assert result.exit_code == ExitCode.TOOL_FAILED, result.output
+    assert "already being served on port 20014" in result.output
+    assert not fake_model_manager.exists()  # tt-model was never started

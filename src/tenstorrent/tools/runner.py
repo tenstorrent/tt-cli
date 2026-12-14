@@ -35,7 +35,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, NoReturn, Sequence
+from typing import IO, Any, Callable, Iterator, Mapping, NoReturn, Sequence
 
 from ..errors import ExitCode, TTError
 from .runlog import open_run_log
@@ -352,14 +352,29 @@ class Runner:
         still running — and so cannot sit in `stream_lines`'s read loop. The
         caller owns draining and reaping it; `stream_lines` is the simple case.
         """
+        return self._start(
+            argv, tool, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            env=dict(env) if env is not None else None, cwd=cwd,
+        )
+
+    def popen_detached(
+        self,
+        argv: Sequence[str],
+        *,
+        log: IO,
+        env: Mapping[str, str] | None = None,
+        tool: str | None = None,
+    ) -> subprocess.Popen:
+        """Start a tool in its own session with its output written to `log`, so it
+        keeps running after tt exits and ignores tt's Ctrl-C."""
+        return self._start(
+            argv, tool, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            env=dict(env) if env is not None else None, start_new_session=True,
+        )
+
+    def _start(self, argv: Sequence[str], tool: str | None, **kwargs: Any) -> subprocess.Popen:
         try:
-            return self._popen(
-                list(argv),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                env=dict(env) if env is not None else None,
-                cwd=cwd,
-            )
+            return self._popen(list(argv), **kwargs)
         except FileNotFoundError as exc:
             raise TTError(
                 f"Cannot run {argv[0]!r}: executable not found.",

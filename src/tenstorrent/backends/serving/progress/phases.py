@@ -46,6 +46,9 @@ class Phase:
     layers: bool = False
     #: drawn ahead of time as a step to come; off for one that only some boots have
     planned: bool = True
+    #: a tqdm bar in the log counts this phase itself; off where the bar may be
+    #: one of several models' (a co-host member's "0/444" is not the group's)
+    counts: bool = True
 
 
 # -- shared line parsing ---------------------------------------------------------------
@@ -207,7 +210,9 @@ def _detail_device(line: str) -> Optional[str]:
     match = re.search(r"multidevice with (\d+) devices? and grid \(([^)]*)\)", line)
     if match:
         return f"{_chips(match.group(1))} · mesh ({match.group(2)})"
-    match = re.search(r"Fabric initialized on (\d+) devices", line)
+    match = re.search(r"Fabric initialized on (\d+) devices", line) or re.search(
+        r"(\d+) chips x \d+ workers", line  # qwen-tt
+    )
     if match:
         return _chips(match.group(1))
     return None
@@ -215,7 +220,10 @@ def _detail_device(line: str) -> Optional[str]:
 
 def _detail_kv(line: str) -> Optional[str]:
     match = re.search(r"KV cache size:\s*([\d,]+) tokens", line)
-    return f"{match.group(1)} tokens" if match else None
+    if match:
+        return f"{match.group(1)} tokens"
+    match = re.search(r"PagedKV: (\d+) x (\d+)-tok", line)  # qwen-tt: pages x page size
+    return f"{int(match.group(1)) * int(match.group(2)):,} tokens" if match else None
 
 
 def _detail_warmup(line: str) -> Optional[str]:
@@ -231,38 +239,43 @@ VLLM_PHASES: tuple[Phase, ...] = (
         "engine", "starting the engine", "engine started",
         start=_rx(r"Available plugins for group vllm\.platform_plugins",
                   r"Platform plugin tt is activated", r"vLLM (?:API )?server version",
-                  r"Initializing a V\d LLM engine"),
+                  r"Initializing a V\d LLM engine",
+                  # qwen-tt / gemma4-tt, the bare-metal engines some v6 bundles serve with
+                  r"^serve: JSON vocab trie ready"),
         detail=_detail_engine,
     ),
-    # Only when the container fetches its own weights. tt serve passes
-    # --host-hf-cache, so on that path the host has them already and this row
-    # never appears — a missing row is honest, an empty one is noise.
+    # Only when the server fetches its own weights (a container without
+    # --host-hf-cache, or a v6 bundle's run.sh); otherwise the host has them
+    # already and this row never appears — a missing row is honest, an empty one
+    # is noise. Worded like the host-side download so both read the same.
     Phase(
-        "fetch", "fetching weights into the container", "weights fetched",
+        "fetch", "downloading weights", "weights ready",
         start=_rx(r"Downloading weights from \S+ to", r"Fetching \d+ files"),
         planned=False,
     ),
     Phase(
         "device", "opening the Tenstorrent device", "Tenstorrent device opened",
         start=_rx(r"Opening user mode device driver", r"Attempting to open mesh device",
-                  r"Starting devices in cluster"),
+                  r"Starting devices in cluster", r"^serve: .* \d+ chips x \d+ workers"),
         done=_rx(r"multidevice with \d+ devices? and grid .* is created"),
         detail=_detail_device,
     ),
     # Some model demos fetch only once the device is open.
     Phase(
-        "fetch_late", "fetching weights into the container", "weights fetched",
+        "fetch_late", "downloading weights", "weights ready",
         start=_rx(r"Fetching \d+ files"),
         planned=False,
     ),
     Phase(
         "weights", "loading weights", "weights loaded",
         start=_rx(r"Checkpoint directory:", r"Loading checkpoint shards",
-                  r"Loading safetensors", r"Loading weights:", r"Loading layers:"),
+                  r"Loading safetensors", r"Loading weights:", r"Loading layers:",
+                  r"^Loaded .* in [\d.]+s$", r"^\S+ decode: [\d.]+ GB per chip of weights"),
     ),
     Phase(
         "kv", "configuring the KV cache", "KV cache configured",
-        start=_rx(r"KV cache size", r"Allocating TT kv caches", r"num_gpu_blocks"),
+        start=_rx(r"KV cache size", r"Allocating TT kv caches", r"num_gpu_blocks",
+                  r"^PagedKV: "),
         detail=_detail_kv,
     ),
     # Deliberately anchored so that a bare "warming up" does not also match the server
@@ -277,7 +290,8 @@ VLLM_PHASES: tuple[Phase, ...] = (
     ),
     Phase(
         "server", "starting the API server", "API server started",
-        start=_rx(r"Starting vLLM API server", r"Warming up chat template"),
+        start=_rx(r"Starting vLLM API server", r"Warming up chat template",
+                  r"^serve: accepting requests"),
     ),
 )
 
@@ -325,6 +339,52 @@ MEDIA_PHASES: tuple[Phase, ...] = (
 )
 
 
+# -- container side: a co-host group (several models, one process, one chip) -----------
+
+def _detail_cohost_dram(line: str) -> str | None:
+    """The group's DRAM so far, from the runtime's per-member load accounting."""
+    match = re.search(r"cohost: \S+ load: .*\(total ([\d.]+)\)", line)
+    return f"{float(match.group(1)):.1f} GiB DRAM per chip" if match else None
+
+
+#: tt-model's co-host runtime loads every member, then compiles each, then
+#: captures each one's traces, and only then starts the members' servers; it
+#: says so in its own `cohost:` lines (captured from a speech-group boot,
+#: tests/unit/test_serve_progress.py). It names no start of compiling, so the
+#: load row stays active through the first member's warmup. No row reads a
+#: tqdm bar as its progress: each is one member's, never the group's (tt-model
+#: dropped them from its own cohost checklist for the same reason).
+COHOST_PHASES: tuple[Phase, ...] = (
+    Phase(
+        "device", "opening the Tenstorrent device", "Tenstorrent device opened",
+        start=_rx(r"Opening user mode device driver", r"Starting devices in cluster"),
+        counts=False,
+    ),
+    Phase(
+        "load", "loading the models", "models loaded",
+        start=_rx(r"cohost mesh \S+ open:"),
+        detail=_detail_cohost_dram,
+        counts=False,
+    ),
+    Phase(
+        "compile", "compiling the models", "models compiled",
+        start=_rx(r"cohost: \S+ warmup-compile:", r"cohost: \S+ compiled\b"),
+        counts=False,
+    ),
+    Phase(
+        "capture", "capturing traces", "traces captured",
+        start=_rx(r"cohost: \S+ warmup-capture:", r"cohost: \S+ traces captured"),
+        counts=False,
+    ),
+    Phase(
+        "serve", "starting the members' servers", "members serving",
+        start=_rx(r"cohost: \S+ ready on port \d+"),
+        done=_rx(r"cohost: all members ready"),
+        counts=False,
+    ),
+)
+
+
 #: Lines that name a boot failure. Kept aside from the rolling tail.
 CAUSE_RE = _rx(
     r"Sysmem mapped at unexpected NOC address", r"CHIP_IN_USE", r"stale process holding",
@@ -347,6 +407,8 @@ def phases_for(engines: Sequence[str]) -> tuple[Phase, ...]:
     vLLM containers boot vLLM directly; `media` and `forge` models run inside
     tt-media-server, which wraps the engine in a worker pool.
     """
+    if any(e.lower() == "cohost" for e in engines):
+        return COHOST_PHASES
     # Substring, not equality: the same stack is called "vLLM" by
     # tt-inference-server's spec and "vllm-plugin" (once "vllm-fork") by a
     # tt-model bundle manifest.

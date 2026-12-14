@@ -21,14 +21,18 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
 
 from tenstorrent.backends.serving import boot as serving_boot
+from tenstorrent.backends.serving.bare_metal import SERVE_PID_FILE
 from tenstorrent.telemetry.env import CI_ENV_VARS
 from tenstorrent.tools import registry as registry_module
 
@@ -284,6 +288,18 @@ def isolated_dirs(request, tmp_path, monkeypatch):
     # binary makes that mistake a fast TOOL_MISSING instead. `uv_bin` overrides this
     # in both modes (fake uv, or the real one under --hardware).
     monkeypatch.setenv("TT_UV_BIN", str(tmp_path / "no-uv-bin-fixture-requested"))
+    # The same for tt-installer, which is worse to reach by accident: `tt update`
+    # downloads the real install.sh and runs it, and it installs system packages and
+    # updates firmware. A test that drove `tt update --yes` without the
+    # `installer_bin` fixture did exactly that, flashing a developer machine's chips
+    # whenever its firmware was older than the installer's. A missing binary makes the
+    # mistake a fast TOOL_MISSING instead. `installer_bin` overrides this in fake mode;
+    # under --hardware the real installer is fetched on demand and those tests are
+    # gated separately.
+    if not request.config.getoption("--hardware"):
+        monkeypatch.setenv(
+            "TT_TOOL_BIN_TT_INSTALLER", str(tmp_path / "no-installer-fixture-requested")
+        )
     return tmp_path
 
 
@@ -325,6 +341,49 @@ def no_verified_copies(monkeypatch):
     monkeypatch.setattr(
         "tenstorrent.modelhub.bundles.search_verified_copies", lambda **kw: []
     )
+
+
+@pytest.fixture
+def thin_bundle(isolated_dirs, tmp_path):
+    """A v6 thin bundle tt-model has installed. `serve(port)` starts a stand-in
+    server and records its PID the way `tt-model serve` does."""
+    repo_id = "acme/thin"
+    install = tmp_path / "bundles" / "acme__thin"
+    install.mkdir(parents=True)
+    (install / "tt_kernel_manifest.json").write_text(
+        json.dumps({
+            "schema_version": "6",
+            "deps": {"python": "3.12"},
+            "weights": {"repo_id": "acme/Thin-Weights"},
+        })
+    )
+    index = tmp_path / "xdg-cache" / "tt-model" / "installed.json"
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.write_text(json.dumps(
+        {repo_id: {"repo_id": repo_id, "self_contained": True, "install_dir": str(install)}}
+    ))
+    procs: list[subprocess.Popen] = []
+
+    def serve(port: int = 20005) -> subprocess.Popen:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)", str(install), "--port", str(port)],
+            env={**os.environ, "TT_VISIBLE_DEVICES": "0,1"},
+        )
+        procs.append(proc)
+        (install / SERVE_PID_FILE).write_text(str(proc.pid))
+        return proc
+
+    yield SimpleNamespace(repo_id=repo_id, install=install, serve=serve)
+    for proc in procs:
+        proc.kill()
+        proc.wait()
+
+
+@pytest.fixture(autouse=True)
+def no_hub_manifests(monkeypatch):
+    """The suite never fetches a bundle's manifest from the Hub: tests that need
+    one stub it themselves."""
+    monkeypatch.setattr("tenstorrent.modelhub.bundles.hub_manifest", lambda repo_id: None)
 
 
 @pytest.fixture(autouse=True)
@@ -417,6 +476,39 @@ def served():
         return _start(Handler)
 
     start.reject = reject
+    yield start
+    for server in servers:
+        server.shutdown()
+
+
+@pytest.fixture
+def answering():
+    """A real loopback server answering every GET with a fixed status and JSON
+    body, e.g. a co-host group's status endpoint or a bare /health.
+
+    Returns a callable: answering(body, status=200) -> port. `body` may be a
+    callable, asked on every request, for an answer that changes over time.
+    """
+    servers: list[ThreadingHTTPServer] = []
+
+    def start(body, status: int = 200) -> int:
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                payload = json.dumps(body() if callable(body) else body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        servers.append(server)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server.server_port
+
     yield start
     for server in servers:
         server.shutdown()

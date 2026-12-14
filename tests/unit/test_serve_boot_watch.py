@@ -4,11 +4,15 @@
 """The boot watch: a backend's preparation and the container's log, together."""
 
 import io
+import json
+import os
 import re
+import socket
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 import time
 
 from rich.console import Console
@@ -698,3 +702,247 @@ def test_a_download_inside_the_container_shows_what_has_landed(harness, monkeypa
         harness(container_body=body, logs_linger=5.0, linger=5.0, capture=capture,
                 probe_answers=(), output=output, monkeypatch=monkeypatch)
     assert "1.2 GB" in output.status_console.file.getvalue()
+
+
+# -- readiness by kind (readiness.py) ---------------------------------------------------
+def _labelled(labels, ports):
+    """A docker whose container is up, publishing `ports`, and carrying `labels`."""
+    bindings = {f"{p}/tcp": [{"HostIp": "0.0.0.0", "HostPort": str(p)}] for p in ports}
+
+    def spawn(argv, **kwargs):
+        out = ""
+        if argv[:2] == ["docker", "inspect"] and "{{.State.Running}}" in " ".join(argv):
+            out = "true " + json.dumps(bindings)
+        elif argv[:2] == ["docker", "inspect"] and "{{json .Config.Labels}}" in argv:
+            out = json.dumps(labels)
+        return subprocess.CompletedProcess(argv, 0, out, "")
+    return spawn
+
+
+COHOST = {"tt.model.kind": "cohost", "tt.model.openai_compatible": "true"}
+
+
+def _members(**ready):
+    ports = iter(range(21010, 21020))
+    return {"members": {name: {"kind": "app", "port": next(ports), "ready": r}
+                        for name, r in ready.items()}}
+
+
+def _tt_model_serve(harness, monkeypatch, *, labels, ports, **kw):
+    harness.script.write_text('print(\'{"event":"container","id":"tt-model-g-p150"}\')\n')
+    return harness(
+        capture=_labelled(labels, ports), prepare=ModelManagerPreparation("ns/g"),
+        monkeypatch=monkeypatch, **kw,
+    )
+
+
+def test_a_cohost_group_is_ready_when_its_status_reports_every_member(
+    harness, monkeypatch, answering
+):
+    """No /v1/models anywhere: the group's status endpoint is the authority."""
+    status = answering(_members(whisper=True, s2pro=True, music3=True))
+    result = _tt_model_serve(
+        harness, monkeypatch, labels=COHOST, ports=range(status - 3, status + 1),
+        logs_linger=5.0, probe_answers=(),
+    )
+    assert result.ready
+    assert result.endpoint is None  # every member is an app: no OpenAI endpoint
+    assert result.check.how == "cohost"
+    assert {name: m.port for name, m in result.members.items()} == {
+        "whisper": 21010, "s2pro": 21011, "music3": 21012,
+    }
+
+
+def test_a_cohost_groups_endpoint_is_its_vllm_member_not_its_lowest_port(
+    harness, monkeypatch, answering
+):
+    """The lowest port a group publishes is its first member's; an app there
+    serves no /v1, so the endpoint `tt launch` and --json report is the vLLM one."""
+    status = answering({"members": {
+        "asr": {"kind": "app", "port": 21010, "ready": True},
+        "chat": {"kind": "vllm", "port": 21011, "ready": True},
+    }})
+    result = _tt_model_serve(
+        harness, monkeypatch, labels=COHOST, ports=range(status - 2, status + 1),
+        logs_linger=5.0, probe_answers=(),
+    )
+    assert result.ready
+    assert result.endpoint == "http://127.0.0.1:21011/v1"
+
+
+def test_one_member_answering_v1_models_does_not_make_a_cohost_group_ready(
+    harness, monkeypatch, answering
+):
+    """Members that speak the OpenAI API answer /v1/models on their own; the
+    group is only ready once its status endpoint says every member is."""
+    monkeypatch.setenv(boot.READY_TIMEOUT_ENV, "2")
+    status = answering(_members(whisper=True, s2pro=False, music3=True))
+    with pytest.raises(TTError):
+        _tt_model_serve(
+            harness, monkeypatch, labels=COHOST, ports=range(status - 3, status + 1),
+            logs_linger=5.0, linger=5.0, probe_answers=(True,) * 50,
+        )
+
+
+def test_a_status_port_this_container_does_not_publish_is_not_its_answer(
+    harness, monkeypatch, answering
+):
+    """The status port is the highest one *this* container publishes; a ready
+    group listening elsewhere is someone else's."""
+    monkeypatch.setenv(boot.READY_TIMEOUT_ENV, "2")
+    status = answering(_members(a=True))
+    with pytest.raises(TTError):
+        _tt_model_serve(
+            harness, monkeypatch, labels=COHOST, ports=range(status - 3, status),
+            logs_linger=5.0, linger=5.0, probe_answers=(),
+        )
+
+
+def test_a_non_openai_server_is_ready_on_health_alone(harness, monkeypatch, answering):
+    port = answering({"status": "ok"})
+    result = _tt_model_serve(
+        harness, monkeypatch, labels={"tt.model.kind": "container",
+                                      "tt.model.openai_compatible": "false"},
+        ports=[port], logs_linger=5.0, probe_answers=(),
+    )
+    assert result.ready
+    assert result.check.url == f"http://127.0.0.1:{port}/health"
+    assert result.members == {}
+
+
+# -- bare-metal (v6 thin bundle) serves ------------------------------------------------
+FAKE_BARE_METAL_SERVE = textwrap.dedent(
+    '''
+    import sys, time
+    print("installing acme/thin…", flush=True)
+    print("[vLLM self-contained: acme/thin via /bundles/acme__thin/run.sh]", flush=True)
+    if sys.argv[2] != "0":
+        print("RuntimeError: device init failed in a way the boot never recovers from")
+        sys.exit(int(sys.argv[2]))
+    if len(sys.argv) > 3:  # a download the server makes itself, before it boots
+        print(sys.argv[3], flush=True)
+        time.sleep(1.0)
+    sys.stdout.write(open(sys.argv[1]).read())
+    sys.stdout.flush()
+    time.sleep(60)
+    '''
+)
+
+
+@pytest.fixture
+def detached_serve(tmp_path, monkeypatch):
+    """A watch_detached_serve call over a scripted serve that writes its own log."""
+    script = tmp_path / "serve.py"
+    script.write_text(FAKE_BARE_METAL_SERVE)
+    body = tmp_path / "engine.log"
+    body.write_text(CONTAINER_LOG)
+    raw_log = tmp_path / "logs" / "serve-acme--thin.log"
+    started: list[subprocess.Popen] = []
+
+    def popen(argv, **kwargs):
+        proc = subprocess.Popen(argv, **kwargs)
+        started.append(proc)
+        return proc
+
+    def probe(url, timeout_s=0):
+        # Only once the engine says it is serving, as a real endpoint would.
+        return ["served"] if "Starting vLLM API server" in raw_log.read_text() else None
+
+    monkeypatch.setattr(boot, "_PROBE_INTERVAL_S", 0.0)
+    monkeypatch.setattr(boot, "_healthy", lambda url: True)
+    monkeypatch.setattr(boot.discovery, "probe", probe)
+
+    def run(*, rc=0, port=None, fetch_line=None, weights=None, output=None):
+        return boot.watch_detached_serve(
+            runner=Runner(popen=popen),
+            output=output or OutputManager(),
+            prepare=ModelManagerPreparation("acme/thin"),
+            argv=[sys.executable, str(script), str(body), str(rc), *([fetch_line] if fetch_line else [])],
+            env={"PATH": "/usr/bin:/bin", "PYTHONUNBUFFERED": "1"},
+            tool="tt-model",
+            model_name="acme/thin",
+            engines=["vLLM"],
+            port=port or boot.pick_free_port(23000),
+            raw_log=raw_log,
+            weights=weights,
+            weights_repo="acme/thin-weights" if weights else None,
+            sleep=lambda s: time.sleep(0.01),
+        )
+
+    yield SimpleNamespace(run=run, started=started, raw_log=raw_log)
+    for proc in started:
+        proc.kill()
+        proc.wait()
+
+
+def test_detached_serve_is_ready_and_outlives_the_watch(detached_serve):
+    result = detached_serve.run()
+    assert result.ready and result.container is None
+    assert result.endpoint.startswith("http://127.0.0.1:")
+    [proc] = detached_serve.started
+    assert proc.poll() is None  # still serving after tt stopped watching
+    assert os.getsid(proc.pid) == proc.pid  # its own session: tt's Ctrl-C never reaches it
+    assert "Starting vLLM API server" in detached_serve.raw_log.read_text()
+
+
+def test_detached_serve_that_exits_before_ready_fails_with_its_cause(detached_serve):
+    with pytest.raises(TTError) as err:
+        detached_serve.run(rc=1)
+    assert "stopped before the server was ready" in err.value.what
+    assert "device init failed" in (err.value.why or "")
+
+
+def test_detached_serve_refuses_a_taken_port(detached_serve):
+    with socket.socket() as taken:
+        taken.bind(("", 0))
+        taken.listen()
+        with pytest.raises(TTError, match="already taken"):
+            detached_serve.run(port=taken.getsockname()[1])
+    assert detached_serve.started == []  # nothing was started
+
+
+def test_newest_raw_log_ignores_a_longer_name_with_the_same_prefix(tmp_path):
+    old = tmp_path / "serve-acme--thin-20260101-000000.log"
+    other = tmp_path / "serve-acme--thin-2-20260202-000000.log"
+    new = tmp_path / "serve-acme--thin-20260301-000000.log"
+    for i, path in enumerate((old, new, other)):  # the look-alike is newest
+        path.write_text("x")
+        os.utime(path, (i, i))
+    assert boot.newest_raw_log(tmp_path, "acme--thin") == new
+    assert boot.newest_raw_log(tmp_path, "acme--none") is None
+
+
+def test_detached_serve_shows_its_own_weights_download_as_bytes(detached_serve, monkeypatch):
+    """The server's file-count bar is replaced by bytes landing in the host cache."""
+    class Weights:
+        tracked = None
+
+        def track(self, repo):
+            Weights.tracked = repo
+
+        def sample(self):
+            return (1_200_000_000, 2_400_000_000)
+
+    monkeypatch.setattr(boot, "_WEIGH_INTERVAL_S", 0.0)
+    output = OutputManager()
+    output.status_console = Console(file=io.StringIO(), width=120)
+    detached_serve.run(
+        fetch_line="Fetching 6 files:  50%|#####     | 3/6 [00:01<00:01,  2.00it/s]",
+        weights=Weights(),
+        output=output,
+    )
+    shown = output.status_console.file.getvalue()
+    assert Weights.tracked == "acme/thin-weights"
+    assert "weights ready  1.2 GB" in shown  # bytes, not the 3/6 file count
+    assert "3/6" not in shown
+
+
+def test_a_bare_metal_engine_asking_for_a_reset_gets_the_reset_card():
+    """qwen-tt refuses chips a tt-metal model left its fabric firmware on."""
+    class Evidence:
+        def evidence(self):
+            return ["error: chip 0 ETH channel 8 runs tt-metal fabric router (0xDCBA); reset chips first"]
+
+    err = boot._boot_error("acme/thin", Evidence(), raw_log=Path("serve.log"), exited=True, deadline_s=60)
+    assert "needs a reset" in err.what
+    assert "tt device reset" in err.next_step
