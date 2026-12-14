@@ -256,6 +256,26 @@ def test_model_info(runner):
     assert "benchmarks" not in info
 
 
+@pytest.mark.parametrize("size, label", [
+    (999, "999 B"),
+    (1_000, "1.0 KB"),
+    (6_200_000_000, "6.2 GB"),
+])
+def test_model_cache_size_uses_decimal_units(runner, monkeypatch, size, label):
+    _set_cache(monkeypatch, {"openai/whisper-large-v3": size})
+    listing = runner.invoke(app, ["model", "list", "--all", "--cached"])
+    assert listing.exit_code == 0
+    assert label in listing.output
+
+    info = runner.invoke(app, ["model", "info", "whisper-large-v3"])
+    assert info.exit_code == 0
+    assert f"yes ({label})" in info.output
+
+    machine = runner.invoke(app, ["model", "info", "whisper-large-v3", "--json"])
+    assert machine.exit_code == 0
+    assert json.loads(machine.output)["cache_size_bytes"] == size
+
+
 def test_model_info_accepts_hf_repo_alias(runner):
     result = runner.invoke(app, ["model", "info", "meta-llama/llama-3.1-8b-instruct", "--json"])
     assert result.exit_code == 0
@@ -1435,7 +1455,7 @@ def test_model_list_cached_cell_states(runner, monkeypatch, isolated_dirs):
         if line.startswith("│") and "ns/" in line:
             cells = [c.strip() for c in line.strip("│").split("│")]
             cached[cells[0]] = cells[-1]
-    assert cached["ns/cached"] == "✓ 1.9 GB"
+    assert cached["ns/cached"] == "✓ 2.0 GB"
     assert cached["ns/nocache"] == "—"  # referenced, but not in the cache
     assert cached["ns/unpulled"] == "—"  # not pulled, so the reference is unknown
 
