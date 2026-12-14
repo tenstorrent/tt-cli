@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2025-2026 Tenstorrent USA, Inc.
+"""`tt launch plugin`: a TT Studio plugin folder, run without Studio (plugin SDK 1.7)."""
+
+import json
+
+import pytest
+
+from tenstorrent.errors import TTError
+from tenstorrent.launchers.apps.plugin import PluginLauncher, parse_caps, plugin_slug
+from tenstorrent.launchers.base import LaunchOptions, RunningModel
+from tenstorrent.tools.runner import CaptureResult
+
+MANIFEST = {
+    "id": "com.example.chat", "name": "Chat", "version": "0.2.0",
+    "ui": {"port": 8000, "path": "/"},
+    "consumes": [{"capability": "text-generation", "versions": "^1.0.0"}],
+    "storage": [{"name": "data", "path": "/data"}, {"name": "models", "path": "/models", "read_only": True}],
+    "resources": {"memory_mb": 2048, "cpus": 2},
+}
+
+
+@pytest.fixture(autouse=True)
+def container_side_effects(monkeypatch):
+    monkeypatch.setattr("tenstorrent.launchers.container.port_is_free", lambda port: True)
+    monkeypatch.setattr("tenstorrent.launchers.container.wait_until_ready", lambda url, timeout_s: True)
+
+
+def plugin_folder(tmp_path, sdk="1.7.0", manifest=MANIFEST):
+    folder = tmp_path / "chat"
+    (folder / "app").mkdir(parents=True)
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    (folder / "Dockerfile").write_text("FROM python:3.12-slim\n")
+    (folder / "app" / "tt_plugin_sdk.py").write_text(f'SDK_VERSION = "{sdk}"\n')
+    return folder
+
+
+class Absent:
+    def capture(self, argv, **kwargs):
+        return CaptureResult(returncode=1, stdout="", stderr="no such container")
+
+
+def test_plans_a_build_and_a_standalone_run_on_loopback(tmp_path):
+    folder = plugin_folder(tmp_path)
+    launcher = PluginLauncher.from_folder(str(folder), caps=parse_caps(["image-generation=http://127.0.0.1:8001/v1"]))
+    model = RunningModel(served_id="Qwen/Qwen3-32B", base_url="http://127.0.0.1:8000/v1")
+    prep = launcher.plan(model, LaunchOptions(web_port=3090), executable="/usr/bin/docker", runner=Absent())
+
+    build, run = prep.steps
+    assert build == ["/usr/bin/docker", "build", "-t", "tt-plugin/com-example-chat:0.2.0", str(folder)]
+    assert prep.consent and "Build com.example.chat" in prep.consent
+    assert prep.url == "http://localhost:3090/"
+    assert prep.rows["settings"] == "http://localhost:3090/_tt/configure"
+    assert "127.0.0.1:3090:8000" in run  # never all interfaces: no login in standalone
+    for flag in ("--read-only", "--cap-drop", "--pids-limit"):
+        assert flag in run
+    assert run[run.index("--memory") + 1] == "2048m" and run[run.index("--cpus") + 1] == "2.0"
+    assert "tt-plugin-com-example-chat-data:/data" in run
+    assert "tt-plugin-com-example-chat-models:/models:ro" in run
+    assert "TT_PLUGIN_HOST=standalone" in run
+    assert "TT_CAP_URL_DEFAULT=http://host.docker.internal:8000/v1" in run
+    assert "TT_CAP_URL_IMAGE_GENERATION=http://host.docker.internal:8001/v1" in run
+    assert run[-1] == "tt-plugin/com-example-chat:0.2.0"
+
+
+def test_an_image_is_pulled_not_built(tmp_path):
+    launcher = PluginLauncher.from_folder(str(plugin_folder(tmp_path)), image="ghcr.io/x/chat:0.2.0")
+    model = RunningModel(served_id="m", base_url="http://quietbox:8000/v1")
+    prep = launcher.plan(model, LaunchOptions(), executable="/usr/bin/docker", runner=Absent())
+    assert prep.steps[0] == ["/usr/bin/docker", "pull", "ghcr.io/x/chat:0.2.0"]
+    assert "TT_CAP_URL_DEFAULT=http://quietbox:8000/v1" in prep.steps[1]
+
+
+def test_build_uses_the_classic_builder(tmp_path):
+    launcher = PluginLauncher.from_folder(str(plugin_folder(tmp_path)))
+    model = RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1")
+    prep = launcher.plan(model, LaunchOptions(), executable="/usr/bin/docker", runner=Absent())
+    seen = []
+
+    class Runner:
+        def stream(self, argv, **kw):
+            seen.append((argv[1], (kw.get("env") or {}).get("DOCKER_BUILDKIT")))
+            return 0
+
+    from tenstorrent.launchers.base import LaunchEnv
+
+    launcher.apply(model, prep, LaunchEnv("/usr/bin/docker", Runner(), None))
+    assert seen == [("build", "0"), ("run", None)]
+
+
+def test_refuses_a_plugin_older_than_sdk_1_7(tmp_path):
+    with pytest.raises(TTError) as err:
+        PluginLauncher.from_folder(str(plugin_folder(tmp_path, sdk="1.6.2")))
+    assert "1.7.0" in (err.value.why or "")
+
+
+def test_refuses_a_folder_that_is_not_a_plugin(tmp_path):
+    with pytest.raises(TTError):
+        PluginLauncher.from_folder(str(tmp_path))
+
+
+@pytest.mark.parametrize("bad", ["image-generation", "x=ftp://h", "Bad=http://h"])
+def test_cap_must_be_capability_equals_url(bad):
+    with pytest.raises(TTError):
+        parse_caps([bad])
+
+
+def test_stop_and_disconnect_find_the_container_by_id():
+    launcher = PluginLauncher.from_id("com.example.chat")
+    assert launcher.container == "tt-plugin-com-example-chat"
+    assert plugin_slug("Com.Example_Chat") == "com-example-chat"

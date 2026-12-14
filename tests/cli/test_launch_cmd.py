@@ -936,3 +936,36 @@ def test_no_server_blames_loading_first_because_serve_returns_early(runner, fake
     flat = result.output.replace("\n", " ")
     assert "still loading" in flat
     assert "docker logs" in flat
+
+
+@pytest.mark.fakes_only
+def test_plugin_dry_run_builds_and_runs_standalone(runner, served, monkeypatch, tmp_path):
+    monkeypatch.setattr("tenstorrent.launchers.base.shutil.which", lambda name, **_: None)
+    monkeypatch.setattr("tenstorrent.launchers.base._shell_path", lambda: None)
+    folder = tmp_path / "chat"
+    (folder / "app").mkdir(parents=True)
+    (folder / "manifest.json").write_text(json.dumps(
+        {"id": "com.example.chat", "version": "0.2.0", "ui": {"port": 8000, "path": "/"}}))
+    (folder / "Dockerfile").write_text("FROM scratch\n")
+    (folder / "app" / "tt_plugin_sdk.py").write_text('SDK_VERSION = "1.7.0"\n')
+    result = runner.invoke(
+        app, ["launch", "plugin", str(folder), "--url", served("Qwen/Qwen3-32B"), "--dry-run", "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["tool"] == "plugin" and payload["applied"] is False
+    assert payload["steps"][0][1:3] == ["build", "-t"]
+    assert "TT_PLUGIN_HOST=standalone" in payload["steps"][1]
+    assert payload["settings"].endswith("/_tt/configure")
+
+
+@pytest.mark.fakes_only
+def test_plugin_refuses_an_old_sdk(runner, served, tmp_path):
+    folder = tmp_path / "old"
+    (folder / "app").mkdir(parents=True)
+    (folder / "manifest.json").write_text(json.dumps({"id": "com.example.old", "version": "1.0.0"}))
+    (folder / "Dockerfile").write_text("FROM scratch\n")
+    (folder / "app" / "tt_plugin_sdk.py").write_text('SDK_VERSION = "1.6.2"\n')
+    result = runner.invoke(app, ["launch", "plugin", str(folder), "--url", served("Qwen/Qwen3-32B"), "--dry-run"])
+    assert result.exit_code != 0
+    assert "1.7.0" in result.output
