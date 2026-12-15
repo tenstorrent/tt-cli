@@ -936,8 +936,8 @@ def test_deep_research_names_its_recipes_when_one_is_unknown():
         deep_research.choose(RECIPES, "nope", [])
     assert err.value.exit_code == ExitCode.USAGE
     assert (
-        "cohost-qwen38-27b-dflash, cohost-ornith-35b, inkling-2-mini-split, ornith-35b, "
-        "web-search-tavily"
+        "cohost-qwen38-27b-dflash, cohost-inkling-2-mini, cohost-ornith-35b, "
+        "inkling-2-mini-split, ornith-35b, web-search-tavily"
     ) in err.value.why
 
 
