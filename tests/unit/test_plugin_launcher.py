@@ -129,6 +129,56 @@ def test_a_given_image_is_not_rebuilt_on_relaunch(tmp_path):
     assert prep.steps == [] and prep.consent is None  # already running as wanted: reused
 
 
+class Exited(Existing):
+    def capture(self, argv, **kwargs):
+        if argv[1] == "logs":
+            return CaptureResult(returncode=0, stdout="starting\nImportError: no module named app\n", stderr="")
+        return super().capture(argv, **kwargs)
+
+
+class Out:
+    def __init__(self):
+        self.warnings = []
+        self.lines = []
+
+    def warn(self, msg):
+        self.warnings.append(msg)
+
+    def status(self, msg):
+        self.lines.append(msg)
+
+
+def _handoff(launcher, model, runner, monkeypatch, out):
+    from tenstorrent.launchers import base
+    from tenstorrent.launchers.apps import plugin
+
+    polls = []
+    monkeypatch.setattr(plugin, "wait_until_ready", lambda url, timeout_s: polls.append(timeout_s) or False)
+    monkeypatch.setattr(plugin.time, "sleep", lambda s: None)
+    prep = base.Preparation(rows={}, url="http://localhost:3090/")
+    launcher.handoff(model, prep, base.LaunchEnv("/usr/bin/docker", runner, out))
+    return polls
+
+
+def test_a_container_that_exits_stops_the_wait_and_shows_its_log(tmp_path, monkeypatch):
+    launcher = PluginLauncher.from_folder(str(plugin_folder(tmp_path)))
+    model = RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1")
+    with pytest.raises(TTError) as err:
+        _handoff(launcher, model, Exited(launcher, model, running=False), monkeypatch, Out())
+    assert err.value.reason == "plugin.exited"
+    assert "ImportError: no module named app" in err.value.why  # not five minutes of silence
+
+
+def test_a_slow_start_polls_in_slices_and_times_out_with_a_warning(tmp_path, monkeypatch):
+    launcher = PluginLauncher.from_folder(str(plugin_folder(tmp_path)))
+    launcher.ready_timeout_s = 0.05
+    model = RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1")
+    out = Out()
+    polls = _handoff(launcher, model, Existing(launcher, model), monkeypatch, out)
+    assert polls and all(p <= launcher.poll_s for p in polls)
+    assert "did not answer" in out.warnings[0]
+
+
 def test_refuses_a_plugin_older_than_sdk_1_7(tmp_path):
     with pytest.raises(TTError) as err:
         PluginLauncher.from_folder(str(plugin_folder(tmp_path, sdk="1.6.2")))
