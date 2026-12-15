@@ -27,6 +27,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -90,12 +91,36 @@ def check_requirements(manifest: dict, hardware: str | None) -> list[str]:
 
 def runtime_root() -> Path:
     """A private folder for files a running plugin reads: the user's runtime directory
-    (tmpfs, 0700, gone at reboot) when there is one, else a 0700 folder in the temp dir."""
+    (tmpfs, owner-only, gone at reboot) when there is one, else an owner-only folder in the
+    temp dir. The temp dir is shared, so a folder someone else made first, or a link, is
+    refused rather than used; the mode is set through the opened folder, not its path."""
     base = os.environ.get("XDG_RUNTIME_DIR")
     root = Path(base) / "tt" if base and Path(base).is_dir() else Path(tempfile.gettempdir()) / f"tt-{os.getuid()}"
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    root.chmod(0o700)
+    root.mkdir(mode=stat.S_IRWXU, parents=True, exist_ok=True)
+    try:
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as err:
+        raise _unsafe_root(root, "it is a link or not a folder") from err
+    try:
+        st = os.fstat(fd)
+        if st.st_uid != os.getuid():
+            raise _unsafe_root(root, f"it belongs to uid {st.st_uid}, not you")
+        if stat.S_IMODE(st.st_mode) != stat.S_IRWXU:
+            os.fchmod(fd, stat.S_IRWXU)  # owner only: plugin secrets are written here
+    finally:
+        os.close(fd)
     return root
+
+
+def _unsafe_root(root: Path, why: str) -> TTError:
+    return TTError(
+        f"tt won't keep plugin files in {root}.",
+        why=f"{why[0].upper()}{why[1:]}, so others could read or swap what tt writes there.",
+        next_step=f"Remove {root}, or set XDG_RUNTIME_DIR to a private folder, then run it again.",
+        exit_code=ExitCode.CONFIG,
+        reason="plugin.unsafe_runtime_dir",
+        details={"path": str(root)},
+    )
 
 
 def parse_caps(values: list[str] | None) -> dict[str, str]:

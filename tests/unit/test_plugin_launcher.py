@@ -227,3 +227,38 @@ def test_no_secrets_declared_mounts_nothing(tmp_path):
     model = RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1")
     run = launcher.plan(model, LaunchOptions(web_port=3090), executable="/usr/bin/docker", runner=Absent()).steps[-1]
     assert not any("/run/secrets" in a for a in run) and "TT_SECRETS_FROM=tt" not in run
+
+
+def test_runtime_root_is_owner_only_and_tightens_a_loose_folder(tmp_path, monkeypatch):
+    from tenstorrent.launchers.apps.plugin import runtime_root
+
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    (tmp_path / "tt").mkdir(mode=0o755)
+    (tmp_path / "tt").chmod(0o755)
+    root = runtime_root()
+    assert root == tmp_path / "tt" and (root.stat().st_mode & 0o777) == 0o700
+
+
+def test_runtime_root_refuses_a_link(tmp_path, monkeypatch):
+    from tenstorrent.errors import TTError
+    from tenstorrent.launchers.apps.plugin import runtime_root
+
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (tmp_path / "tt").symlink_to(elsewhere)
+    with pytest.raises(TTError) as err:
+        runtime_root()
+    assert err.value.reason == "plugin.unsafe_runtime_dir"
+
+
+def test_runtime_root_refuses_a_folder_someone_else_owns(tmp_path, monkeypatch):
+    from tenstorrent.errors import TTError
+    from tenstorrent.launchers.apps import plugin
+
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    # The folder is ours, so to the code it belongs to someone else.
+    monkeypatch.setattr(plugin.os, "getuid", lambda: 4242)
+    with pytest.raises(TTError) as err:
+        plugin.runtime_root()
+    assert err.value.reason == "plugin.unsafe_runtime_dir"
