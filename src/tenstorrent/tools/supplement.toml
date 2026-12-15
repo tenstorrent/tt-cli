@@ -142,7 +142,7 @@ bin = "tt-bio-adapter"
 # a commit sha on purpose: a bump is a reviewed change to this file.
 # `TT_TOOL_SOURCE_TT_BIO_ADAPTER=<path or URL>` installs it from somewhere else.
 repo = "https://github.com/ndalyTT/tt-bio-adapter"
-golden_version = "34258a993f77b4f626e5dc098fb811488d484295"
+golden_version = "5e293b904ac608219d4d8028e80928701cd43df8"
 python = "3.12"
 health = ["--version"]
 # It prints with tt's own output and error code, as a library, so tt installs
