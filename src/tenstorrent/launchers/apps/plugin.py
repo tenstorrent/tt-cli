@@ -29,6 +29,7 @@ import re
 import shutil
 import stat
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
@@ -234,6 +235,7 @@ class PluginLauncher(ContainerLauncher):
     base_url_env = "TT_CAP_URL_TEXT_GENERATION"
     CHAT_CAPABILITIES = ("text-generation", "vision")
     ready_timeout_s = 300.0  # a first start may unpack weights or build a database
+    poll_s = 5.0  # how long each readiness check waits before the container's state is checked
 
     def __init__(
         self,
@@ -483,22 +485,52 @@ class PluginLauncher(ContainerLauncher):
         assert prep.url is not None
         base = prep.url[: len(prep.url) - len(self.ui_path)] if prep.url.endswith(self.ui_path) else prep.url
         env.output.status(f"Waiting for {self.plugin_id} to answer at {base}{self.health_path} …")
-        if wait_until_ready(f"{base}{self.health_path}", self.ready_timeout_s):
+        ready = self._wait_until_ready(f"{base}{self.health_path}", env)
+        if ready:
             env.output.status(f"{self.plugin_id} is ready at {prep.url}")
             env.output.status(f"Its settings and model servers: {base}/_tt/configure")
-            if self.lan and self.lan_token:
-                env.output.status(
-                    f"Shared on your local network: http://{lan_address()}:{self.lan_port}/_tt/lan/{self.lan_token}"
-                )
-                env.output.status(
-                    "Anyone with that link uses the app as you. Launching again makes a new link and turns the old "
-                    f"one off; `tt launch stop plugin:{self.plugin_id}` stops sharing. If a firewall blocks port "
-                    f"{self.lan_port} from the LAN, open it."
-                )
-            return
-        env.output.warn(
-            f"{self.plugin_id} did not answer within {int(self.ready_timeout_s)}s — it may still be "
-            f"starting. Check with: docker logs -f {self.container}"
+        else:
+            env.output.warn(
+                f"{self.plugin_id} did not answer within {int(self.ready_timeout_s)}s — it may still be "
+                f"starting. Check with: docker logs -f {self.container}"
+            )
+        if self.lan and self.lan_token:
+            # Printed either way: this launch's link is the only one that works, and a slow
+            # start shouldn't mean launching again (and turning it off) to get it.
+            env.output.status(
+                f"Shared on your local network{'' if ready else ' once it is up'}: "
+                f"http://{lan_address()}:{self.lan_port}/_tt/lan/{self.lan_token}"
+            )
+            env.output.status(
+                "Anyone with that link uses the app as you. Launching again makes a new link and turns the old "
+                f"one off; `tt launch stop plugin:{self.plugin_id}` stops sharing. If a firewall blocks port "
+                f"{self.lan_port} from the LAN, open it."
+            )
+
+    def _wait_until_ready(self, url: str, env: LaunchEnv) -> bool:
+        """Wait for the plugin to answer, checking between polls that its container is still
+        up: one that exited won't answer, and waiting out the timeout only hides why."""
+        deadline = time.monotonic() + self.ready_timeout_s
+        while (left := deadline - time.monotonic()) > 0:
+            started = time.monotonic()
+            if wait_until_ready(url, min(self.poll_s, left)):
+                return True
+            if env.executable and self.container_state(env.executable, env.runner) in ("stopped", "absent"):
+                raise self._exited(env)
+            if time.monotonic() - started < 1.0:  # answered with an error at once: don't spin
+                time.sleep(1.0)
+        return False
+
+    def _exited(self, env: LaunchEnv) -> TTError:
+        logs = env.runner.capture([env.executable, "logs", "--tail", "20", self.container], check=False)
+        lines = "\n".join(f"{logs.stdout or ''}\n{logs.stderr or ''}".strip().splitlines()[-20:])
+        return TTError(
+            f"{self.plugin_id} stopped before it answered.",
+            why="Its container exited." + (f" The last lines it logged:\n{lines}" if lines else ""),
+            next_step=f"Fix what the log shows, then launch again. The whole log: docker logs {self.container}",
+            exit_code=ExitCode.TOOL_FAILED,
+            reason="plugin.exited",
+            details={"plugin": self.plugin_id, "container": self.container},
         )
 
     def disconnect_plan(self, executable, runner) -> str | None:
