@@ -238,6 +238,32 @@ def test_writing_secrets_never_leaves_the_secrets_folder(tmp_path):
     assert victim.read_text() == "keep me"
 
 
+def test_secret_files_are_readable_by_the_plugin_under_a_strict_umask(tmp_path):
+    import os
+
+    from tenstorrent.launchers.base import LaunchEnv
+
+    m = {**MANIFEST, "secrets": [{"name": "API_KEY"}]}
+    launcher = PluginLauncher.from_folder(str(plugin_folder(tmp_path, manifest=m)))
+    root = tmp_path / "run"
+    root.mkdir(mode=0o700)
+    launcher.runtime_root = lambda: root
+    launcher.use_secrets(Store({secret_key("com.example.chat", "API_KEY"): "s3cret"}))
+    folder = root / "plugins" / "com-example-chat" / "secrets"
+    old = os.umask(0o007)
+    try:
+        launcher.apply(RunningModel(served_id="m", base_url="http://x/v1"), _no_steps(), LaunchEnv("d", Steps(), Out()))
+        # A crash can leave a read-only temp file behind; the next write still works.
+        (folder / ".API_KEY.tmp").write_text("old")
+        (folder / ".API_KEY.tmp").chmod(0o444)
+        launcher.apply(RunningModel(served_id="m", base_url="http://x/v1"), _no_steps(), LaunchEnv("d", Steps(), Out()))
+    finally:
+        os.umask(old)
+    assert (folder / "API_KEY").stat().st_mode & 0o777 == 0o444  # uid 10001 reads it as "other"
+    assert folder.stat().st_mode & 0o777 == 0o755
+    assert (folder / "API_KEY").read_text() == "s3cret"
+
+
 def _no_steps():
     from tenstorrent.launchers.base import Preparation
 

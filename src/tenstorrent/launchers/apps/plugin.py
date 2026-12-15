@@ -320,7 +320,11 @@ class PluginLauncher(ContainerLauncher):
             target = folder / name
             if value:
                 tmp = folder / f".{name}.tmp"
-                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o444)
+                tmp.unlink(missing_ok=True)  # a read-only one left by a crash can't be opened for writing
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o444)
+                # The umask applies to os.open's mode: with 0007 the file would be 0440, and the
+                # plugin, which runs as its own user, couldn't read it.
+                os.fchmod(fd, 0o444)
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     fh.write(value)
                 os.replace(tmp, target)
