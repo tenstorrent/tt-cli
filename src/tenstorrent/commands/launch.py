@@ -330,6 +330,15 @@ def plugin(
         help="CAPABILITY=URL: an OpenAI-style server for one capability (repeatable), "
         "e.g. image-generation=http://127.0.0.1:8001/v1. The discovered model serves the rest.",
     ),
+    lan: bool = typer.Option(
+        False,
+        "--lan",
+        help="Also share the plugin's UI on the local network, to anyone with the link tt prints "
+        "(plain HTTP; they use it as you). Each launch makes a new link. Needs plugin SDK 1.8.2.",
+    ),
+    lan_port: int = typer.Option(
+        None, "--lan-port", min=1, max=65535, help="Host port for the shared UI (default 8091, or the next free one)."
+    ),
     host_network: bool = typer.Option(
         False,
         "--host-network",
@@ -365,7 +374,8 @@ def plugin(
     """
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
-    launcher = PluginLauncher.from_folder(folder, image=image, caps=parse_caps(cap), host_network=host_network)
+    launcher = PluginLauncher.from_folder(folder, image=image, caps=parse_caps(cap), host_network=host_network,
+                                          lan=lan, lan_port=lan_port)
     # Contracts: refuse hardware the plugin doesn't run on before building anything, and
     # take its secrets from tt's store.
     if (launcher.manifest.get("requires") or {}).get("hardware"):
@@ -600,7 +610,8 @@ def _renderer(payload: dict) -> Group:
     table.add_row("endpoint", payload["base_url"])
     table.add_row("tool-call parser", payload["tool_call_parser"] or "—")
     # The last four are tt launch plugin's own rows; other clients don't have them.
-    for key in ("container", "image", "endpoint_in_container", "plugin", "capabilities", "secrets", "settings"):
+    for key in ("container", "image", "endpoint_in_container", "plugin", "capabilities", "secrets", "settings",
+                "shared_on_lan"):
         if payload.get(key):
             table.add_row(key.replace("_", " "), payload[key])
     if payload["config_path"]:

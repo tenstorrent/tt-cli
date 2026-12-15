@@ -1150,3 +1150,20 @@ def test_plugin_secrets_row_says_when_the_store_is_unreadable(runner, served, mo
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
     assert "no store here" in payload["secrets"] and "TT_SECRETS_FROM=tt" in payload["steps"][-1]
+
+
+@pytest.mark.fakes_only
+def test_plugin_lan_dry_run_shows_the_shared_port(runner, served, monkeypatch, tmp_path):
+    monkeypatch.setattr("tenstorrent.launchers.base.shutil.which", lambda name, **_: None)
+    monkeypatch.setattr("tenstorrent.launchers.base._shell_path", lambda: None)
+    folder = tmp_path / "shared"
+    (folder / "app").mkdir(parents=True)
+    (folder / "manifest.json").write_text(json.dumps(
+        {"id": "com.example.shared", "version": "1.0.0", "ui": {"port": 8000, "path": "/"}}))
+    (folder / "Dockerfile").write_text("FROM scratch\n")
+    (folder / "app" / "tt_plugin_sdk.py").write_text('SDK_VERSION = "1.8.2"\n')
+    result = runner.invoke(app, ["launch", "plugin", str(folder), "--url", served("Qwen/Qwen3-32B"), "--lan",
+                                 "--lan-port", "8099", "--dry-run", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert ":8099" in payload["shared_on_lan"] and "0.0.0.0:8099:8081" in payload["steps"][-1]

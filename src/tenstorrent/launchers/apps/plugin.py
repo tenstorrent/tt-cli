@@ -43,6 +43,28 @@ from ..container import (
 )
 
 MIN_SDK = (1, 7, 0)
+# Sharing the UI on the LAN (studio2 docs/plugin-ui-sharing.md) needs the SDK's shared listener.
+MIN_SDK_LAN = (1, 8, 2)
+LAN_CONTAINER_PORT = 8081
+LAN_DEFAULT_PORT = 8091
+
+
+def lan_address() -> str:
+    """This host's address on its default route (what the LAN reaches it at), or 127.0.0.1."""
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))  # no packet is sent: this only picks the route
+            return probe.getsockname()[0]
+        except OSError:
+            return "127.0.0.1"
+
+
+def plugin_sdk_version(folder: Path) -> tuple[int, int, int] | None:
+    sdk_file = folder / "app" / "tt_plugin_sdk.py"
+    found = _SDK_VERSION.search(sdk_file.read_text(encoding="utf-8")) if sdk_file.is_file() else None
+    return tuple(int(x) for x in found.groups()) if found else None  # type: ignore[return-value]
 _CAP = re.compile(r"^[a-z][a-z0-9-]*$")
 _SDK_VERSION = re.compile(r'^SDK_VERSION\s*=\s*"(\d+)\.(\d+)\.(\d+)"', re.M)
 
@@ -199,8 +221,15 @@ class PluginLauncher(ContainerLauncher):
         image: str | None = None,
         caps: dict[str, str] | None = None,
         host_network: bool = False,
+        lan: bool = False,
+        lan_port: int | None = None,
     ) -> None:
         self.folder = folder
+        # --lan: also share the UI on the local network, to holders of a link made at each launch
+        # (studio2 docs/plugin-ui-sharing.md). The SDK in the plugin serves it on LAN_CONTAINER_PORT.
+        self.lan = lan
+        self.lan_port = lan_port
+        self.lan_token: str | None = None
         # --host-network: share the host's network, bind 127.0.0.1 only, and reach a
         # loopback model server as is. For hosts whose firewall drops container traffic
         # to the model port (ufw's default INPUT policy does).
@@ -282,9 +311,22 @@ class PluginLauncher(ContainerLauncher):
 
     @classmethod
     def from_folder(cls, folder: str, *, image: str | None = None, caps: dict[str, str] | None = None,
-                    host_network: bool = False):
+                    host_network: bool = False, lan: bool = False, lan_port: int | None = None):
         path = Path(folder).expanduser().resolve()
-        return cls(path, read_plugin(path), image=image, caps=caps, host_network=host_network)
+        manifest = read_plugin(path)
+        if lan:
+            have = plugin_sdk_version(path)
+            if have is None or have < MIN_SDK_LAN:
+                raise TTError(
+                    f"{manifest['id']} can't be shared on the local network yet.",
+                    why=f"--lan needs plugin SDK {'.'.join(map(str, MIN_SDK_LAN))} or later; this plugin has "
+                    f"{'.'.join(map(str, have)) if have else 'unknown'}.",
+                    next_step="Update the plugin's SDK files (`tt_plugin.py sync`), then retry.",
+                    exit_code=ExitCode.UNSUPPORTED,
+                )
+            if not manifest.get("ui"):
+                raise TTError(f"{manifest['id']} has no web UI to share.", exit_code=ExitCode.USAGE)
+        return cls(path, manifest, image=image, caps=caps, host_network=host_network, lan=lan, lan_port=lan_port)
 
     @classmethod
     def from_id(cls, plugin_id: str) -> "PluginLauncher":
@@ -305,10 +347,37 @@ class PluginLauncher(ContainerLauncher):
             env[cap_env(cap)] = inner_url
         for cap, url in sorted(self.caps.items()):
             env[cap_env(cap)] = url if self.host_network else container_base_url(url)
+        # Always set, so a container started with --lan is recreated by a launch without it
+        # (and the other way round): an empty value turns sharing off.
+        if self.lan:
+            import hashlib
+            import secrets as _secrets
+
+            if self.lan_token is None:  # one link per launch; the next launch's link replaces it
+                self.lan_token = _secrets.token_urlsafe(32)
+            env["TT_LAN_PORT"] = str(self.lan_port if self.host_network else LAN_CONTAINER_PORT)
+            env["TT_LAN_TOKEN_SHA256"] = hashlib.sha256(self.lan_token.encode()).hexdigest()
+        else:
+            env["TT_LAN_PORT"] = ""
+            env["TT_LAN_TOKEN_SHA256"] = ""
         return env
 
     def plan(self, model, options, *, executable, runner) -> Preparation:
         self._host_url = model.base_url
+        if self.lan and self.lan_port is None:
+            from ..container import port_is_free
+
+            # Keep the port a running shared container already has, so a relaunch only changes the link.
+            if executable:
+                found = runner.capture([executable, "port", self.container, f"{LAN_CONTAINER_PORT}/tcp"], check=False)
+                for line in (found.stdout or "").splitlines():
+                    tail = line.rsplit(":", 1)[-1].strip()
+                    if tail.isdigit():
+                        self.lan_port = int(tail)
+                        break
+            if self.lan_port is None:
+                self.lan_port = next((p for p in range(LAN_DEFAULT_PORT, LAN_DEFAULT_PORT + 50) if port_is_free(p)),
+                                     LAN_DEFAULT_PORT)
         prep = super().plan(model, options, executable=executable, runner=runner)
         url = prep.url.rstrip("/") if prep.url else None
         steps = list(prep.steps)
@@ -328,6 +397,12 @@ class PluginLauncher(ContainerLauncher):
             rows["capabilities"] = ", ".join(f"{c}={u}" for c, u in sorted(self.caps.items()))
         if self.secret_names:
             rows["secrets"] = self.secrets_row()
+        if self.lan:
+            rows["shared_on_lan"] = (f"http://{lan_address()}:{self.lan_port} — anyone with the link uses it as you; "
+                                     "the link is printed when it starts, and each launch makes a new one")
+            consent = (consent or f"Run {self.container}") + (
+                f", and share its UI on the local network on port {self.lan_port} (plain HTTP; anyone with "
+                "the link uses it as you)")
         return Preparation(
             rows=rows,
             config=prep.config,
@@ -361,6 +436,15 @@ class PluginLauncher(ContainerLauncher):
         if wait_until_ready(f"{base}{self.health_path}", self.ready_timeout_s):
             env.output.status(f"{self.plugin_id} is ready at {prep.url}")
             env.output.status(f"Its settings and model servers: {base}/_tt/configure")
+            if self.lan and self.lan_token:
+                env.output.status(
+                    f"Shared on your local network: http://{lan_address()}:{self.lan_port}/_tt/lan/{self.lan_token}"
+                )
+                env.output.status(
+                    "Anyone with that link uses the app as you. Launching again makes a new link and turns the old "
+                    f"one off; `tt launch stop plugin:{self.plugin_id}` stops sharing. If a firewall blocks port "
+                    f"{self.lan_port} from the LAN, open it."
+                )
             return
         env.output.warn(
             f"{self.plugin_id} did not answer within {int(self.ready_timeout_s)}s — it may still be "
@@ -391,6 +475,10 @@ class PluginLauncher(ContainerLauncher):
                         published = int(item.split("=", 1)[1])
             except (ValueError, TypeError):
                 pass
+        if state != "absent" and isinstance(configured_for, dict):
+            # A container from before --lan existed wasn't shared: the same as an empty value.
+            configured_for.setdefault("TT_LAN_PORT", "")
+            configured_for.setdefault("TT_LAN_TOKEN_SHA256", "")
         return state, configured_for, published
 
     def _run_argv(self, executable: str, model: RunningModel, inner_url: str, web_port: int) -> list[str]:
@@ -402,6 +490,9 @@ class PluginLauncher(ContainerLauncher):
             # Loopback only: a standalone plugin has no login of its own.
             network = ["-p", f"127.0.0.1:{web_port}:{self.container_port}",
                        "--add-host", f"{_HOST_ALIAS}:host-gateway"]
+            if self.lan:
+                # The shared listener answers only the share link and the UI (the SDK's LanGate).
+                network += ["-p", f"0.0.0.0:{self.lan_port}:{LAN_CONTAINER_PORT}"]
         argv = [
             executable, "run", "-d",
             "--name", self.container,

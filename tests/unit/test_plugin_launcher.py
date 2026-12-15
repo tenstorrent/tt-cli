@@ -262,3 +262,37 @@ def test_runtime_root_refuses_a_folder_someone_else_owns(tmp_path, monkeypatch):
     with pytest.raises(TTError) as err:
         plugin.runtime_root()
     assert err.value.reason == "plugin.unsafe_runtime_dir"
+
+
+# -- sharing the UI on the LAN (studio2 docs/plugin-ui-sharing.md) -----------------------------
+def test_lan_publishes_the_shared_listener_with_a_hashed_token(tmp_path):
+    import hashlib
+
+    from tenstorrent.launchers.apps.plugin import LAN_CONTAINER_PORT
+
+    launcher = PluginLauncher.from_folder(str(plugin_folder(tmp_path, sdk="1.8.2")), lan=True, lan_port=8095)
+    model = RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1")
+    prep = launcher.plan(model, LaunchOptions(web_port=3090), executable="/usr/bin/docker", runner=Absent())
+    run = prep.steps[-1]
+    assert f"0.0.0.0:8095:{LAN_CONTAINER_PORT}" in run and f"TT_LAN_PORT={LAN_CONTAINER_PORT}" in run
+    token = launcher.lan_token
+    assert token and f"TT_LAN_TOKEN_SHA256={hashlib.sha256(token.encode()).hexdigest()}" in run
+    assert not any(token in a for a in run)  # the token itself is never on the command line
+    assert "127.0.0.1:3090:8000" in run       # the owner's port stays on loopback
+    assert "8095" in prep.rows["shared_on_lan"] and "as you" in prep.consent
+
+
+def test_lan_needs_sdk_1_8_2_and_a_ui(tmp_path):
+    with pytest.raises(TTError) as exc:
+        PluginLauncher.from_folder(str(plugin_folder(tmp_path / "a", sdk="1.8.1")), lan=True)
+    assert "1.8.2" in exc.value.why
+    headless = {k: v for k, v in MANIFEST.items() if k != "ui"}
+    with pytest.raises(TTError):
+        PluginLauncher.from_folder(str(plugin_folder(tmp_path / "b", sdk="1.8.2", manifest=headless)), lan=True)
+
+
+def test_without_lan_sharing_is_off(tmp_path):
+    launcher = PluginLauncher.from_folder(str(plugin_folder(tmp_path)))
+    model = RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1")
+    run = launcher.plan(model, LaunchOptions(web_port=3090), executable="/usr/bin/docker", runner=Absent()).steps[-1]
+    assert "TT_LAN_PORT=" in run and not any(a.startswith("0.0.0.0:") for a in run)
