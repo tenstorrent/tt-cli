@@ -4,10 +4,10 @@
 """`tt self update`: upgrade tt through the tool that owns its environment.
 
 Only isolated layouts are acted on (see layout.py). The version is pinned to exactly
-what the check found, so the install does what the notice said and prereleases are
-excluded by construction. Everything else exits UNSUPPORTED with the command to run by
-hand — pip and uv resolve only the requested package, and a shared venv's other
-tenants are the user's to weigh, not ours.
+what the check found for the channel, so the install does what the notice said and
+pre-releases arrive only on the beta channel. Everything else exits UNSUPPORTED with
+the command to run by hand — pip and uv resolve only the requested package, and a
+shared venv's other tenants are the user's to weigh, not ours.
 
 Order of operations matters: the running process has tt's *old* modules loaded and
 still imports lazily, so the installer runs last and nothing after it imports anything
@@ -22,6 +22,8 @@ import sys
 from typing import Any
 
 from .. import __version__
+from ..channel import CONFIG_KEY as CHANNEL_KEY
+from ..channel import Channel, current_channel
 from ..errors import ExitCode, TTError
 from . import check as check_module
 from .layout import (
@@ -54,6 +56,13 @@ def _has_pip() -> bool:
     import importlib.util
 
     return importlib.util.find_spec("pip") is not None
+
+
+def _is_plain_upgrade(version: str) -> bool:
+    """A newer final release: the one case an unpinned upgrade command resolves to."""
+    from packaging.version import Version
+
+    return not Version(version).is_prerelease and check_module.is_newer(version, __version__)
 
 
 def upgrade_command(layout: InstallLayout, version: str) -> tuple[list[str], dict[str, str]]:
@@ -94,7 +103,10 @@ def upgrade_command(layout: InstallLayout, version: str) -> tuple[list[str], dic
         # pipx's venvs live under PIPX_HOME/venvs/<name>; the running prefix is that
         # venv, so PIPX_HOME is two levels up. `upgrade` takes no version — the venv is
         # isolated, so what it resolves is what the check saw; verified afterwards.
+        # It never reaches a pre-release or goes down, so those reinstall pinned.
         env.setdefault("PIPX_HOME", str(layout.prefix.parent.parent))
+        if not _is_plain_upgrade(version):
+            return [pipx, "install", "--force", requirement], env
         return [pipx, "upgrade", PACKAGE], env
     if layout.kind == KIND_VENV:
         # Same installer that wrote the venv: a uv-made venv has no pip module, and a
@@ -143,7 +155,7 @@ def installed_version(layout: InstallLayout) -> str | None:
     return proc.stdout.strip() or None
 
 
-def _fetch_latest(appctx: Any, *, offline: bool) -> check_module.CheckResult:
+def _fetch_latest(appctx: Any, *, offline: bool, channel: Channel) -> check_module.CheckResult:
     if offline:
         raise TTError(
             "Checking for a newer tt needs the network.",
@@ -151,7 +163,7 @@ def _fetch_latest(appctx: Any, *, offline: bool) -> check_module.CheckResult:
             next_step="Re-run without --offline.",
             exit_code=ExitCode.OFFLINE,
         )
-    result = check_module.run_check(appctx.paths, current=__version__)
+    result = check_module.run_check(appctx.paths, current=__version__, channel=channel)
     if result.error and result.latest is None:
         raise TTError(
             "Could not determine the latest tt release.",
@@ -184,8 +196,11 @@ def _stdin_is_interactive() -> bool:
         return False
 
 
-def perform_upgrade(appctx: Any, layout: InstallLayout, latest: str) -> dict:
+def perform_upgrade(
+    appctx: Any, layout: InstallLayout, latest: str, *, channel: Channel = Channel.STABLE
+) -> dict:
     """Run the owning tool. Returns the JSON-shaped record of what happened."""
+    upgrade = check_module.is_newer(latest, __version__)
     argv, env = upgrade_command(layout, latest)
     on_path = shutil.which("tt")
     if not tt_on_path_matches(layout.prefix, on_path):
@@ -196,13 +211,14 @@ def perform_upgrade(appctx: Any, layout: InstallLayout, latest: str) -> dict:
             exit_code=ExitCode.UNSUPPORTED,
             details={"on_path": on_path, "prefix": str(layout.prefix)},
         )
-    appctx.output.status(f"Upgrading tt {__version__} → {latest} via {os.path.basename(argv[0])}…")
+    verb = "Upgrading" if upgrade else "Switching"
+    appctx.output.status(f"{verb} tt {__version__} → {latest} via {os.path.basename(argv[0])}…")
     appctx.output.debug("$ " + " ".join(argv))
     # Nothing below this line may import a module that is not already loaded.
     appctx.runner.stream(argv, env=env, tool=f"{os.path.basename(argv[0])} (upgrading tt)")
     now_installed = installed_version(layout)
     record = {
-        "status": "upgraded",
+        "status": "upgraded" if upgrade else "switched",
         "from": __version__,
         "to": now_installed or latest,
         "command": argv,
@@ -214,55 +230,82 @@ def perform_upgrade(appctx: Any, layout: InstallLayout, latest: str) -> dict:
         )
         record["status"] = "mismatch"
     try:
-        check_module.UpdateState(appctx.paths).record(latest=latest, current=now_installed or latest)
+        check_module.UpdateState(appctx.paths).record(
+            latest=latest, current=now_installed or latest, channel=channel
+        )
     except Exception:
         pass
     return record
 
 
-def run_self_update(appctx: Any, *, check_only: bool, yes: bool) -> dict:
-    """The body of `tt self update`."""
+def _hint(layout: InstallLayout, latest: str | None, channel: Channel | None) -> str:
+    if layout.isolated:
+        return f"tt self update --channel {channel.value}" if channel else "tt self update"
+    if latest and not _is_plain_upgrade(latest):
+        return layout.pinned_hint(latest)
+    return layout.manual_hint
+
+
+def _save_channel(appctx: Any, channel: Channel | None) -> bool:
+    """Persist an explicitly requested channel. True if the setting changed."""
+    if channel is None or channel is current_channel(appctx.config):
+        return False
+    appctx.config.set(CHANNEL_KEY, channel.value)
+    return True
+
+
+def run_self_update(
+    appctx: Any, *, check_only: bool, yes: bool, channel: Channel | None = None
+) -> dict:
+    """The body of `tt self update`. `channel` switches channels; without it the
+    current one is followed."""
     layout = detect_layout()
     current = __version__
+    target = channel or current_channel(appctx.config)
     if check_only and appctx.offline:
-        cached = check_module.UpdateState(appctx.paths).load()
-        latest = cached.get("latest") if cached.get("current") == current else None
+        latest = check_module.UpdateState(appctx.paths).cached_latest(current, channel=target)
         if latest is None:
             raise TTError(
                 "No cached update check is available for this version.",
                 why="--offline forbids the lookup and nothing was recorded earlier.",
                 exit_code=ExitCode.OFFLINE,
             )
-        result = check_module.CheckResult(current, str(latest), "cache")
+        result = check_module.CheckResult(current, latest, "cache", channel=target)
     else:
-        result = _fetch_latest(appctx, offline=appctx.offline)
+        result = _fetch_latest(appctx, offline=appctx.offline, channel=target)
+    latest = result.latest
     base = {
         "current": current,
-        "latest": result.latest,
+        "latest": latest,
+        "channel": target.value,
         "layout": layout.to_dict(),
-        "hint": "tt self update" if layout.isolated else layout.manual_hint,
+        "hint": _hint(layout, latest, channel),
     }
-    if not result.newer:
-        return {**base, "status": "up-to-date"}
+    if not check_module.needs_install(latest, current, target):
+        changed = False if check_only else _save_channel(appctx, channel)
+        return {**base, "status": "up-to-date", "channel_changed": changed}
     if check_only:
         return {**base, "status": "available"}
+    assert latest is not None
     if not layout.isolated:
+        _save_channel(appctx, channel)
         raise TTError(
             "tt cannot upgrade itself in this environment.",
             why=layout.detail,
-            next_step=layout.manual_hint,
+            next_step=base["hint"],
             exit_code=ExitCode.UNSUPPORTED,
-            details={"layout": layout.to_dict(), "latest": result.latest},
+            details={"layout": layout.to_dict(), "latest": latest},
         )
-    assert result.latest is not None
-    if not _confirm(
-        appctx,
-        f"Upgrade tt {current} → {result.latest}?",
-        yes=yes,
-        interactive=_stdin_is_interactive(),
-    ):
+    question = (
+        f"Upgrade tt {current} → {latest}?"
+        if check_module.is_newer(latest, current)
+        else f"Switch tt to the {target.value} channel: {current} → {latest}?"
+    )
+    if not _confirm(appctx, question, yes=yes, interactive=_stdin_is_interactive()):
         return {**base, "status": "declined"}
-    return {**base, **perform_upgrade(appctx, layout, result.latest)}
+    changed = _save_channel(appctx, channel)
+    record = perform_upgrade(appctx, layout, latest, channel=target)
+    return {**base, **record, "channel_changed": changed}
 
 
 def _latest_for_update(appctx: Any, *, dry_run: bool) -> str | None:
@@ -272,11 +315,12 @@ def _latest_for_update(appctx: Any, *, dry_run: bool) -> str | None:
     place where knowing matters most, because a newer tt carries newer pins). A
     --dry-run preview never waits on the network: it uses whatever the cache says."""
     state = check_module.UpdateState(appctx.paths)
-    if not state.is_stale():
-        return state.pending(__version__)
+    channel = current_channel(appctx.config)
+    if not state.is_stale(channel=channel):
+        return state.pending(__version__, channel=channel)
     if dry_run:
         return None
-    result = check_module.run_check(appctx.paths, current=__version__, timeout=3)
+    result = check_module.run_check(appctx.paths, current=__version__, channel=channel, timeout=3)
     return result.latest if result.newer else None
 
 
@@ -321,7 +365,7 @@ def offer_before_update(appctx: Any, *, offline: bool, dry_run: bool = False) ->
     output.status(notice, style="yellow")
     if not typer.confirm("Upgrade tt before updating the system?", default=True):
         return False
-    perform_upgrade(appctx, layout, latest)
+    perform_upgrade(appctx, layout, latest, channel=current_channel(appctx.config))
     output.status(
         f"tt is now {latest}. Re-run `tt update` to continue with the new version.",
         style="green",

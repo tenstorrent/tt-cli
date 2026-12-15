@@ -16,8 +16,10 @@ from pathlib import Path
 import pytest
 
 from tenstorrent import __version__
+from tenstorrent.channel import Channel
 from tenstorrent.cli import app
 from tenstorrent.config.paths import get_paths
+from tenstorrent.config.store import ConfigStore
 from tenstorrent.selfupdate import check as C
 from tenstorrent.selfupdate import layout as L
 from tenstorrent.selfupdate import update as U
@@ -487,3 +489,113 @@ def test_update_refreshes_a_stale_cache_once(
     result = runner.invoke(app, ["update", "--yes"])
     assert f"→ {NEWER}" in result.output
     assert not state.is_stale() and state.pending(__version__) == NEWER
+
+
+# -- channels --------------------------------------------------------------------------
+BETA = "99.0.0b1"
+
+
+def _channel():
+    return ConfigStore(get_paths()).get("update.channel")
+
+
+def test_stable_channel_ignores_pre_releases(runner, source, uv_tool_layout):
+    source("0.0.1", BETA)
+    result = runner.invoke(app, ["self", "update", "--check", "--json"])
+    assert result.exit_code == 0, result.output
+    assert _json(result)["status"] == "up-to-date"
+
+
+def test_check_on_the_beta_channel_changes_nothing(runner, source, uv_tool_layout):
+    source("0.0.1", BETA)
+    result = runner.invoke(app, ["self", "update", "--check", "--channel", "beta", "--json"])
+    assert result.exit_code == 0, result.output
+    data = _json(result)
+    assert (data["status"], data["latest"], data["channel"]) == ("available", BETA, "beta")
+    assert data["hint"] == "tt self update --channel beta"
+    assert _channel() == "stable"
+
+
+def test_switching_to_beta_installs_the_pinned_beta_and_saves_the_channel(
+    runner, source, uv_tool_layout, uv_bin, monkeypatch
+):
+    source("0.0.1", BETA)
+    monkeypatch.setattr(U, "installed_version", lambda layout: BETA)
+    result = runner.invoke(app, ["self", "update", "--channel", "beta", "--yes", "--json"])
+    assert result.exit_code == 0, result.output
+    data = _json(result)
+    assert (data["status"], data["to"], data["channel_changed"]) == ("upgraded", BETA, True)
+    argv = [json.loads(line) for line in uv_bin.read_text().splitlines()]
+    assert argv[0][-1] == f"tenstorrent=={BETA}"
+    assert _channel() == "beta"
+    assert C.UpdateState(get_paths()).cached_latest(BETA, channel=Channel.BETA) == BETA
+
+
+def test_switching_to_beta_with_nothing_newer_still_saves_the_channel(runner, source, uv_tool_layout):
+    source("0.0.1")
+    result = runner.invoke(app, ["self", "update", "--channel", "beta", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert "Now on the beta channel" in result.output
+    assert _channel() == "beta"
+
+
+def test_switching_back_to_stable_from_a_beta_build_goes_down(
+    runner, source, uv_tool_layout, uv_bin, monkeypatch
+):
+    ConfigStore(get_paths()).set("update.channel", "beta")
+    monkeypatch.setattr(U, "__version__", BETA)
+    monkeypatch.setattr(U, "installed_version", lambda layout: "1.0.0")
+    source("1.0.0", BETA)
+    result = runner.invoke(app, ["self", "update", "--channel", "stable", "--yes", "--json"])
+    assert result.exit_code == 0, result.output
+    data = _json(result)
+    assert (data["status"], data["from"], data["to"]) == ("switched", BETA, "1.0.0")
+    argv = [json.loads(line) for line in uv_bin.read_text().splitlines()]
+    assert argv[0][-1] == "tenstorrent==1.0.0"
+    assert _channel() == "stable"
+
+
+def test_check_describes_a_switch_down_as_a_switch(runner, source, uv_tool_layout, monkeypatch):
+    monkeypatch.setattr(U, "__version__", BETA)
+    source("1.0.0", BETA)
+    result = runner.invoke(app, ["self", "update", "--check", "--channel", "stable"])
+    assert result.exit_code == 0, result.output
+    assert f"Switching to the stable channel installs tt 1.0.0 (you have {BETA})" in result.output
+    assert "is available" not in result.output
+
+
+def test_an_unconfirmed_switch_leaves_the_channel_alone(runner, source, uv_tool_layout, uv_bin):
+    source("0.0.1", BETA)
+    result = runner.invoke(app, ["self", "update", "--channel", "beta"])
+    assert result.exit_code == 2, result.output
+    assert _channel() == "stable"
+    assert not uv_bin.exists()
+
+
+def test_shared_venv_gets_the_pinned_command_for_a_beta(runner, source, shared_layout):
+    source("0.0.1", BETA)
+    result = runner.invoke(app, ["self", "update", "--channel", "beta", "--yes"])
+    assert result.exit_code == 7, result.output
+    assert f"/venv/bin/python -m pip install tenstorrent=={BETA}" in result.output
+    assert _channel() == "beta"
+
+
+def test_an_unknown_channel_is_a_usage_error(runner, source, uv_tool_layout):
+    result = runner.invoke(app, ["self", "update", "--channel", "nightly"])
+    assert result.exit_code == 2
+
+
+def test_pipx_reinstalls_pinned_for_a_beta(tmp_path, monkeypatch):
+    layout = L.InstallLayout(
+        L.KIND_PIPX, tmp_path / "pipx" / "venvs" / "tenstorrent", "pip", __version__, "python",
+    )
+    monkeypatch.setattr(U.shutil, "which", lambda name: "/usr/bin/pipx" if name == "pipx" else None)
+    argv, _ = U.upgrade_command(layout, BETA)
+    assert argv == ["/usr/bin/pipx", "install", "--force", f"tenstorrent=={BETA}"]
+
+
+def test_the_notice_follows_the_configured_channel(runner, source, uv_tool_layout, interactive, spawns):
+    ConfigStore(get_paths()).set("update.channel", "beta")
+    C.UpdateState(get_paths()).record(latest=BETA, current=__version__, channel=Channel.BETA)
+    result = runner.invoke(app, ["config", "path"])
+    assert BETA in result.output
