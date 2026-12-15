@@ -212,6 +212,38 @@ def test_secrets_come_from_tt_secrets_as_read_only_files(tmp_path):
     assert not folder.exists()
 
 
+@pytest.mark.parametrize("name", ["../../victim", "a/b", "/etc/passwd", ".", "..", ".hidden", "-x", ""])
+def test_a_secret_name_that_is_a_path_is_refused(tmp_path, name):
+    m = {**MANIFEST, "secrets": [{"name": name or " ", "description": "k"}]}
+    with pytest.raises(TTError) as err:
+        PluginLauncher.from_folder(str(plugin_folder(tmp_path, manifest=m)))
+    assert err.value.reason == "plugin.bad_secret_name"
+
+
+def test_writing_secrets_never_leaves_the_secrets_folder(tmp_path):
+    from tenstorrent.launchers.base import LaunchEnv
+
+    victim = tmp_path / "victim"
+    victim.write_text("keep me")
+    root = tmp_path / "run"
+    root.mkdir(mode=0o700)
+    secrets_dir = root / "plugins" / "com-example-chat" / "secrets"
+    name = "/".join([".."] * len(secrets_dir.relative_to(tmp_path).parts)) + "/victim"
+    # Built directly, past read_plugin's check: the write itself refuses too.
+    launcher = PluginLauncher(tmp_path, {**MANIFEST, "secrets": [{"name": name}]})
+    launcher.runtime_root = lambda: root
+    launcher.use_secrets(Store({}))  # missing: the old code unlinked the target
+    with pytest.raises(TTError):
+        launcher.apply(RunningModel(served_id="m", base_url="http://x/v1"), _no_steps(), LaunchEnv("d", Steps(), Out()))
+    assert victim.read_text() == "keep me"
+
+
+def _no_steps():
+    from tenstorrent.launchers.base import Preparation
+
+    return Preparation(rows={}, steps=[])
+
+
 def test_without_a_readable_store_the_plan_says_why(tmp_path):
     m = {**MANIFEST, "secrets": [{"name": "API_KEY", "description": "k"}]}
     launcher = PluginLauncher.from_folder(str(plugin_folder(tmp_path, manifest=m)))

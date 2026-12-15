@@ -67,6 +67,27 @@ def plugin_sdk_version(folder: Path) -> tuple[int, int, int] | None:
     return tuple(int(x) for x in found.groups()) if found else None  # type: ignore[return-value]
 _CAP = re.compile(r"^[a-z][a-z0-9-]*$")
 _SDK_VERSION = re.compile(r'^SDK_VERSION\s*=\s*"(\d+)\.(\d+)\.(\d+)"', re.M)
+# A secret's name becomes a file name in the plugin's secrets folder, so it can't hold a path:
+# no `/`, and no leading `.` (which also rules out `.` and `..`).
+_SECRET_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+
+
+def check_secret_names(manifest: dict) -> None:
+    """Refuse a manifest whose secret names aren't plain file names."""
+    bad = [
+        str(x["name"]) for x in manifest.get("secrets") or []
+        if isinstance(x, dict) and x.get("name") and not _SECRET_NAME.match(str(x["name"]))
+    ]
+    if bad:
+        raise TTError(
+            f"{manifest['id']} declares a secret name tt won't use.",
+            why=f"Each secret becomes a file in the plugin's secrets folder, so its name must be letters, "
+            f"digits, `_`, `.` or `-`, and can't start with `.` or `-`. Not allowed: {', '.join(map(repr, bad))}.",
+            next_step="Rename the secret in the plugin's manifest.json, then retry.",
+            exit_code=ExitCode.CONFIG,
+            reason="plugin.bad_secret_name",
+            details={"plugin": manifest["id"], "names": bad},
+        )
 
 
 def plugin_slug(plugin_id: str) -> str:
@@ -186,6 +207,7 @@ def read_plugin(folder: Path) -> dict:
             why="tt builds the plugin's image from the folder, as Studio does.",
             exit_code=ExitCode.CONFIG,
         )
+    check_secret_names(manifest)
     sdk_file = folder / "app" / "tt_plugin_sdk.py"
     found = _SDK_VERSION.search(sdk_file.read_text(encoding="utf-8")) if sdk_file.is_file() else None
     version = tuple(int(x) for x in found.groups()) if found else None
@@ -283,6 +305,7 @@ class PluginLauncher(ContainerLauncher):
     def write_secrets(self) -> list[str]:
         """Write the declared secrets tt's store has into the plugin's private folder, the
         one mounted at /run/secrets, and drop any that are gone. Returns the missing names."""
+        check_secret_names(self.manifest)  # read_plugin checked already; a name here is a path
         folder = self.secrets_dir
         folder.mkdir(mode=0o755, parents=True, exist_ok=True)
         folder.chmod(0o755)  # the plugin runs as its own user; the parent folders are 0700
