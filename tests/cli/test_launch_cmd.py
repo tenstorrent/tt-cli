@@ -1093,6 +1093,7 @@ def test_no_server_blames_loading_first_because_serve_returns_early(runner, fake
 
 # -- deep-research: an app tt installs, run from its own home folder --------------
 COHOST = "raahemnabeel/cohost-ornith-35b-qwen3vl"
+DEFAULT = "raahemnabeel/cohost-qwen38-27b-dflash-qwen3vl"  # the default recipe's one bundle
 
 
 @pytest.fixture
@@ -1100,7 +1101,9 @@ def deep_research(monkeypatch, tmp_path, fake_docker_containers, model_manager_b
     """A fake `ttdr` that lists the recipes in fakes/data/ttdr_recipes.json and records
     anything else it ran with its TTDR_HOME, the endpoints answering (`serve.answering`),
     `serve.installs` (what tt asked the registry to install), `serve.installed()` (as if
-    installed before), and `serve(*bundles, app_running=False)` to set what docker reports."""
+    installed before), `serve.add_recipe(name)` (another recipe on the cohost-ornith-35b
+    bundle) and
+    `serve(*bundles, app_running=False)` to set what docker reports."""
     from tenstorrent.launchers.base import RunningModel
 
     home = tmp_path / ".tt-deep-research"
@@ -1172,7 +1175,16 @@ def deep_research(monkeypatch, tmp_path, fake_docker_containers, model_manager_b
     def calls() -> list[dict]:
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
+    def add_recipe(name: str) -> None:
+        listed = json.loads(recipes_json.read_text())
+        base = next(r for r in listed if r["name"] == "cohost-ornith-35b")
+        listed.append({**base, "name": name, "path": f"recipes/{name}.toml", "default": False})
+        extended = tmp_path / "ttdr_recipes.json"
+        extended.write_text(json.dumps(listed))
+        monkeypatch.setenv("FAKE_TTDR_RECIPES", str(extended))
+
     serve.home, serve.calls, serve.tt_model_calls = home, calls, tt_model_calls
+    serve.add_recipe = add_recipe
     serve.installs, serve.installed, serve.started_with = installs, installed, started_with
     serve.answering = True
     return serve
@@ -1195,18 +1207,19 @@ def test_deep_research_installs_ttdr_and_runs_up_with_the_recipe_for_the_served_
 
 
 @pytest.mark.fakes_only
-def test_deep_research_default_is_separate_chips_and_ttdr_serves_them(runner, deep_research):
-    """Nothing running: the default recipe starts, with no tt-model serve and no cohost."""
+def test_deep_research_default_is_one_cohost_bundle_ttdr_serves(runner, deep_research):
+    """Nothing running: the default recipe starts; `ttdr up` serves its cohost bundle (with
+    `tt serve`), tt only installs the app."""
     deep_research()
     deep_research.answering = False
     result = runner.invoke(app, ["launch", "deep-research", "--yes"])
     assert result.exit_code == 0, result.output
-    assert deep_research.tt_model_calls() == []
+    assert deep_research.tt_model_calls() == []  # ttdr serves it, not tt
+    assert deep_research.installs == ["tt-deep-research"]
     assert deep_research.calls() == [{
         "argv": ["up", "--recipe", "recipe.toml"],
         "home": str(deep_research.home),
     }]
-    assert "cohost" not in result.output
     assert "connected" not in result.output  # ttdr up reported; tt adds no table
 
 
@@ -1221,8 +1234,7 @@ def test_deep_research_asks_once_and_warns_a_cold_start_is_slow(
     result = runner.invoke(app, ["launch", "deep-research", "--recipe", "default"])
     assert result.exit_code == 0, result.output
     assert len(asked) == 1
-    assert "ttdr up --recipe recipe.toml" in asked[0] and "10-15 minutes" in asked[0]
-    assert "cohost" not in asked[0]
+    assert "ttdr up --recipe recipe.toml" in asked[0] and "about 20 minutes" in asked[0]
 
 
 @pytest.mark.fakes_only
@@ -1254,13 +1266,11 @@ def _answer(monkeypatch, text: str) -> list[dict]:
 def test_deep_research_offers_its_recipes_on_a_free_board(runner, deep_research, monkeypatch):
     deep_research()
     deep_research.answering = False
-    asked = _answer(monkeypatch, "3")  # 2 is the sandboxed variant
+    asked = _answer(monkeypatch, "4")  # in ttdr's order: 4 is ornith-35b
     result = runner.invoke(app, ["launch", "deep-research"])
     assert result.exit_code == 0, result.output
     assert asked == [{"question": "Start which recipe", "default": "1"}]  # 1 is default
-    assert deep_research.calls()[0]["argv"] == [
-        "up", "--recipe", "recipes/cohost-ornith-35b.toml"
-    ]
+    assert deep_research.calls()[0]["argv"] == ["up", "--recipe", "recipes/ornith-35b.toml"]
 
 
 @pytest.mark.fakes_only
@@ -1268,7 +1278,8 @@ def test_deep_research_asks_which_when_several_recipes_fit_what_is_running(
     runner, deep_research, monkeypatch
 ):
     deep_research(COHOST)
-    asked = _answer(monkeypatch, "2")
+    deep_research.add_recipe("cohost-ornith-35b-variant")
+    asked = _answer(monkeypatch, "1")
     result = runner.invoke(app, ["launch", "deep-research"])
     assert result.exit_code == 0, result.output
     assert len(asked) == 1
@@ -1278,9 +1289,10 @@ def test_deep_research_asks_which_when_several_recipes_fit_what_is_running(
 @pytest.mark.fakes_only
 def test_deep_research_without_a_terminal_names_the_recipes_that_fit(runner, deep_research):
     deep_research(COHOST)
+    deep_research.add_recipe("cohost-ornith-35b-variant")
     result = runner.invoke(app, ["launch", "deep-research", "--yes"])
     assert result.exit_code == ExitCode.USAGE
-    assert "cohost-ornith-35b-sandboxed-python" in result.output.replace("\n", "")
+    assert "cohost-ornith-35b-variant" in result.output.replace("\n", "")
     assert deep_research.calls() == []
 
 
@@ -1335,7 +1347,8 @@ def test_deep_research_lists_its_recipes(runner, deep_research):
     assert result.exit_code == 0, result.output
     rows = json.loads(result.stdout)
     assert [r["recipe"] for r in rows] == [
-        "ornith-35b", "cohost-ornith-35b-sandboxed-python", "cohost-ornith-35b"
+        "cohost-qwen38-27b-dflash", "cohost-ornith-35b", "inkling-2-mini-split", "ornith-35b",
+        "web-search-tavily",
     ]
     assert set(rows[0]) == {"recipe", "default", "serves", "about"}
     assert deep_research.calls() == []
@@ -1367,7 +1380,6 @@ def test_deep_research_dry_run_shows_the_default_recipe(runner, deep_research):
     payload = json.loads(result.stdout)
     assert payload["recipe"] == "recipe.toml"
     assert payload["steps"][0][1:] == ["up", "--recipe", "recipe.toml"]
-    assert "cohost" not in result.stdout
     assert deep_research.installs == [] and deep_research.calls() == []
 
 
@@ -1383,9 +1395,9 @@ def test_deep_research_dry_run_before_it_is_installed_installs_nothing(runner, d
 @pytest.mark.fakes_only
 def test_deep_research_recipe_override_skips_matching(runner, deep_research):
     deep_research()  # nothing matched by bundle, but the endpoints answer
-    result = runner.invoke(app, ["launch", "deep-research", "--recipe", "rerank-qwen3-vl"])
+    result = runner.invoke(app, ["launch", "deep-research", "--recipe", "web-search-tavily"])
     assert result.exit_code == 0, result.output
-    assert deep_research.calls()[0]["argv"][-1] == "recipes/rerank-qwen3-vl.toml"
+    assert deep_research.calls()[0]["argv"][-1] == "recipes/web-search-tavily.toml"
 
 
 @pytest.mark.fakes_only
@@ -1537,12 +1549,12 @@ def test_a_client_defaults_to_deep_researchs_llm_among_its_models(
     """The recipe also serves an embedder and a reranker; a chat client wants its LLM."""
     from tenstorrent.launchers.base import RunningModel
 
-    deep_research(COHOST)
+    deep_research(DEFAULT)
     deep_research.installed()
     fake_client_named("hermes")
     served = [
         RunningModel(served_id=m, base_url=f"http://127.0.0.1:{port}/v1")
-        for m, port in [("Qwen/Qwen3-VL-Embedding-8B", 8002), ("ornith-ai/Ornith-1.5-35B-A3B", 8000),
+        for m, port in [("Qwen/Qwen3-VL-Embedding-8B", 8005), ("Qwen/Qwen3.8-27B", 8000),
                         ("Qwen/Qwen3-VL-Reranker-8B", 8004)]
     ]
     monkeypatch.setattr("tenstorrent.commands.launch._discover_local", lambda appctx: served)
@@ -1555,5 +1567,5 @@ def test_a_client_defaults_to_deep_researchs_llm_among_its_models(
     monkeypatch.setattr("tenstorrent.tools.runner.os.execvpe", fake_execvpe)
     result = runner.invoke(app, ["launch", "hermes"])
     assert result.exit_code == 0, result.output
-    assert passed["argv"][-1] == "ornith-ai/Ornith-1.5-35B-A3B"
+    assert passed["argv"][-1] == "Qwen/Qwen3.8-27B"
     assert "choose with --model" not in result.output

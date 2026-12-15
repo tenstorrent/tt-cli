@@ -136,7 +136,8 @@ class DeepResearch:
                     f"{model['model']} is not answering at {model['url']} yet.",
                     why="Its bundle is running but still loading; starting now would have "
                     "`ttdr up` serve it a second time.",
-                    next_step=f"Watch `tt model logs {model['bundle']} --follow`, then re-run.",
+                    next_step=f"Watch `tt model logs {_bundle_of(model, recipe)} --follow`, "
+                    "then re-run.",
                     exit_code=ExitCode.ERROR,
                     details={"tool": self.id, "model": model["model"], "url": model["url"]},
                 )
@@ -173,8 +174,8 @@ class DeepResearch:
         consent = f"Run `{shown}`, starting its app containers"
         if options.serves_models:
             consent = (
-                f"Run `{shown}`: it serves the recipe's models "
-                "(10-15 minutes from cold) and starts its app containers"
+                f"Run `{shown}`: it serves the recipe's models (about 20 minutes "
+                "from cold, plus the first download) and starts its app containers"
             )
         return Preparation(
             rows=rows,
@@ -375,3 +376,9 @@ def _serves(recipe: dict) -> str:
 
 def _chips(chips: str) -> str:
     return f"chips {chips}" if "-" in chips or "," in chips else f"chip {chips}"
+
+
+def _bundle_of(model: dict, recipe: dict) -> str:
+    """The bundle serving a model: a cohosted model's is its host's."""
+    host = model["cohosted_with"]
+    return next((m["bundle"] for m in recipe["models"] if m["name"] == host), model["bundle"])

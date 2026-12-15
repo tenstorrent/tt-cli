@@ -33,7 +33,7 @@ To switch a web UI to another model, launch it again once the new model is serve
 |---|---|---|---|---|
 | [tt-deep-research](https://github.com/rnabeelTT/tt-deep-research) | `tt launch deep-research` | git; Docker with Compose. Nothing else: tt installs the app | the models of its recipe (`--list-recipes`). With the board free, `ttdr up` serves them itself | its app containers (Compose project `ttdr`) with the UI at <http://localhost:3000> (the next free port if another program holds it); `tt launch stop deep-research` runs `ttdr down`: the app, its data services and its models stop, and its data is kept (`--keep-models` leaves the models serving) |
 
-Its recipes say which models it serves and on which chips: `tt launch deep-research --list-recipes` lists them. tt uses the recipe whose tt-model bundles are running; with nothing running it asks which recipe to start (Enter takes `default`, three bundles on their own chips), or starts the one `--recipe <name>` names (`default` with `--yes` or without a terminal), and `ttdr up` serves its models (tt asks first: a cold start takes 10-15 minutes). It never serves over models it didn't start: if other bundles hold the chips, or another model answers on a cohost recipe's port (`ttdr up` moves a bundle of its own to the next free port), it says what to stop (`tt model stop ...`) and which recipe fits what is running instead. The cohost recipes need the cohost tt-model build (see the tt-deep-research README).
+Its recipes say which models it serves and on which chips: `tt launch deep-research --list-recipes` lists them, with what each is for. tt uses the recipe whose tt-model bundles are running; with nothing running it asks which recipe to start, or starts the one `--recipe <name>` names (`default` with `--yes` or without a terminal), and `ttdr up` serves its models (tt asks first). Enter takes the default: Qwen3.8-27B, the embedder and the reranker as one cohost bundle on all four chips. Its first start downloads the bundle and takes about 20 minutes to load; later starts are quicker. `ttdr up` serves every bundle with `tt serve`. It never serves over models it didn't start: if other bundles hold the chips, or another model answers on a cohost recipe's port (`ttdr up` moves a bundle of its own to the next free port), it says what to stop (`tt model stop ...`) and which recipe fits what is running instead.
 
 ### Hermes on deep-research's tools
 
@@ -81,7 +81,7 @@ tt launch <client>                   # connect it to the model you're serving
 tt launch <client> --dry-run         # show what would be done, change nothing
 tt launch stop openwebui             # stop a web UI (or the Hermes dashboard); its data is kept
 tt launch deep-research --list-recipes   # its recipes and what each serves
-tt launch deep-research --recipe ornith-35b-cohost   # pick the recipe yourself
+tt launch deep-research --recipe ornith-35b   # pick the recipe yourself
 tt launch stop deep-research --keep-models  # stop the app, leave its models serving
 tt launch disconnect opencode        # undo the config tt wrote for a client
 ```

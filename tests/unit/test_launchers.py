@@ -786,8 +786,16 @@ def test_hermes_web_moves_to_the_next_free_port_unless_pinned(monkeypatch):
 RECIPES = json.loads(
     (Path(__file__).parents[1] / "fakes" / "data" / "ttdr_recipes.json").read_text()
 )
-SEPARATE = RECIPES[0]["bundles"]
+BY_NAME = {r["name"]: r for r in RECIPES}
+DEFAULT = "raahemnabeel/cohost-qwen38-27b-dflash-qwen3vl"  # the default recipe's one bundle
+SEPARATE = BY_NAME["ornith-35b"]["bundles"]  # LLM, embedder and reranker on their own chips
 COHOST = "raahemnabeel/cohost-ornith-35b-qwen3vl"
+# A second recipe on COHOST that is not the default: what makes tt ask which.
+AMBIGUOUS = [*RECIPES, {
+    **BY_NAME["cohost-ornith-35b"],
+    "name": "cohost-ornith-35b-variant",
+    "path": "recipes/cohost-ornith-35b-variant.toml",
+}]
 deep_research = LAUNCHERS["deep-research"]
 
 
@@ -842,7 +850,11 @@ def test_deep_research_reads_its_recipes_from_ttdr(ttdr_home):
 
 @pytest.mark.parametrize(
     ("bundles", "recipe"),
-    [(SEPARATE, "ornith-35b"), ([COHOST, "other/bundle"], "cohost-ornith-35b")],
+    [
+        (SEPARATE, "ornith-35b"),
+        ([COHOST, "other/bundle"], "cohost-ornith-35b"),
+        ([DEFAULT], "cohost-qwen38-27b-dflash"),
+    ],
 )
 def test_deep_research_uses_the_recipe_whose_bundles_are_running(ttdr_home, bundles, recipe):
     ttdr_home.mkdir()
@@ -855,24 +867,39 @@ def test_deep_research_asks_which_when_several_recipes_fit_what_is_running(ttdr_
     """Two listed recipes use the cohost bundle: the one the app last started with settles
     it; without that, tt asks rather than guess."""
     with pytest.raises(TTError) as err:
-        deep_research.choose(RECIPES, None, [COHOST])
+        deep_research.choose(AMBIGUOUS, None, [COHOST])
     assert err.value.exit_code == ExitCode.USAGE
-    assert "cohost-ornith-35b-sandboxed-python, cohost-ornith-35b" in err.value.why
+    assert "cohost-ornith-35b, cohost-ornith-35b-variant" in err.value.why
     ttdr_home.mkdir()
-    (ttdr_home / ".env").write_text("TTDR_RECIPE=recipes/cohost-ornith-35b-sandboxed-python.toml\n")
-    assert deep_research.choose(RECIPES, None, [COHOST]).recipe["name"] == (
-        "cohost-ornith-35b-sandboxed-python"
+    (ttdr_home / ".env").write_text("TTDR_RECIPE=recipes/cohost-ornith-35b-variant.toml\n")
+    assert deep_research.choose(AMBIGUOUS, None, [COHOST]).recipe["name"] == (
+        "cohost-ornith-35b-variant"
     )
+
+
+def test_deep_research_settles_a_shared_bundle_on_the_last_recipe_else_the_default(ttdr_home):
+    """web-search-tavily serves the default's bundle: the default, unless the app was last
+    started with it."""
+    assert deep_research.choose(RECIPES, None, [DEFAULT]).recipe["name"] == (
+        "cohost-qwen38-27b-dflash"
+    )
+    ttdr_home.mkdir()
+    (ttdr_home / ".env").write_text("TTDR_RECIPE=recipes/web-search-tavily.toml\n")
+    choice = deep_research.choose(RECIPES, None, [DEFAULT])
+    assert (choice.recipe["name"], choice.serves_models) == ("web-search-tavily", False)
 
 
 def test_deep_research_serves_the_default_or_the_named_recipe_on_a_free_board(nothing_answers):
-    assert deep_research.choose(RECIPES, None, []).recipe["name"] == "ornith-35b"
-    assert deep_research.choose(RECIPES, "default", []).recipe["name"] == "ornith-35b"
-    choice = deep_research.choose(RECIPES, "cohost-ornith-35b", [])
-    assert (choice.recipe["name"], choice.serves_models) == ("cohost-ornith-35b", True)
-    assert deep_research.choose(RECIPES, "recipes/rerank-qwen3-vl.toml", []).recipe["name"] == (
-        "rerank-qwen3-vl"
+    choice = deep_research.choose(RECIPES, None, [])
+    assert (choice.recipe["name"], choice.serves_models) == ("cohost-qwen38-27b-dflash", True)
+    assert deep_research.choose(RECIPES, "default", []).recipe["name"] == (
+        "cohost-qwen38-27b-dflash"
     )
+    choice = deep_research.choose(RECIPES, "ornith-35b", [])
+    assert (choice.recipe["name"], choice.serves_models) == ("ornith-35b", True)
+    assert deep_research.choose(
+        RECIPES, "recipes/inkling-2-mini-split.toml", []
+    ).recipe["name"] == "inkling-2-mini-split"
 
 
 def test_deep_research_says_what_to_stop_when_other_models_hold_the_board(nothing_answers):
@@ -896,25 +923,32 @@ def test_deep_research_never_serves_over_another_server_on_a_cohost_port(monkeyp
         "tenstorrent.launchers.apps.deep_research.probe",
         lambda url, **_: [other] if ":8000/" in url else None,
     )
-    with pytest.raises(TTError) as err:
-        deep_research.choose(RECIPES, "cohost-ornith-35b", [])
-    assert "Qwen/Qwen3-32B" in err.value.why
+    for cohost in ("cohost-ornith-35b", None):  # the default is a cohost bundle too
+        with pytest.raises(TTError) as err:
+            deep_research.choose(RECIPES, cohost, [])
+        assert "Qwen/Qwen3-32B" in err.value.why
     # A bundle of its own: ttdr up moves it to the next free port.
-    assert deep_research.choose(RECIPES, None, []).serves_models
+    assert deep_research.choose(RECIPES, "ornith-35b", []).serves_models
 
 
 def test_deep_research_names_its_recipes_when_one_is_unknown():
     with pytest.raises(TTError) as err:
         deep_research.choose(RECIPES, "nope", [])
     assert err.value.exit_code == ExitCode.USAGE
-    assert "ornith-35b, cohost-ornith-35b-sandboxed-python, cohost-ornith-35b" in err.value.why
+    assert (
+        "cohost-qwen38-27b-dflash, cohost-ornith-35b, inkling-2-mini-split, ornith-35b, "
+        "web-search-tavily"
+    ) in err.value.why
 
 
 def test_deep_research_lists_each_described_recipe_and_what_it_serves():
-    rows = {r["recipe"]: r for r in deep_research.listed(RECIPES)}
-    # rerank-qwen3-vl has no description
-    assert list(rows) == ["ornith-35b", "cohost-ornith-35b-sandboxed-python", "cohost-ornith-35b"]
-    assert rows["ornith-35b"]["default"] is True
+    undescribed = {**BY_NAME["ornith-35b"], "name": "scratch", "description": ""}
+    rows = {r["recipe"]: r for r in deep_research.listed([*RECIPES, undescribed])}
+    assert list(rows) == [r["name"] for r in RECIPES]  # not the one without a description
+    assert [name for name, row in rows.items() if row["default"]] == ["cohost-qwen38-27b-dflash"]
+    assert rows["cohost-qwen38-27b-dflash"]["serves"] == (
+        "one bundle on chips 0-3: Qwen3.8-27B, Qwen3-VL-Embedding-8B, Qwen3-VL-Reranker-8B"
+    )
     assert rows["ornith-35b"]["serves"] == (
         "Ornith-1.5-35B-A3B (chips 0-1), Qwen3-VL-Embedding-8B (chip 2), "
         "Qwen3-VL-Reranker-8B (chip 3)"
@@ -946,10 +980,12 @@ def test_deep_research_waits_until_every_model_of_its_recipe_answers(monkeypatch
         "tenstorrent.launchers.apps.deep_research.probe",
         lambda url, **_: None if ":8004/" in url else [model],
     )
-    with pytest.raises(TTError) as err:
-        deep_research.served_llm(RECIPES[0])
-    assert "Qwen3-VL-Reranker-8B" in err.value.what
-    assert "tt model logs raahemnabeel/qwen3-vl-reranker-8b" in err.value.next_step
+    # A cohosted model's logs are its host bundle's; a separate one's are its own.
+    for name, bundle in (("cohost-qwen38-27b-dflash", DEFAULT), ("ornith-35b", SEPARATE[2])):
+        with pytest.raises(TTError) as err:
+            deep_research.served_llm(BY_NAME[name])
+        assert "Qwen3-VL-Reranker-8B" in err.value.what
+        assert f"tt model logs {bundle} --follow" in err.value.next_step
     monkeypatch.setattr("tenstorrent.launchers.apps.deep_research.probe", lambda url, **_: [model])
     assert deep_research.served_llm(RECIPES[0]) == model
 
@@ -976,8 +1012,8 @@ def test_deep_research_already_running_on_the_same_recipe_does_nothing(
     assert prep.steps == [] and prep.consent is None
     assert prep.url == "http://localhost:3000"
     # Started with another recipe: `ttdr up` again, which recreates what changed.
-    prep = _deep_research_plan(ttdr_home, running, recipe="recipes/rerank-qwen3-vl.toml")
-    assert prep.steps[0][-1] == "recipes/rerank-qwen3-vl.toml"
+    prep = _deep_research_plan(ttdr_home, running, recipe="recipes/web-search-tavily.toml")
+    assert prep.steps[0][-1] == "recipes/web-search-tavily.toml"
 
 
 def test_deep_research_url_is_where_ttdr_put_the_ui(ttdr_home, with_docker):

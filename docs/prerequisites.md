@@ -192,7 +192,7 @@ clients additionally need a model that supports tool calling.
 | `aider` | `aider` on PATH | https://aider.chat/docs/install.html |
 | `qwencode` | `qwen` on PATH; Node.js 22+ | `npm install -g @qwen-code/qwen-code` |
 | `hermes` | `hermes` on PATH | `curl -fsSL https://hermes-agent.nousresearch.com/install.sh \| bash` |
-| `deep-research` | git; docker with Compose; its LLM, embedder and reranker answering on 8000, 8005 and 8004 (when the board is free, `ttdr up` serves them itself, one bundle per chip group); host port 3000 free | tt installs it on first launch; its files and data live in `~/.tt-deep-research` (`$TTDR_HOME`) |
+| `deep-research` | git; docker with Compose; its LLM, embedder and reranker answering on 8000, 8005 and 8004 (when the board is free, `ttdr up` serves them itself: by default one cohost bundle on all four chips); host port 3000 free | tt installs it on first launch; its files and data live in `~/.tt-deep-research` (`$TTDR_HOME`) |
 
 ## Interactive prompts and automation
 
