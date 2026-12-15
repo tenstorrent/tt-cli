@@ -90,6 +90,45 @@ def test_build_uses_the_classic_builder(tmp_path):
     assert seen == [("build", "0"), ("run", None)]
 
 
+class Existing:
+    """A container already set up for `model` exactly as this launch wants it."""
+
+    def __init__(self, launcher, model, *, running=True, port=3090):
+        from tenstorrent.launchers.container import container_base_url
+
+        env = launcher.container_env(model, container_base_url(model.base_url))
+        self.doc = {
+            "State": {"Running": running},
+            "Config": {"Env": [f"{k}={v}" for k, v in env.items()]},
+            "HostConfig": {"PortBindings": {"8000/tcp": [{"HostPort": str(port)}]}},
+        }
+
+    def capture(self, argv, **kwargs):
+        if argv[1] == "inspect" and "{{json .}}" in argv:
+            return CaptureResult(returncode=0, stdout=json.dumps(self.doc), stderr="")
+        return CaptureResult(returncode=1, stdout="", stderr="")
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_a_relaunch_rebuilds_the_folder_and_recreates_the_container(tmp_path, running):
+    launcher = PluginLauncher.from_folder(str(plugin_folder(tmp_path)))
+    model = RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1")
+    runner = Existing(launcher, model, running=running)
+    prep = launcher.plan(model, LaunchOptions(), executable="/usr/bin/docker", runner=runner)
+    verbs = [step[1] for step in prep.steps]
+    assert verbs == (["build", "stop", "rm", "run"] if running else ["build", "rm", "run"])
+    assert "127.0.0.1:3090:8000" in prep.steps[-1]  # keeps the port an open tab uses
+    assert "replacing the existing container" in prep.consent
+    assert "to be rebuilt" in prep.rows["container"]
+
+
+def test_a_given_image_is_not_rebuilt_on_relaunch(tmp_path):
+    launcher = PluginLauncher.from_folder(str(plugin_folder(tmp_path)), image="ghcr.io/x/chat:0.2.0")
+    model = RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1")
+    prep = launcher.plan(model, LaunchOptions(), executable="/usr/bin/docker", runner=Existing(launcher, model))
+    assert prep.steps == [] and prep.consent is None  # already running as wanted: reused
+
+
 def test_refuses_a_plugin_older_than_sdk_1_7(tmp_path):
     with pytest.raises(TTError) as err:
         PluginLauncher.from_folder(str(plugin_folder(tmp_path, sdk="1.6.2")))

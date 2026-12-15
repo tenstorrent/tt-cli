@@ -29,7 +29,7 @@ A [TT Studio](https://github.com/tenstorrent/studio2) plugin is a folder with a 
 tt launch plugin path/to/plugin
 ```
 
-tt builds the folder's image with Docker's classic builder, as Studio does, and runs it with the settings Studio uses for every plugin:
+tt builds the folder's image with Docker's classic builder, as Studio does, and runs it with the settings Studio uses for every plugin. It builds on every launch and replaces an existing container, so edits to the folder take effect; the builder's cache keeps an unchanged build quick, and the volumes are kept:
 - a read-only root
 - no capabilities
 - a named volume for each `storage` entry

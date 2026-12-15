@@ -162,17 +162,31 @@ class PluginLauncher(ContainerLauncher):
 
     def plan(self, model, options, *, executable, runner) -> Preparation:
         self._host_url = model.base_url
+        state = self._existing(executable, runner)[0] if executable else "unknown"
         prep = super().plan(model, options, executable=executable, runner=runner)
         url = prep.url.rstrip("/") if prep.url else None
         steps = list(prep.steps)
         consent = prep.consent
-        if steps and steps[0][1:2] == ["pull"] and self.built_image:
-            steps[0] = [steps[0][0], "build", "-t", self.image, str(self.folder)]
+        rows = {**prep.rows, "plugin": f"{self.manifest.get('name', self.plugin_id)} {self.manifest['version']}"}
+        if self.built_image and self.folder is not None and url:
+            # tt owns this image, so build it on every launch and run a fresh container from it:
+            # otherwise edits to the plugin folder are ignored while a container exists. The
+            # classic builder's cache keeps an unchanged build quick; the volumes are kept.
+            exe = executable or self.binaries[0]
+            web_port = int(url.rsplit(":", 1)[1])
+            existing = state in ("running", "stopped")
+            steps = [[exe, "build", "-t", self.image, str(self.folder)]]
+            steps += [[exe, "stop", self.container]] if state == "running" else []
+            steps += [[exe, "rm", self.container]] if existing else []
+            steps.append(self._run_argv(exe, model, container_base_url(model.base_url), web_port))
             consent = (
                 f"Build {self.plugin_id} from {self.folder} as {self.image} and run it as "
-                f"{self.container} on 127.0.0.1:{url.rsplit(':', 1)[1] if url else '?'}"
+                f"{self.container} on 127.0.0.1:{web_port}"
             )
-        rows = {**prep.rows, "plugin": f"{self.manifest.get('name', self.plugin_id)} {self.manifest['version']}"}
+            if existing:
+                consent += ", replacing the existing container (its data volumes are kept)"
+                rows["container"] = f"{self.container} ({state}, to be rebuilt and recreated)"
+            rows["image"] = self.image
         if url:
             rows["settings"] = f"{url}/_tt/configure"
         if self.host_network:
