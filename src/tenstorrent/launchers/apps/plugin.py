@@ -430,6 +430,15 @@ class PluginLauncher(ContainerLauncher):
                 consent += ", replacing the existing container (its data volumes are kept)"
                 rows["container"] = f"{self.container} ({state}, to be rebuilt and recreated)"
             rows["image"] = self.image
+        if self.secret_names:
+            # Values are read only after this yes, including for a container that is already
+            # running and would otherwise need no consent at all.
+            names = ", ".join(self.secret_names)
+            consent = (
+                f"{consent}, and give it its secrets ({names}) from tt secrets"
+                if consent
+                else f"Give the running {self.container} its secrets ({names}) from tt secrets"
+            )
         if url:
             rows["settings"] = f"{url}/_tt/configure"
         if self.host_network:

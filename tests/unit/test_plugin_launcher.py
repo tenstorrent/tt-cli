@@ -309,6 +309,24 @@ def _no_steps():
     return Preparation(rows={}, steps=[])
 
 
+def test_secrets_for_a_running_container_wait_for_consent(tmp_path):
+    m = {**MANIFEST, "secrets": [{"name": "API_KEY"}]}
+    launcher = PluginLauncher.from_folder(str(plugin_folder(tmp_path, manifest=m)), image="ghcr.io/x/chat:0.2.0")
+    launcher.runtime_root = lambda: tmp_path
+    store = Store({secret_key("com.example.chat", "API_KEY"): "s3cret"})
+    launcher.use_secrets(store)
+    model = RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1")
+    prep = launcher.plan(model, LaunchOptions(), executable="/usr/bin/docker", runner=Existing(launcher, model))
+    assert prep.steps == []  # nothing to run, but the secrets still need a yes
+    assert prep.consent and "API_KEY" in prep.consent and "tt secrets" in prep.consent
+    assert store.reads == []
+    built = PluginLauncher.from_folder(str(plugin_folder(tmp_path / "b", manifest=m)))
+    built.runtime_root = lambda: tmp_path
+    built.use_secrets(store)
+    consent = built.plan(model, LaunchOptions(), executable="/usr/bin/docker", runner=Absent()).consent
+    assert consent.startswith("Build ") and "secrets (API_KEY)" in consent
+
+
 def test_without_a_readable_store_the_plan_says_why(tmp_path):
     m = {**MANIFEST, "secrets": [{"name": "API_KEY", "description": "k"}]}
     launcher = PluginLauncher.from_folder(str(plugin_folder(tmp_path, manifest=m)))
