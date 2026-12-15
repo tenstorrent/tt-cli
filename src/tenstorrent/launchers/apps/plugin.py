@@ -62,15 +62,18 @@ def lan_address() -> str:
             return "127.0.0.1"
 
 
-def plugin_sdk_version(folder: Path) -> tuple[int, int, int] | None:
-    sdk_file = folder / "app" / "tt_plugin_sdk.py"
-    found = _SDK_VERSION.search(sdk_file.read_text(encoding="utf-8")) if sdk_file.is_file() else None
-    return tuple(int(x) for x in found.groups()) if found else None  # type: ignore[return-value]
 _CAP = re.compile(r"^[a-z][a-z0-9-]*$")
 _SDK_VERSION = re.compile(r'^SDK_VERSION\s*=\s*"(\d+)\.(\d+)\.(\d+)"', re.M)
 # A secret's name becomes a file name in the plugin's secrets folder, so it can't hold a path:
 # no `/`, and no leading `.` (which also rules out `.` and `..`).
 _SECRET_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+
+
+def plugin_sdk_version(folder: Path) -> tuple[int, int, int] | None:
+    """The plugin SDK version in the folder's `app/tt_plugin_sdk.py`, or None if it has none."""
+    sdk_file = folder / "app" / "tt_plugin_sdk.py"
+    found = _SDK_VERSION.search(sdk_file.read_text(encoding="utf-8")) if sdk_file.is_file() else None
+    return tuple(int(x) for x in found.groups()) if found else None  # type: ignore[return-value]
 
 
 def check_secret_names(manifest: dict) -> None:
@@ -209,9 +212,7 @@ def read_plugin(folder: Path) -> dict:
             exit_code=ExitCode.CONFIG,
         )
     check_secret_names(manifest)
-    sdk_file = folder / "app" / "tt_plugin_sdk.py"
-    found = _SDK_VERSION.search(sdk_file.read_text(encoding="utf-8")) if sdk_file.is_file() else None
-    version = tuple(int(x) for x in found.groups()) if found else None
+    version = plugin_sdk_version(folder)
     if version is None or version < MIN_SDK:
         have = ".".join(map(str, version)) if version else "unknown"
         raise TTError(
@@ -480,6 +481,9 @@ class PluginLauncher(ContainerLauncher):
                 env.runner.stream(step, tool=self.id, env={**os.environ, "DOCKER_BUILDKIT": "0"})
             else:
                 env.runner.stream(step, tool=self.id)
+        if prep.steps:
+            # As ContainerLauncher.apply does: the planned state ("absent", "to be rebuilt") is history now.
+            prep.rows["container"] = f"{self.container} (running)"
 
     def handoff(self, model: RunningModel, prep: Preparation, env: LaunchEnv) -> None:
         assert prep.url is not None

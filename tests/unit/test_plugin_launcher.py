@@ -92,8 +92,10 @@ def test_build_uses_the_classic_builder(tmp_path):
 
     from tenstorrent.launchers.base import LaunchEnv
 
+    assert prep.rows["container"] == "tt-plugin-com-example-chat (absent)"
     launcher.apply(model, prep, LaunchEnv("/usr/bin/docker", Runner(), None))
     assert seen == [("build", "0"), ("run", None)]
+    assert prep.rows["container"] == "tt-plugin-com-example-chat (running)"  # the table after launch
 
 
 class Existing:
