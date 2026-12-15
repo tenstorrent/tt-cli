@@ -3,7 +3,7 @@
 
 """`tt bio` — biomolecular prediction, design and embeddings (tt-bio).
 
-The command is implemented in tt-cli-bio, a package of its own that tt installs
+The command is implemented in tt-bio-adapter, a package of its own that tt installs
 on first use (`tools/supplement.toml`). What is here is the group itself, so that
 `tt --help` and `tt bio --help` list it on a machine that has installed nothing,
 and the hand-over: every command is passed on as typed, with what only tt knows

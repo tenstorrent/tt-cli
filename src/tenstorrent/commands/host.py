@@ -3,7 +3,7 @@
 
 """`tt host ...`: what a command implemented outside tt-cli asks tt.
 
-Hidden, and for programs: an adapter such as tt-cli-bio (`tools/adapter.py`) is
+Hidden, and for programs: an adapter such as tt-bio-adapter (`tools/adapter.py`) is
 started with what tt knew at that moment, and calls these for what has to be
 asked or done afterwards.
 

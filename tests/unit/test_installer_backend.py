@@ -211,7 +211,7 @@ def test_refresh_skips_a_golden_path_override(backend, monkeypatch):
 
 # -- what a reinstalled tool needs beyond its environment --------------------------------
 # Only tt-bio has anything (the compiler its kernels build with), and setting it up
-# is tt-cli-bio's job. tt's part is to ask it to, which is what these pin down.
+# is tt-bio-adapter's job. tt's part is to ask it to, which is what these pin down.
 def _plan(*items: PlanItem) -> UpdatePlan:
     return UpdatePlan(items=list(items), manifest_origin="test", firmware=None)
 
@@ -264,7 +264,7 @@ def test_without_the_adapter_an_update_installs_nothing_to_ask_it(real_backend, 
 
 
 def test_an_adapter_that_fails_does_not_fail_the_update(real_backend, bio_adapter, monkeypatch):
-    monkeypatch.setenv("FAKE_TT_CLI_BIO_EXIT", "1")
+    monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_EXIT", "1")
     monkeypatch.setattr(real_backend.registry, "install", lambda spec, offline=False: None)
     result = real_backend.apply_tools(
         _plan(PlanItem("tt-bio", "uv-tool", "0.48.0", "0.49.0", "upgrade"))

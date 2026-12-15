@@ -429,7 +429,7 @@ class InstallerBackend:
         """What a tool needs beyond its environment before it can run.
 
         Only tt-bio has anything (the compiler its kernels build with), and
-        setting that up is tt-cli-bio's: it is asked to, if it is installed. If
+        setting that up is tt-bio-adapter's: it is asked to, if it is installed. If
         it is not, nobody has run `tt bio` here yet, and the first run does it.
 
         Its failure is a warning it prints itself, never a failed update.

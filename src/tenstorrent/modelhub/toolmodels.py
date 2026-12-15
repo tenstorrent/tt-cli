@@ -4,13 +4,13 @@
 """Models a tool of its own runs, as entries in tt's catalogue.
 
 The tt-bio models are the case there is: they are run by `tt bio` and served by
-tt-bio's controller, and everything about them is implemented in tt-cli-bio
+tt-bio's controller, and everything about them is implemented in tt-bio-adapter
 (`tools/adapter.py`). tt keeps what it takes to *list* them and to hand a
 command over:
 
 * `ToolModelsSource` is a `CatalogSource`, so the filtering, the `--json` shape
   and `tt model info` work on these entries without a second code path. Its rows
-  come from the adapter (`tt-cli-bio host models`), which also knows which
+  come from the adapter (`tt-bio-adapter host models`), which also knows which
   weights are on disk. On a machine where the adapter is not installed they come
   from `bio_models.json` beside this file, a copy of the same document without
   the on-disk facts: a user who has never run `tt bio` still sees the models.

@@ -25,7 +25,7 @@ runner = CliRunner()
 #   passthroughs forward every argument (-v and --help included) to the tool
 #   untouched. Declaring the output flags on a passthrough would *consume* them
 #   here instead of forwarding them, which is the opposite of what the leaf is for.
-#   Every `tt bio` leaf is one: it hands what was typed to tt-cli-bio, which
+#   Every `tt bio` leaf is one: it hands what was typed to tt-bio-adapter, which
 #   declares the flags on the commands that print output of its own and has this
 #   same test for them. `tt host` is hidden, for programs, and always prints JSON.
 NO_OUTPUT_OF_OURS = {

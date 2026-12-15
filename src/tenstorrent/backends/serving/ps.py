@@ -15,7 +15,7 @@ shared label, so the listing cannot be a docker filter:
   (`.repo`, `.profile`, …); the port is whatever it published, never a profile
   default (a live bundle published 20000).
 * tt-bio — no container at all: its controller is a host process `tt serve`
-  started and tt-cli-bio recorded (`modelhub/toolmodels.py`), added when `paths`
+  started and tt-bio-adapter recorded (`modelhub/toolmodels.py`), added when `paths`
   is given.
 * TT-Studio — model containers are named exactly after the catalog model
   (`Qwen3.5-9B`, `Llama-3.1-8B-Instruct`), whether built from studio's own

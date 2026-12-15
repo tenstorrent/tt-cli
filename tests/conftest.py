@@ -187,16 +187,16 @@ def studio_bin(isolated_dirs, hardware_mode, monkeypatch, tmp_path) -> Path | No
 
 @pytest.fixture
 def bio_adapter(isolated_dirs, monkeypatch, tmp_path) -> Path:
-    """tt-cli-bio as installed: `tt bio` and the tt-bio models hand over to it.
+    """tt-bio-adapter as installed: `tt bio` and the tt-bio models hand over to it.
 
     The fake records how it was started (argv, and the host document tt gave it)
-    in the returned file, one JSON object per line. FAKE_TT_CLI_BIO_EXIT and
-    FAKE_TT_CLI_BIO_REASON make it fail the way the real one reports a failure.
+    in the returned file, one JSON object per line. FAKE_TT_BIO_ADAPTER_EXIT and
+    FAKE_TT_BIO_ADAPTER_REASON make it fail the way the real one reports a failure.
     Without this fixture the adapter is not installed, which is a fresh machine.
     """
-    log = tmp_path / "tt-cli-bio-argv.jsonl"
-    monkeypatch.setenv("TT_TOOL_BIN_TT_CLI_BIO", str(FAKE_BIN / "tt-cli-bio"))
-    monkeypatch.setenv("FAKE_TT_CLI_BIO_LOG", str(log))
+    log = tmp_path / "tt-bio-adapter-argv.jsonl"
+    monkeypatch.setenv("TT_TOOL_BIN_TT_BIO_ADAPTER", str(FAKE_BIN / "tt-bio-adapter"))
+    monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_LOG", str(log))
     return log
 
 

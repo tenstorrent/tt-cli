@@ -3,7 +3,7 @@
 
 """Running a command whose implementation lives in a package of its own.
 
-`tt bio` is the first: everything it does is in tt-cli-bio, a separate
+`tt bio` is the first: everything it does is in tt-bio-adapter, a separate
 distribution tt installs like any other tool (`supplement.toml`), and tt-cli
 keeps only a command that starts it. This module is the tt side of that
 arrangement, and nothing in it is about tt-bio:
@@ -50,10 +50,10 @@ class Adapter:
 
 
 BIO = Adapter(
-    tool="tt-cli-bio",
+    tool="tt-bio-adapter",
     wraps="tt-bio",
-    host_env="TT_CLI_BIO_HOST",
-    result_env="TT_CLI_BIO_RESULT",
+    host_env="TT_BIO_ADAPTER_HOST",
+    result_env="TT_BIO_ADAPTER_RESULT",
 )
 
 

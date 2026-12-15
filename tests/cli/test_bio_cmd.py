@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2025-2026 Tenstorrent USA, Inc.
 
-"""`tt bio`: a command whose implementation is another package, tt-cli-bio.
+"""`tt bio`: a command whose implementation is another package, tt-bio-adapter.
 
 What tt-cli keeps is the list of commands (so `tt bio --help` answers on a box
 with nothing installed), the first-use install of the adapter, and the hand-over.
 These tests pin that down against a fake adapter that records how it was
-started. What `tt bio` does and says is tested in tt-cli-bio, against this app.
+started. What `tt bio` does and says is tested in tt-bio-adapter, against this app.
 """
 
 import json
@@ -118,7 +118,7 @@ def test_a_held_chip_is_in_what_the_adapter_is_told(runner, bio_adapter, bio_chi
 
 # -- how it ends ----------------------------------------------------------------------
 def test_the_adapters_exit_status_is_tts(runner, bio_adapter, monkeypatch):
-    monkeypatch.setenv("FAKE_TT_CLI_BIO_EXIT", "5")
+    monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_EXIT", "5")
     result = runner.invoke(app, ["bio", "predict", "prot.yaml"])
     assert result.exit_code == 5
 
@@ -126,8 +126,8 @@ def test_the_adapters_exit_status_is_tts(runner, bio_adapter, monkeypatch):
 def test_a_failure_the_adapter_explained_is_not_explained_again(runner, bio_adapter, monkeypatch):
     """The adapter prints the error panel. tt only carries its exit code, and its
     reason for the usage statistics, so nothing more is drawn."""
-    monkeypatch.setenv("FAKE_TT_CLI_BIO_EXIT", str(int(ExitCode.TOOL_FAILED)))
-    monkeypatch.setenv("FAKE_TT_CLI_BIO_REASON", "bio.device.in_use")
+    monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_EXIT", str(int(ExitCode.TOOL_FAILED)))
+    monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_REASON", "bio.device.in_use")
     result = runner.invoke(app, ["bio", "predict", "prot.yaml"])
     assert result.exit_code == ExitCode.TOOL_FAILED
     assert "error" not in result.output
@@ -137,8 +137,8 @@ def test_the_reason_comes_back_for_the_usage_statistics(isolated_dirs, bio_adapt
     from tenstorrent.context import AppContext
     from tenstorrent.tools import adapter
 
-    monkeypatch.setenv("FAKE_TT_CLI_BIO_EXIT", "5")
-    monkeypatch.setenv("FAKE_TT_CLI_BIO_REASON", "bio.device.in_use")
+    monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_EXIT", "5")
+    monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_REASON", "bio.device.in_use")
     assert adapter.run(AppContext.create(), adapter.BIO, ["predict"]) == (5, "bio.device.in_use")
     with pytest.raises(Exception) as raised:
         adapter.hand_over(AppContext.create(), adapter.BIO, ["predict"])
@@ -169,12 +169,12 @@ def test_the_first_use_installs_the_adapter_and_tt_beside_it(runner, uv_bin):
     ]
     assert len(installs) == 1, installs
     (argv,) = installs
-    assert any(arg.startswith("tt-cli-bio") for arg in argv)
+    assert any(arg.startswith("tt-bio-adapter") for arg in argv)
     from tenstorrent.tools.installers import host_requirement
 
     # This checkout when tt runs from one, `tenstorrent==<version>` when released.
     assert argv[argv.index("--with") + 1] == host_requirement()
-    assert not any("tt-bio" in arg and "tt-cli-bio" not in arg for arg in argv), (
+    assert not any("tt-bio" in arg and "tt-bio-adapter" not in arg for arg in argv), (
         "tt-bio itself (gigabytes) must not be installed by a command that may not need it"
     )
 

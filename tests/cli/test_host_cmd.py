@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2025-2026 Tenstorrent USA, Inc.
 
-"""`tt host ...`: what tt-cli-bio asks tt after it has started.
+"""`tt host ...`: what tt-bio-adapter asks tt after it has started.
 
 Hidden commands for a program. The contract is that the two questions always
 answer with one JSON document and exit 0, with a failure as the document's
@@ -104,7 +104,7 @@ def test_notebook_starts_the_callers_jupyter_the_way_tt_launch_does(
     jupyter = tmp_path / "jupyter"
     jupyter.write_text("#!/bin/sh\nexit 0\n")
     jupyter.chmod(0o755)
-    monkeypatch.setenv("TT_CLI_BIO_HOST", "{}")
+    monkeypatch.setenv("TT_BIO_ADAPTER_HOST", "{}")
     monkeypatch.setenv("TT_BIO_LEASE_CARDS", "0,1")
 
     result = runner.invoke(
@@ -122,5 +122,5 @@ def test_notebook_starts_the_callers_jupyter_the_way_tt_launch_does(
     assert "-L 8899:localhost:8899" in said  # no display: how to reach it from your own machine
     # What the caller set for the notebook is kept; what tt told the caller is not.
     assert env["TT_BIO_LEASE_CARDS"] == "0,1"
-    assert "TT_CLI_BIO_HOST" not in env
+    assert "TT_BIO_ADAPTER_HOST" not in env
     assert env["PATH"].split(":")[0]  # tt and its tools lead the notebook's PATH

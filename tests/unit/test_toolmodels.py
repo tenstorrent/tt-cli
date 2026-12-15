@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2025-2026 Tenstorrent USA, Inc.
 
-"""The tt-bio models in tt's catalogue, and the commands handed to tt-cli-bio.
+"""The tt-bio models in tt's catalogue, and the commands handed to tt-bio-adapter.
 
 tt lists them (from the adapter when it is installed, from a checked-in copy when
 it is not) and hands `tt model <verb>` and `tt serve` for one of them over. What
-those commands then do is tested in tt-cli-bio.
+those commands then do is tested in tt-bio-adapter.
 """
 
 import json
@@ -58,7 +58,7 @@ def test_with_the_adapter_the_rows_are_the_adapters(runner, bio_adapter, tmp_pat
     doc["models"] = [dict(doc["models"][0], name="a-new-model")]
     listing = tmp_path / "models.json"
     listing.write_text(json.dumps(doc))
-    monkeypatch.setenv("FAKE_TT_CLI_BIO_MODELS", str(listing))
+    monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_MODELS", str(listing))
     result = runner.invoke(app, ["model", "list", "--bio", "--json"])
     assert [row["name"] for row in json.loads(result.stdout)["models"]] == ["a-new-model"]
 
@@ -66,7 +66,7 @@ def test_with_the_adapter_the_rows_are_the_adapters(runner, bio_adapter, tmp_pat
 def test_an_adapter_that_answers_with_something_else_falls_back(bio_adapter, tmp_path, monkeypatch):
     garbage = tmp_path / "models.json"
     garbage.write_text("Traceback (most recent call last):")
-    monkeypatch.setenv("FAKE_TT_CLI_BIO_MODELS", str(garbage))
+    monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_MODELS", str(garbage))
     assert sorted(m["name"] for m in toolmodels.listing()["models"]) == TEN
 
 
@@ -129,7 +129,7 @@ def test_ps_shows_what_the_adapter_is_serving(runner, bio_adapter, tmp_path, mon
             }
         )
     )
-    monkeypatch.setenv("FAKE_TT_CLI_BIO_SERVED", str(rows))
+    monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_SERVED", str(rows))
     (row,) = toolmodels.served_rows()
     assert (row.backend, row.name, row.port, row.pid) == ("tt-bio", "boltz2", 8765, 4242)
     result = runner.invoke(app, ["model", "ps", "--json"])
@@ -174,8 +174,8 @@ def test_each_model_verb_for_a_tt_bio_model_is_the_adapters(runner, bio_adapter,
 
 
 def test_the_adapters_refusal_is_the_commands_exit_status(runner, bio_adapter, monkeypatch):
-    monkeypatch.setenv("FAKE_TT_CLI_BIO_EXIT", "2")
-    monkeypatch.setenv("FAKE_TT_CLI_BIO_REASON", "bio.model.bundle_only")
+    monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_EXIT", "2")
+    monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_REASON", "bio.model.bundle_only")
     assert runner.invoke(app, ["model", "profiles", "boltz2"]).exit_code == 2
 
 
