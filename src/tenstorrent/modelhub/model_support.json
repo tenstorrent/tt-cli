@@ -32,66 +32,6 @@
    }
   },
   {
-   "name": "DeepSeek-R1-0528",
-   "hf_repo": "deepseek-ai/DeepSeek-R1-0528",
-   "model_type": "llm",
-   "engines": [
-    "vLLM"
-   ],
-   "tt_model_id": "DeepSeek-R1-0528",
-   "param_count": null,
-   "min_disk_gb": null,
-   "min_ram_gb": null,
-   "devices": {
-    "dual_galaxy": {
-     "engines": [
-      "vLLM"
-     ],
-     "status": "EXPERIMENTAL",
-     "max_context": 32768,
-     "supported": true,
-     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-multihost-ubuntu-22.04-amd64:0.12.0-805f43d-a45c614",
-     "impl_id": "deepseek_r1_galaxy",
-     "version": "0.12.0",
-     "tool_call_parser": "deepseek_v3",
-     "reasoning_parser": "deepseek_r1",
-     "override_tt_config": {
-      "fabric_config": "FABRIC_1D",
-      "fabric_reliability_mode": "RELAXED_INIT",
-      "trace_mode": "none",
-      "env_passthrough": [
-       "DEEPSEEK_V3_CACHE",
-       "DEEPSEEK_V3_HF_MODEL"
-      ]
-     },
-     "mesh_graph_desc": null
-    },
-    "quad_galaxy": {
-     "engines": [
-      "vLLM"
-     ],
-     "status": "EXPERIMENTAL",
-     "max_context": 32768,
-     "supported": true,
-     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-multihost-ubuntu-22.04-amd64:0.12.0-805f43d-a45c614",
-     "impl_id": "deepseek_r1_galaxy",
-     "version": "0.12.0",
-     "tool_call_parser": "deepseek_v3",
-     "reasoning_parser": "deepseek_r1",
-     "override_tt_config": {
-      "fabric_config": "FABRIC_1D",
-      "fabric_reliability_mode": "RELAXED_INIT",
-      "trace_mode": "none",
-      "env_passthrough": [
-       "DEEPSEEK_V3_CACHE",
-       "DEEPSEEK_V3_HF_MODEL"
-      ]
-     },
-     "mesh_graph_desc": null
-    }
-   }
-  },
-  {
    "name": "DeepSeek-R1-Distill-Llama-70B",
    "hf_repo": "deepseek-ai/DeepSeek-R1-Distill-Llama-70B",
    "model_type": "llm",
@@ -2029,6 +1969,27 @@
       "trace_region_size": 402653184
      },
      "mesh_graph_desc": null
+    },
+    "blackhole_galaxy": {
+     "engines": [
+      "vLLM"
+     ],
+     "status": "FUNCTIONAL",
+     "max_context": 131072,
+     "supported": true,
+     "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.25.0-978f93b-a723030",
+     "impl_id": "qwen3_32b_galaxy",
+     "version": "0.25.0",
+     "tool_call_parser": "hermes",
+     "reasoning_parser": "qwen3",
+     "override_tt_config": {
+      "dispatch_core_axis": "col",
+      "sample_on_device_mode": "all",
+      "fabric_config": "FABRIC_2D_TORUS_XY",
+      "worker_l1_size": 1344544,
+      "trace_region_size": 184915840
+     },
+     "mesh_graph_desc": null
     }
    }
   },
@@ -2713,6 +2674,24 @@
      "override_tt_config": {
       "trace_region_size": 30000000
      },
+     "mesh_graph_desc": null,
+     "serve_overrides": {
+      "docker_image": "ghcr.io/tenstorrent/tt-media-inference-server:0.17.0-8c48a10"
+     }
+    },
+    "blackhole_galaxy": {
+     "engines": [
+      "media"
+     ],
+     "status": "COMPLETE",
+     "max_context": 65536,
+     "supported": true,
+     "docker_image": "ghcr.io/tenstorrent/tt-media-inference-server:0.25.0-978f93b",
+     "impl_id": "tt_transformers",
+     "version": "0.25.0",
+     "tool_call_parser": null,
+     "reasoning_parser": null,
+     "override_tt_config": null,
      "mesh_graph_desc": null,
      "serve_overrides": {
       "docker_image": "ghcr.io/tenstorrent/tt-media-inference-server:0.17.0-8c48a10"

@@ -283,20 +283,12 @@ tt-inference-server v0.26.1 run.py; independent of the device."""
 # also has a [[serve_override]] with that docker_image. A validated pair is kept
 # even when its spec's vLLM image is older than run.py accepts, because the
 # override replaces that image.
+#
+# The Blackhole Galaxy pairs are the exception: IRD had no working BH Galaxy, so
+# they rest on tt-inference-server's release CI, which passed on that board with
+# the spec's own image.
 
 # --- Wormhole Galaxy ---------------------------------------------------------
-
-[[validated_device]]
-model = "DeepSeek-R1-0528"
-device = "dual_galaxy"
-version = "0.12.0"
-details = "Wormhole Galaxy spec from 0.11.0 or later; treated as compatible."
-
-[[validated_device]]
-model = "DeepSeek-R1-0528"
-device = "quad_galaxy"
-version = "0.12.0"
-details = "Wormhole Galaxy spec from 0.11.0 or later; treated as compatible."
 
 [[validated_device]]
 model = "distil-large-v3"
@@ -1156,6 +1148,25 @@ source = "tt-cli validation"
 details = "The spec image does not serve this model on this board; verified working on this image."
 
 # --- Blackhole Galaxy --------------------------------------------------------
+
+[[validated_device]]
+model = "Qwen3-32B"
+device = "blackhole_galaxy"
+version = "0.25.0"
+details = """
+Not served by tt-cli. tt-inference-server v0.25.0 release CI on Blackhole Galaxy \
+(tt-shield run 38572819455, 2026-10-14) on the spec image 0.25.0-978f93b-a723030 \
+passed: accuracy evals r1_aime24, r1_math500 and r1_gpqa_diamond at 0.98-1.09 of \
+published scores, and the streaming tool-call-with-thinking test passed."""
+
+[[validated_device]]
+model = "Wan2.2-T2V-A14B-Diffusers"
+device = "blackhole_galaxy"
+version = "0.25.0"
+details = """
+Not served by tt-cli. tt-inference-server v0.25.0 release CI on Blackhole Galaxy \
+(tt-shield run 38572819455, 2026-10-15) on the spec image 0.25.0-978f93b \
+passed: 5 videos generated, CLIP score 29.1, and the video benchmark passed."""
 
 # ===========================================================================
 # Device fallbacks
