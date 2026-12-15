@@ -17,15 +17,21 @@ command over:
 * `delegate` runs `tt model <verb>` or `tt serve` for one of them in the adapter,
   with the options the user gave. What is said and done there is the adapter's.
 * `served_rows` are its running servers, for `tt model ps`.
+
+`tt bio` is a beta feature (`features.py`), and so are these entries: on the stable
+channel `available()` is false, the catalogue is built without them, and no
+`tt model` command or `tt serve` has a tt-bio model to find.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import functools
+import inspect
 import json
 from pathlib import Path
 
+from ..features import enabled
 from ..models.model import DeviceSupport, ModelInfo
 from ..models.served import ServedModel
 from ..tools import adapter
@@ -37,6 +43,23 @@ SNAPSHOT = Path(__file__).with_name("bio_models.json")
 # The rows of the last listing, by name: the adapter's own words for a model
 # (`tt model info`). Filled by whichever catalogue was built last in this process.
 _rows: dict[str, dict] = {}
+
+
+def available() -> bool:
+    """Whether this tt lists and runs the tt-bio models: `tt bio` is on."""
+    return enabled("bio")
+
+
+def documented(extra: str):
+    """Add `extra` to a command's help where the tt-bio models are available, so a
+    stable `--help` does not describe models and commands that tt does not have."""
+
+    def wrap(fn):
+        if available():
+            fn.__doc__ = f"{inspect.cleandoc(fn.__doc__)}\n\n{inspect.cleandoc(extra)}"
+        return fn
+
+    return wrap
 
 
 @functools.lru_cache(maxsize=1)

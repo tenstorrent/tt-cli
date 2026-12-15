@@ -107,7 +107,8 @@ def list_served(
         # no OpenAI API and is asked for its own /healthz instead.
         from ...modelhub import toolmodels
 
-        rows += toolmodels.served_rows(probe=probe)
+        if toolmodels.available():
+            rows += toolmodels.served_rows(probe=probe)
     rows.sort(key=lambda r: (r.status != "running", r.port or 0, r.name.lower()))
     return rows
 

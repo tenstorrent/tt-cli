@@ -113,6 +113,18 @@ def _autodetect_device(appctx) -> str | None:
 SERVE_CONTEXT_SETTINGS = {"allow_extra_args": True, "ignore_unknown_options": True}
 
 @handle_tt_errors
+@toolmodels.documented(
+    """
+    A tt-bio model (`tt model list --bio`) is served by tt-bio's controller: a
+    process on this host, not a container, that keeps models loaded on the chips
+    and takes work from `tt bio <command> --controller URL`. It is not an
+    OpenAI-compatible endpoint. It serves on one free chip, as a catalog model
+    does on a multi-chip box; `--device p300` (or p300x2, ...) makes it that
+    board's number of chips, tt's choice of which, and
+    anything tt serve does not recognize is passed to the controller, so
+    `tt serve boltz2 -- --device_ids 0,1` names them exactly.
+    """
+)
 def serve(
     ctx: typer.Context,
     model: str = typer.Argument(
@@ -226,15 +238,6 @@ def serve(
 
     For a bundle id, anything tt serve does not recognize is passed to tt-model —
     its own flags and its vLLM passthrough: `tt serve ns/model -- --max-model-len 4096`.
-
-    A tt-bio model (`tt model list --bio`) is served by tt-bio's controller: a
-    process on this host, not a container, that keeps models loaded on the chips
-    and takes work from `tt bio <command> --controller URL`. It is not an
-    OpenAI-compatible endpoint. It serves on one free chip, as a catalog model
-    does on a multi-chip box; `--device p300` (or p300x2, ...) makes it that
-    board's number of chips, tt's choice of which, and
-    anything tt serve does not recognize is passed to the controller, so
-    `tt serve boltz2 -- --device_ids 0,1` names them exactly.
     """
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)

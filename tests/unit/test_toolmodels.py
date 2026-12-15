@@ -9,6 +9,9 @@ those commands then do is tested in tt-bio-adapter.
 """
 
 import json
+import os
+import subprocess
+import sys
 
 import pytest
 
@@ -184,3 +187,52 @@ def test_a_model_that_is_not_tt_bios_never_reaches_the_adapter(
 ):
     runner.invoke(app, ["model", "info", "no-such-model-anywhere"])
     assert [argv for argv in started(bio_adapter) if argv[:2] == ["host", "model"]] == []
+
+
+# -- a beta feature -------------------------------------------------------------------
+# The suite runs on the beta channel (conftest.py), so everything above is the beta
+# channel. These start a new process each, for a tt that read its channel from config.
+def _fresh_tt(tmp_path, channel: str, *args: str) -> subprocess.CompletedProcess:
+    config = tmp_path / f"config-{channel}"
+    config.mkdir(exist_ok=True)
+    (config / "config.toml").write_text(f'[update]\nchannel = "{channel}"\n')
+    env = {**os.environ, "TT_CONFIG_DIR": str(config), "COLUMNS": "200", "TT_NO_UPDATE_CHECK": "1"}
+    return subprocess.run(
+        [sys.executable, "-m", "tenstorrent", *args], capture_output=True, text=True, env=env
+    )
+
+
+@pytest.mark.parametrize(("channel", "on"), [("beta", True), ("stable", False)])
+def test_the_models_are_listed_only_on_the_beta_channel(tmp_path, channel, on):
+    listed = _fresh_tt(tmp_path, channel, "model", "list", "--catalog", "--all", "--json")
+    assert listed.returncode == 0, listed.stderr
+    names = {model["name"] for model in json.loads(listed.stdout)["models"]}
+    assert (set(TEN) <= names) is on
+    assert names.isdisjoint(TEN) is not on
+
+
+def test_bio_only_on_the_stable_channel_says_where_tt_bio_is(tmp_path):
+    refused = _fresh_tt(tmp_path, "stable", "model", "list", "--bio")
+    assert refused.returncode == 2
+    assert "beta feature" in refused.stderr
+    assert "tt self update --channel beta" in refused.stderr
+
+
+def test_a_tt_bio_model_is_unknown_on_the_stable_channel(tmp_path):
+    for argv in (["serve", "boltz2"], ["model", "info", "boltz2"], ["model", "pull", "boltz2"]):
+        refused = _fresh_tt(tmp_path, "stable", *argv)
+        assert refused.returncode == 2, argv
+        assert "Unknown model" in refused.stderr, argv
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["--help"], ["model", "list", "--help"], ["model", "info", "--help"],
+     ["model", "pull", "--help"], ["serve", "--help"], ["launch", "jupyter", "--help"]],
+)  # fmt: skip
+def test_stable_help_does_not_describe_tt_bio(tmp_path, argv):
+    stable = _fresh_tt(tmp_path, "stable", *argv)
+    assert stable.returncode == 0, stable.stderr
+    assert "bio" not in stable.stdout.lower()
+    beta = _fresh_tt(tmp_path, "beta", *argv)
+    assert "tt bio" in beta.stdout or " bio " in beta.stdout

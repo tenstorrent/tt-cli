@@ -137,10 +137,14 @@ def _validate_hardware(hardware: str) -> str:
     )
 
 
+# `tt bio` and its models are a beta feature (features.py). Read once: the help
+# below is built when this module is imported, as the commands themselves are.
+_BIO = toolmodels.available()
+
 _MODEL_CAPTION = (
-    "source: tt-inference-server/tt-studio catalog vs. HuggingFace/local community "
-    "vs. tt-bio. "
-    "profiles: smallest board/mesh tag per capability. "
+    "source: tt-inference-server/tt-studio catalog vs. HuggingFace/local community"
+    + (" vs. tt-bio. " if _BIO else ". ")
+    + "profiles: smallest board/mesh tag per capability. "
     "`tt model list --help` for details."
 )
 
@@ -267,6 +271,16 @@ def _model_table(
 
 @model_app.command("list")
 @handle_tt_errors
+@toolmodels.documented(
+    """
+    A third source is the biomolecular models `tt bio` runs on this host. For a
+    tt-bio row, `tt serve <name>` starts tt-bio's controller, which the model's own
+    `tt bio` command sends work to; the same command also runs it with nothing
+    served. `tt model info <name>` has the command that runs it. --bio lists only
+    those, and their kinds say protein or binding so that `--type embedding` means
+    a served text-embedding model and nothing else.
+    """
+)
 def list_models(
     ctx: typer.Context,
     cached: bool = typer.Option(False, "--cached", help="Only models present on disk."),
@@ -274,9 +288,14 @@ def list_models(
         None,
         "--type",
         help="Filter by kind: llm, vlm, cnn, embedding, audio, text_to_speech, "
-        "image, video. The tt-bio models have kinds of their own: "
-        "protein-structure, protein-design, binding-affinity, protein-embedding "
-        "(--bio lists them all).",
+        "image, video."
+        + (
+            " The tt-bio models have kinds of their own: "
+            "protein-structure, protein-design, binding-affinity, protein-embedding "
+            "(--bio lists them all)."
+            if _BIO
+            else ""
+        ),
     ),
     hardware: str = typer.Option(
         None,
@@ -297,14 +316,16 @@ def list_models(
     catalog_only: bool = typer.Option(
         False,
         "--catalog",
-        help="Only the released catalog and the tt-bio models. The opposite of "
-        "--community.",
+        help=f"Only the released catalog{' and the tt-bio models' if _BIO else ''}. "
+        "The opposite of --community.",
     ),
     bio_only: bool = typer.Option(
         False,
         "--bio",
         help="Only the biomolecular models `tt bio` runs: folding, binder design, "
         "binding affinity and protein embeddings.",
+        # Still accepted on the stable channel, to say where `tt bio` is.
+        hidden=not _BIO,
     ),
     include_unverified: bool = typer.Option(
         False,
@@ -319,10 +340,9 @@ def list_models(
 ) -> None:
     """Browse models that run on this machine (or every device with --all).
 
-    Three sources: the released catalog, which Tenstorrent ships and tests;
+    Two sources: the released catalog, which Tenstorrent ships and tests; and
     community bundles packaged with tt-model-manager, from the Hugging Face Hub
-    or installed here; and the biomolecular models `tt bio` runs on this host.
-    A bundle that is both is listed once per source.
+    or installed here. A bundle that is both is listed once per source.
 
     Only verified community bundles are listed by default: those in
     Tenstorrent's curated list, and copies Tenstorrent reviewed into its own
@@ -330,12 +350,7 @@ def list_models(
     asks for confirmation before it serves.
 
     Serving profiles are the smallest board or mesh each capability needs.
-    Serve any row with `tt serve <name>`. For a tt-bio row that starts tt-bio's
-    controller, which the model's own `tt bio` command sends work to; the same
-    command also runs it with nothing served. `tt model info <name>` has
-    details, and for a tt-bio model the command that runs it. --bio lists only those, and their kinds say
-    protein or binding so that `--type embedding` means a served text-embedding
-    model and nothing else."""
+    Serve any row with `tt serve <name>`. `tt model info <name>` has details."""
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
     if community and catalog_only:
@@ -345,6 +360,14 @@ def list_models(
             "catalog.",
             next_step="Pass at most one, or neither to see both.",
             exit_code=ExitCode.USAGE,
+        )
+    if bio_only and not _BIO:
+        raise TTError(
+            "--bio lists the models `tt bio` runs, and `tt bio` is a beta feature.",
+            why="This tt follows the stable channel, which does not have it yet.",
+            next_step="`tt self update --channel beta` switches to the beta channel.",
+            exit_code=ExitCode.USAGE,
+            reason="feature.beta_only",
         )
     if bio_only and (community or include_unverified):
         raise TTError(
@@ -627,6 +650,12 @@ def _info_renderer(payload: dict) -> RenderableType:
 
 @model_app.command("info", no_args_is_help=True)
 @handle_tt_errors
+@toolmodels.documented(
+    """
+    For a tt-bio model: what it does, and the `tt bio` command that runs it —
+    these are not served, so there is no profile to serve them with.
+    """
+)
 def model_info(
     ctx: typer.Context,
     name: str = typer.Argument(
@@ -642,9 +671,6 @@ def model_info(
 
     For a tt-model bundle id: the bundle's manifest and compatibility verdict via
     `tt-model info` when tt-model is installed, otherwise its community-catalog row.
-
-    For a tt-bio model: what it does, and the `tt bio` command that runs it —
-    these are not served, so there is no profile to serve them with.
     """
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
@@ -820,6 +846,15 @@ def _bundle_info_renderer(payload: dict) -> Table:
 
 @model_app.command("pull", no_args_is_help=True)
 @handle_tt_errors
+@toolmodels.documented(
+    """
+    A tt-bio model's weights are fetched by tt-bio itself, which also fetches
+    what else that model needs and puts the files where tt-bio reads them. On a
+    box where `tt bio` has not run yet, that also installs tt-bio: several GB of
+    it, before the weights start, and it is what `tt bio` would have installed
+    anyway on the first run.
+    """
+)
 def pull(
     ctx: typer.Context,
     name: str = typer.Argument(
@@ -858,14 +893,7 @@ def pull(
     verbose: VerboseFlag = False,
     no_color: NoColorFlag = False,
 ) -> None:
-    """Download a model: a catalog model's weights, or a tt-model bundle.
-
-    A tt-bio model's weights are fetched by tt-bio itself, which also fetches
-    what else that model needs and puts the files where tt-bio reads them. On a
-    box where `tt bio` has not run yet, that also installs tt-bio: several GB of
-    it, before the weights start, and it is what `tt bio` would have installed
-    anyway on the first run.
-    """
+    """Download a model: a catalog model's weights, or a tt-model bundle."""
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
     offline = offline or appctx.offline
@@ -2091,8 +2119,9 @@ def _ps_table(payload: dict) -> Table | str:
     table = Table(
         title="Served models",
         caption=(
-            "health: healthy answers GET /v1/models (GET /healthz for tt-bio); "
-            "starting is running but not answering yet (docker logs -f <container>); "
+            "health: healthy answers GET /v1/models"
+            + (" (GET /healthz for tt-bio); " if _BIO else "; ")
+            + "starting is running but not answering yet (docker logs -f <container>); "
             "stopped appears only with --all; unknown means not probed or no "
             "published port."
         ),

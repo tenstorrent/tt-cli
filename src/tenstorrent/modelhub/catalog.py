@@ -223,14 +223,17 @@ class ModelCatalog:
         # can override the released spec's entry of the same name. tt-model
         # bundles are kept out of this list on purpose — see modelhub/bundles.py.
         if sources is None:
+            from . import toolmodels
             from .studio import StudioModelsSource
-            from .toolmodels import ToolModelsSource
 
+            support = ModelSupportSource()
+            sources = [StudioModelsSource(support), support]
             # tt-bio last: its models share no name with the served catalogue, so
             # the order only decides where a future collision would land, and the
-            # entry that can actually be served should win it.
-            support = ModelSupportSource()
-            sources = [StudioModelsSource(support), support, ToolModelsSource()]
+            # entry that can actually be served should win it. Only where `tt bio`
+            # is on (a beta feature): without it there is nothing to run them with.
+            if toolmodels.available():
+                sources.append(toolmodels.ToolModelsSource())
         self.sources: list[CatalogSource] = list(sources)
         self.origin = " + ".join(s.origin for s in self.sources)
 

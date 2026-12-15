@@ -47,6 +47,7 @@ from ..launchers.base import (
     tool_calling_models,
 )
 from ..launchers.discovery import DEFAULT_PORT, base_url_for, discover
+from ..modelhub import toolmodels
 from ..modelhub.catalog import ModelCatalog
 
 launch_app = typer.Typer(
@@ -124,8 +125,6 @@ def _discover_local(appctx) -> list[RunningModel]:
         except TTError as exc:
             last_error = exc
     if not served:
-        from ..modelhub import toolmodels
-
         # Something may be being served all the same, which is why "serve one"
         # would be the wrong advice: the tool says what it is, and that no client
         # here can use it.
@@ -330,6 +329,13 @@ for _name, _launcher_obj in LAUNCHERS.items():
 # -- jupyter -----------------------------------------------------------------------
 @launch_app.command("jupyter")
 @handle_tt_errors
+@toolmodels.documented(
+    """
+    For a notebook that folds — one that has to `import tt_bio` and open a chip —
+    use `tt bio start`, which is this with tt-bio's own interpreter and a
+    reservation of the chips.
+    """
+)
 def jupyter(
     ctx: typer.Context,
     directory: str = typer.Option(
@@ -365,10 +371,8 @@ def jupyter(
     having on its own. When a model is being served, the notebook is told where it
     is, in `TT_MODEL_URL` and `OPENAI_BASE_URL`.
 
-    tt's tool directory is on the notebook's PATH, so a cell can call `tt`,
-    `tt-bio` and the rest by name. For a notebook that folds — one that has to
-    `import tt_bio` and open a chip — use `tt bio start`, which is this with
-    tt-bio's own interpreter and a reservation of the chips.
+    tt's tool directory is on the notebook's PATH, so a cell can call `tt` and
+    the tools it installed by name.
     """
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)

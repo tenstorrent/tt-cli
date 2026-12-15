@@ -1,5 +1,9 @@
 # The tt-bio models in `tt model`
 
+> **Beta:** these entries, like `tt bio` itself, are on the beta channel only
+> (`tt self update --channel beta`). On the stable channel `tt model list` does not have
+> them, `--bio` says so, and `tt serve` and `tt model` do not know their names.
+
 `tt model list` is where somebody looks to find out what a box can run. Until this
 change the biomolecular models were not in it: they were reachable only through
 `tt bio` and chosen with `--model`, so a user who ran `tt model list` on a QuietBox

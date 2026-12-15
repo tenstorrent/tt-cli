@@ -227,7 +227,6 @@ def root(
 def _register_commands() -> None:
     # Imported here so `import tenstorrent.cli` stays cheap and cycle-free.
     from .commands.agent import agent
-    from .commands.bio import bio_app
     from .commands.config_cmd import config_app
     from .commands.device import device_app
     from .commands.launch import launch_app
@@ -250,7 +249,6 @@ def _register_commands() -> None:
         context_settings=SERVE_CONTEXT_SETTINGS,
     )(serve)
     app.add_typer(launch_app, name="launch", rich_help_panel=PANEL_WORKLOADS)
-    app.add_typer(bio_app, name="bio", rich_help_panel=PANEL_WORKLOADS)
     app.command(
         "agent",
         rich_help_panel=PANEL_WORKLOADS,
@@ -292,23 +290,10 @@ def _register_commands() -> None:
 
 
 def _mount_features(groups: dict) -> None:
-    from .features import FEATURES, mount
+    from .features import FEATURES, mount, startup_channel
 
-    if FEATURES:
-        mount(groups, _startup_channel())
-
-
-def _startup_channel():
-    """The channel that decides which features are mounted; stable if config can't be read."""
-    from .channel import Channel, current_channel
-
-    try:
-        from .config.paths import get_paths
-        from .config.store import ConfigStore
-
-        return current_channel(ConfigStore(get_paths()))
-    except Exception:
-        return Channel.STABLE
+    if any(feature.loader for feature in FEATURES):
+        mount(groups, startup_channel())
 
 
 _register_commands()
