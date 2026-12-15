@@ -1116,3 +1116,37 @@ def test_plugin_refuses_an_old_sdk(runner, served, tmp_path):
     result = runner.invoke(app, ["launch", "plugin", str(folder), "--url", served("Qwen/Qwen3-32B"), "--dry-run"])
     assert result.exit_code != 0
     assert "1.7.0" in result.output
+
+
+@pytest.mark.fakes_only
+def test_plugin_refuses_hardware_it_does_not_run_on(runner, served, monkeypatch, tmp_path):
+    monkeypatch.setattr("tenstorrent.commands.launch._detected_hardware", lambda appctx: "n300")
+    folder = tmp_path / "big"
+    (folder / "app").mkdir(parents=True)
+    (folder / "manifest.json").write_text(json.dumps(
+        {"id": "com.example.big", "version": "1.0.0", "requires": {"hardware": ["p150x4"]}}))
+    (folder / "Dockerfile").write_text("FROM scratch\n")
+    (folder / "app" / "tt_plugin_sdk.py").write_text('SDK_VERSION = "1.8.0"\n')
+    result = runner.invoke(app, ["launch", "plugin", str(folder), "--url", served("Qwen/Qwen3-32B"), "--dry-run"])
+    assert result.exit_code != 0
+    assert "p150x4" in result.output and "n300" in result.output
+
+
+@pytest.mark.fakes_only
+def test_plugin_secrets_row_says_when_the_store_is_unreadable(runner, served, monkeypatch, tmp_path):
+    monkeypatch.setattr("tenstorrent.launchers.base.shutil.which", lambda name, **_: None)
+    monkeypatch.setattr("tenstorrent.launchers.base._shell_path", lambda: None)
+    monkeypatch.setattr("tenstorrent.commands.launch._secret_source", lambda appctx: (None, "no store here"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    folder = tmp_path / "keyed"
+    (folder / "app").mkdir(parents=True)
+    (folder / "manifest.json").write_text(json.dumps(
+        {"id": "com.example.keyed", "version": "1.0.0", "secrets": [{"name": "API_KEY", "description": "k"}]}))
+    (folder / "Dockerfile").write_text("FROM scratch\n")
+    (folder / "app" / "tt_plugin_sdk.py").write_text('SDK_VERSION = "1.8.0"\n')
+    result = runner.invoke(
+        app, ["launch", "plugin", str(folder), "--url", served("Qwen/Qwen3-32B"), "--dry-run", "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert "no store here" in payload["secrets"] and "TT_SECRETS_FROM=tt" in payload["steps"][-1]

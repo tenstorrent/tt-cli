@@ -7,7 +7,13 @@ import json
 import pytest
 
 from tenstorrent.errors import TTError
-from tenstorrent.launchers.apps.plugin import PluginLauncher, parse_caps, plugin_slug
+from tenstorrent.launchers.apps.plugin import (
+    PluginLauncher,
+    check_requirements,
+    parse_caps,
+    plugin_slug,
+    secret_key,
+)
 from tenstorrent.launchers.base import LaunchOptions, RunningModel
 from tenstorrent.tools.runner import CaptureResult
 
@@ -123,3 +129,101 @@ def test_host_network_binds_loopback_and_keeps_the_loopback_endpoint(tmp_path):
     assert "-p" not in run and "--add-host" not in run
     assert "TT_CAP_URL_TEXT_GENERATION=http://127.0.0.1:20000/v1" in run
     assert prep.url == "http://localhost:3190/"
+
+
+# -- contracts: declared requirements, secrets from tt --------------------------------------
+def test_hardware_requirement_is_checked_before_anything_is_built():
+    m = {**MANIFEST, "requires": {"hardware": ["p150x4", "p300x2"]}}
+    assert check_requirements(m, "p150x4") == []
+    assert check_requirements(MANIFEST, "n300") == []  # no requirement: runs anywhere
+    with pytest.raises(TTError) as exc:
+        check_requirements(m, "n300")
+    assert exc.value.reason == "plugin.incompatible" and "this box is n300" in exc.value.why
+    assert "can't tell" in check_requirements(m, None)[0]  # unknown board: a warning
+
+
+class Store:
+    def __init__(self, values):
+        self.values = values
+        self.reads = []
+
+    def get(self, path):
+        self.reads.append(path)
+        return self.values.get(path)
+
+    def exists(self, path):
+        return path in self.values
+
+
+class Out:
+    def __init__(self):
+        self.warnings = []
+
+    def warn(self, msg):
+        self.warnings.append(msg)
+
+    def status(self, msg):
+        pass
+
+
+class Steps:
+    def __init__(self):
+        self.ran = []
+
+    def stream(self, argv, **kwargs):
+        self.ran.append(argv)
+
+    def capture(self, argv, **kwargs):
+        return CaptureResult(returncode=1, stdout="", stderr="no such container")
+
+
+def test_secrets_come_from_tt_secrets_as_read_only_files(tmp_path):
+    from tenstorrent.launchers.base import LaunchEnv
+
+    m = {**MANIFEST, "secrets": [{"name": "API_KEY", "description": "k"}, {"name": "OTHER", "description": "o"}]}
+    launcher = PluginLauncher.from_folder(str(plugin_folder(tmp_path, manifest=m)))
+    root = tmp_path / "run"
+    root.mkdir(mode=0o700)
+    launcher.runtime_root = lambda: root
+    store = Store({secret_key("com.example.chat", "API_KEY"): "s3cret"})
+    launcher.use_secrets(store)
+    model = RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1")
+    prep = launcher.plan(model, LaunchOptions(web_port=3090), executable="/usr/bin/docker", runner=Absent())
+    run = prep.steps[-1]
+    folder = root / "plugins" / "com-example-chat" / "secrets"
+    assert f"{folder}:/run/secrets:ro" in run and "TT_SECRETS_FROM=tt" in run
+    assert not any("s3cret" in arg for arg in run)  # never in argv or env
+    assert prep.rows["secrets"] == (
+        "API_KEY (set), OTHER (not set: tt secrets put tt-studio/plugins/com.example.chat/OTHER)"
+    )
+    assert store.reads == []  # plan reads names only; values after consent
+
+    out, steps = Out(), Steps()
+    launcher.apply(model, prep, LaunchEnv("/usr/bin/docker", steps, out))
+    assert (folder / "API_KEY").read_text() == "s3cret"
+    assert oct((folder / "API_KEY").stat().st_mode & 0o777) == "0o444"
+    assert not (folder / "OTHER").exists()
+    assert "OTHER" in out.warnings[0] and "tt secrets put" in out.warnings[0]
+    # Removed from the store: the next launch removes the file too.
+    store.values.clear()
+    launcher.apply(model, prep, LaunchEnv("/usr/bin/docker", steps, out))
+    assert not (folder / "API_KEY").exists()
+    launcher.remove_secrets()
+    assert not folder.exists()
+
+
+def test_without_a_readable_store_the_plan_says_why(tmp_path):
+    m = {**MANIFEST, "secrets": [{"name": "API_KEY", "description": "k"}]}
+    launcher = PluginLauncher.from_folder(str(plugin_folder(tmp_path, manifest=m)))
+    launcher.runtime_root = lambda: tmp_path
+    launcher.use_secrets(None, "the store isn't running; `tt secrets init` starts it")
+    model = RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1")
+    prep = launcher.plan(model, LaunchOptions(web_port=3090), executable="/usr/bin/docker", runner=Absent())
+    assert "tt secrets init" in prep.rows["secrets"] and "API_KEY" in prep.rows["secrets"]
+
+
+def test_no_secrets_declared_mounts_nothing(tmp_path):
+    launcher = PluginLauncher.from_folder(str(plugin_folder(tmp_path)))
+    model = RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1")
+    run = launcher.plan(model, LaunchOptions(web_port=3090), executable="/usr/bin/docker", runner=Absent()).steps[-1]
+    assert not any("/run/secrets" in a for a in run) and "TT_SECRETS_FROM=tt" not in run

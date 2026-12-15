@@ -10,6 +10,15 @@ OpenAI-style servers in `TT_CAP_URL_<CAPABILITY>`. So tt builds
 the folder, runs the image with the flags Studio runs plugins with, publishes it on
 127.0.0.1 only (a standalone plugin has no login), and prints the app and its settings
 page (`/_tt/configure`). Design: studio2 `docs/proposals/sdk-standalone.md`.
+
+Two plugin contracts are kept here, as Studio keeps them:
+
+* Declared requirements: a manifest's `requires.hardware` (the boards it runs on, in tt's
+  names) is checked against this box before anything is built (`check_requirements`).
+* Secrets come from tt: each secret the manifest declares is read from `tt secrets` at
+  `tt-studio/plugins/<id>/<NAME>` (the path TT Studio uses) and handed over as a
+  read-only file in `/run/secrets`, from a private folder in the user's runtime
+  directory (`TT_SECRETS_FROM=tt` tells the SDK). Values never reach argv or the env.
 """
 
 from __future__ import annotations
@@ -17,11 +26,20 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import tempfile
+from collections.abc import Callable
 from pathlib import Path
+from typing import Protocol
 
 from ...errors import ExitCode, TTError
 from ..base import LaunchEnv, Preparation, RunningModel
-from ..container import _HOST_ALIAS, ContainerLauncher, container_base_url, wait_until_ready
+from ..container import (
+    _HOST_ALIAS,
+    ContainerLauncher,
+    container_base_url,
+    wait_until_ready,
+)
 
 MIN_SDK = (1, 7, 0)
 _CAP = re.compile(r"^[a-z][a-z0-9-]*$")
@@ -35,6 +53,49 @@ def plugin_slug(plugin_id: str) -> str:
 
 def cap_env(capability: str) -> str:
     return "TT_CAP_URL_" + capability.upper().replace("-", "_")
+
+
+def secret_key(plugin_id: str, name: str) -> str:
+    """Where `tt secrets` keeps a plugin's secret: the path TT Studio uses too."""
+    return f"tt-studio/plugins/{plugin_id}/{name}"
+
+
+class SecretSource(Protocol):
+    def get(self, path: str) -> str | None: ...
+    def exists(self, path: str) -> bool: ...
+
+
+def check_requirements(manifest: dict, hardware: str | None) -> list[str]:
+    """Refuse a plugin this box can't run, before anything is built. Returns warnings.
+
+    `requires.hardware` lists the boards it runs on in tt's names (`p150x4`, `n300`, the
+    names a catalog model's hardware uses); `hardware` is this box's, or None when tt
+    can't tell (then it is a warning, not a refusal)."""
+    boards = (manifest.get("requires") or {}).get("hardware") or []
+    if not boards:
+        return []
+    if hardware is None:
+        return [f"{manifest['id']} runs on {', '.join(boards)}, and tt can't tell which board this is."]
+    if hardware not in boards:
+        raise TTError(
+            f"{manifest['id']} {manifest.get('version', '')} can't run on this box.".replace("  ", " "),
+            why=f"It runs on {', '.join(boards)}; this box is {hardware}.",
+            next_step="Run it on a box it supports.",
+            exit_code=ExitCode.UNSUPPORTED,
+            reason="plugin.incompatible",
+            details={"plugin": manifest["id"], "requires": boards, "hardware": hardware},
+        )
+    return []
+
+
+def runtime_root() -> Path:
+    """A private folder for files a running plugin reads: the user's runtime directory
+    (tmpfs, 0700, gone at reboot) when there is one, else a 0700 folder in the temp dir."""
+    base = os.environ.get("XDG_RUNTIME_DIR")
+    root = Path(base) / "tt" if base and Path(base).is_dir() else Path(tempfile.gettempdir()) / f"tt-{os.getuid()}"
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root.chmod(0o700)
+    return root
 
 
 def parse_caps(values: list[str] | None) -> dict[str, str]:
@@ -134,6 +195,65 @@ class PluginLauncher(ContainerLauncher):
         self.storage = [s for s in manifest.get("storage") or [] if isinstance(s, dict) and s.get("name")]
         self.volume = f"{self.container}-{self.storage[0]['name']}" if self.storage else ""
         self.caps = dict(caps or {})
+        self.secret_names = [
+            str(x["name"]) for x in manifest.get("secrets") or [] if isinstance(x, dict) and x.get("name")
+        ]
+        # Set by `use_secrets`: where the values come from (tt's store), or why it can't be read.
+        self.secret_source: SecretSource | None = None
+        self.secret_problem: str | None = None
+        self.runtime_root: Callable[[], Path] = runtime_root
+
+    def use_secrets(self, source: SecretSource | None, problem: str | None = None) -> None:
+        self.secret_source, self.secret_problem = source, problem
+
+    @property
+    def secrets_dir(self) -> Path:
+        return self.runtime_root() / "plugins" / plugin_slug(self.plugin_id) / "secrets"
+
+    def secrets_row(self) -> str:
+        """Which declared secrets tt's store has (names only, never values)."""
+        if self.secret_source is None:
+            return f"from tt secrets, not readable ({self.secret_problem or 'no store'}): " + ", ".join(
+                self.secret_names
+            )
+        parts = []
+        for name in self.secret_names:
+            key = secret_key(self.plugin_id, name)
+            try:
+                have = self.secret_source.exists(key)
+            except TTError:
+                have = False
+            parts.append(f"{name} (set)" if have else f"{name} (not set: tt secrets put {key})")
+        return ", ".join(parts)
+
+    def write_secrets(self) -> list[str]:
+        """Write the declared secrets tt's store has into the plugin's private folder, the
+        one mounted at /run/secrets, and drop any that are gone. Returns the missing names."""
+        folder = self.secrets_dir
+        folder.mkdir(mode=0o755, parents=True, exist_ok=True)
+        folder.chmod(0o755)  # the plugin runs as its own user; the parent folders are 0700
+        missing = []
+        for name in self.secret_names:
+            value = None
+            if self.secret_source is not None:
+                try:
+                    value = self.secret_source.get(secret_key(self.plugin_id, name))
+                except TTError:
+                    value = None
+            target = folder / name
+            if value:
+                tmp = folder / f".{name}.tmp"
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o444)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(value)
+                os.replace(tmp, target)
+            else:
+                target.unlink(missing_ok=True)
+                missing.append(name)
+        return missing
+
+    def remove_secrets(self) -> None:
+        shutil.rmtree(self.secrets_dir.parent, ignore_errors=True)
 
     @classmethod
     def from_folder(cls, folder: str, *, image: str | None = None, caps: dict[str, str] | None = None,
@@ -154,6 +274,8 @@ class PluginLauncher(ContainerLauncher):
 
     def container_env(self, model: RunningModel, inner_url: str) -> dict:
         env = {"TT_PLUGIN_HOST": "standalone", "TT_PLUGIN_ID": self.plugin_id}
+        if self.secret_names:
+            env["TT_SECRETS_FROM"] = "tt"
         for cap in self.CHAT_CAPABILITIES:
             env[cap_env(cap)] = inner_url
         for cap, url in sorted(self.caps.items()):
@@ -179,6 +301,8 @@ class PluginLauncher(ContainerLauncher):
             rows["endpoint_in_container"] = f"{model.base_url} (host network)"
         if self.caps:
             rows["capabilities"] = ", ".join(f"{c}={u}" for c, u in sorted(self.caps.items()))
+        if self.secret_names:
+            rows["secrets"] = self.secrets_row()
         return Preparation(
             rows=rows,
             config=prep.config,
@@ -189,6 +313,15 @@ class PluginLauncher(ContainerLauncher):
         )
 
     def apply(self, model: RunningModel, prep: Preparation, env: LaunchEnv) -> None:
+        if self.secret_names:
+            # Before any step, and on every launch: a running plugin reads the files on each
+            # call, and a restarted one finds them again (the runtime dir is cleared at reboot).
+            missing = self.write_secrets()
+            if missing:
+                env.output.warn(
+                    "Not set in tt secrets: "
+                    + ", ".join(f"{n} (tt secrets put {secret_key(self.plugin_id, n)})" for n in missing)
+                )
         for step in prep.steps:
             if step[1:2] == ["build"]:
                 # Studio builds plugins with Docker's classic builder; so does tt.
@@ -214,6 +347,10 @@ class PluginLauncher(ContainerLauncher):
             return None
         kept = ", ".join(v for v, _, _ in self.volumes()) or "none"
         return f"remove the {self.container} container (its data volumes are kept: {kept})"
+
+    def disconnect(self, env: LaunchEnv) -> None:
+        super().disconnect(env)
+        self.remove_secrets()
 
     def _check_endpoint(self, configured_for, wanted) -> None:
         super()._check_endpoint(configured_for, self._host_url if self.host_network and self._host_url else wanted)
@@ -251,6 +388,8 @@ class PluginLauncher(ContainerLauncher):
         ]
         for name, path, read_only in self.volumes():
             argv += ["-v", f"{name}:{path}{':ro' if read_only else ''}"]
+        if self.secret_names:
+            argv += ["-v", f"{self.secrets_dir}:/run/secrets:ro"]
         for key, value in self.container_env(model, inner_url).items():
             argv += ["-e", f"{key}={value}"]
         argv.append(self.image)

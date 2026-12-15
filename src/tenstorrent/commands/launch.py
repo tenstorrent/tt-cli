@@ -32,7 +32,7 @@ from ..cli import JsonFlag, NoColorFlag, QuietFlag, VerboseFlag, handle_tt_error
 from ..context import get_app_context
 from ..errors import ExitCode, TTError
 from ..launchers import LAUNCHERS, Launcher
-from ..launchers.apps.plugin import PluginLauncher, parse_caps
+from ..launchers.apps.plugin import PluginLauncher, check_requirements, parse_caps
 from ..launchers.base import (
     DEFAULT_WEB_PORT,
     LaunchEnv,
@@ -366,6 +366,13 @@ def plugin(
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
     launcher = PluginLauncher.from_folder(folder, image=image, caps=parse_caps(cap), host_network=host_network)
+    # Contracts: refuse hardware the plugin doesn't run on before building anything, and
+    # take its secrets from tt's store.
+    if (launcher.manifest.get("requires") or {}).get("hardware"):
+        for warning in check_requirements(launcher.manifest, _detected_hardware(appctx)):
+            appctx.output.warn(warning)
+    if launcher.secret_names:
+        launcher.use_secrets(*_secret_source(appctx))
     if url is None and port is None:
         served = _discover_local(appctx)
     else:
@@ -387,6 +394,33 @@ def plugin(
     appctx.output.emit(_payload(launcher, target, prep, acted=start), renderer=_renderer)
     if start:
         launcher.handoff(target, prep, env)
+
+
+def _detected_hardware(appctx) -> str | None:
+    """This box's board in tt's names (`p150x4`), or None when tt can't tell."""
+    from ..backends.device import get_device_backend
+    from ..backends.serving.inference_server import infer_device_config
+
+    try:
+        return infer_device_config(get_device_backend(appctx).snapshot().devices)
+    except TTError:
+        return None
+
+
+def _secret_source(appctx):
+    """tt's secret store for a plugin's secrets, or (None, why it can't be read)."""
+    from ..secrets import SecretsManager
+
+    manager = SecretsManager.from_context(appctx)
+    try:
+        status = manager.status()
+    except TTError as exc:
+        return None, exc.why or str(exc)
+    if not status.reachable or not status.initialized:
+        return None, "the store isn't running; `tt secrets init` starts it"
+    if not status.has_keys:
+        return None, f"tt holds no key for the store at {status.address}"
+    return manager, None
 
 
 # -- list -------------------------------------------------------------------------
@@ -565,7 +599,8 @@ def _renderer(payload: dict) -> Group:
     table.add_row("model", model)
     table.add_row("endpoint", payload["base_url"])
     table.add_row("tool-call parser", payload["tool_call_parser"] or "—")
-    for key in ("container", "image", "endpoint_in_container"):
+    # The last four are tt launch plugin's own rows; other clients don't have them.
+    for key in ("container", "image", "endpoint_in_container", "plugin", "capabilities", "secrets", "settings"):
         if payload.get(key):
             table.add_row(key.replace("_", " "), payload[key])
     if payload["config_path"]:
