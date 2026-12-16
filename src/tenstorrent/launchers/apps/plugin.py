@@ -189,6 +189,12 @@ class PluginLauncher(ContainerLauncher):
                 consent += ", replacing the existing container (its data volumes are kept)"
                 rows["container"] = f"{self.container} ({state}, to be rebuilt and recreated)"
             rows["image"] = self.image
+        elif steps and steps[0][1:2] == ["pull"] and executable and self._image_is_local(executable, runner):
+            # --image names one already on this machine, such as a tag tt built on an earlier
+            # launch: run it as is. Pulling it would fail for an image no registry has.
+            steps = steps[1:]
+            consent = f"Run {self.image} (already on this machine) as {self.container} on 127.0.0.1:{url.rsplit(':', 1)[1]}"
+            rows["image"] = f"{self.image} (local)"
         if url:
             rows["settings"] = f"{url}/_tt/configure"
         if self.host_network:
@@ -251,6 +257,10 @@ class PluginLauncher(ContainerLauncher):
             reason="plugin.exited",
             details={"plugin": self.plugin_id, "container": self.container},
         )
+
+    def _image_is_local(self, executable: str, runner) -> bool:
+        found = runner.capture([executable, "image", "inspect", "--format", "{{.Id}}", self.image], check=False)
+        return found.returncode == 0
 
     def disconnect_plan(self, executable, runner) -> str | None:
         if executable is None or self.container_state(executable, runner) == "absent":
