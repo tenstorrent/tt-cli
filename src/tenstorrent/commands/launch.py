@@ -33,6 +33,7 @@ from ..context import get_app_context
 from ..errors import ExitCode, TTError
 from ..features import enabled
 from ..launchers import LAUNCHERS, Launcher
+from ..launchers.apps.plugin import PluginLauncher, check_requirements, parse_caps
 from ..launchers.base import (
     DEFAULT_WEB_PORT,
     LaunchEnv,
@@ -51,7 +52,7 @@ launch_app = typer.Typer(
     help="Connect a client to a model tt is already serving.", no_args_is_help=True
 )
 # Reserved by the group itself: a client may not be named any of these.
-SUBCOMMANDS = ("list", "stop", "disconnect")
+SUBCOMMANDS = ("list", "stop", "disconnect", "plugin")
 
 
 def complete_tool(incomplete: str) -> list[str]:
@@ -64,6 +65,10 @@ def _stdin_isatty() -> bool:
 
 
 def _launcher(tool: str) -> Launcher:
+    # A TT Studio plugin started with `tt launch plugin FOLDER` is stopped and removed
+    # by its id: `tt launch stop plugin:com.example.chat`.
+    if tool.lower().startswith("plugin:") and len(tool) > len("plugin:"):
+        return PluginLauncher.from_id(tool.split(":", 1)[1])
     launcher = LAUNCHERS.get(tool.lower())
     if launcher is None:
         raise TTError(
@@ -327,6 +332,124 @@ for _name, _launcher_obj in LAUNCHERS.items():
     )(handle_tt_errors(_connect))
 
 
+# -- plugin: a TT Studio plugin folder, run without Studio ---------------------------
+@launch_app.command("plugin", no_args_is_help=True)
+@handle_tt_errors
+def plugin(
+    ctx: typer.Context,
+    folder: str = typer.Argument(help="The plugin's folder: its manifest.json and Dockerfile."),
+    image: str = typer.Option(
+        None, "--image", help="Run this already-built image instead of building the folder."
+    ),
+    cap: list[str] = typer.Option(
+        None,
+        "--cap",
+        help="CAPABILITY=URL: an OpenAI-style server for one capability (repeatable), "
+        "e.g. image-generation=http://127.0.0.1:8001/v1. The discovered model serves the rest.",
+    ),
+    lan: bool = typer.Option(
+        False,
+        "--lan",
+        help="Also share the plugin's UI on the local network, to anyone with the link tt prints "
+        "(plain HTTP; they use it as you). Each launch makes a new link. Needs plugin SDK 1.8.2.",
+    ),
+    lan_port: int = typer.Option(
+        None, "--lan-port", min=1, max=65535, help="Host port for the shared UI (default 8091, or the next free one)."
+    ),
+    host_network: bool = typer.Option(
+        False,
+        "--host-network",
+        help="Share the host's network (bound to 127.0.0.1) so the plugin reaches a loopback "
+        "model server directly, for hosts whose firewall drops container traffic to it.",
+    ),
+    model: str = typer.Option(
+        None, "--model", help="Which served model to use, when more than one is running."
+    ),
+    port: int = typer.Option(None, "--port", min=1, max=65535, help="Port the model is served on."),
+    url: str = typer.Option(None, "--url", help="Full OpenAI-compatible base URL, ending in /v1."),
+    web_port: int = typer.Option(
+        None,
+        "--web-port",
+        min=1,
+        max=65535,
+        help=f"Host port for the plugin (default {DEFAULT_WEB_PORT}, or the next free one).",
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip the confirmation prompt."),
+    no_exec: bool = typer.Option(False, "--no-exec", help="Show the plan, start nothing."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be done, and change nothing."),
+    json_mode: JsonFlag = False,
+    quiet: QuietFlag = False,
+    verbose: VerboseFlag = False,
+    no_color: NoColorFlag = False,
+) -> None:
+    """Run a TT Studio plugin on its own, against the model tt is serving.
+
+    Builds the folder's Dockerfile, runs it the way TT Studio runs plugins (read-only,
+    no capabilities, its storage as volumes) with plugin SDK 1.7's standalone mode, and
+    publishes it on 127.0.0.1. Its settings page is at /_tt/configure. Stop it with
+    `tt launch stop plugin:<id>`, remove it with `tt launch disconnect plugin:<id>`.
+    """
+    appctx = get_app_context(ctx)
+    appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
+    launcher = PluginLauncher.from_folder(folder, image=image, caps=parse_caps(cap), host_network=host_network,
+                                          lan=lan, lan_port=lan_port)
+    # Contracts: refuse hardware the plugin doesn't run on before building anything, and
+    # take its secrets from tt's store.
+    if (launcher.manifest.get("requires") or {}).get("hardware"):
+        for warning in check_requirements(launcher.manifest, _detected_hardware(appctx)):
+            appctx.output.warn(warning)
+    if launcher.secret_names:
+        launcher.use_secrets(*_secret_source(appctx))
+    if url is None and port is None:
+        served = _discover_local(appctx)
+    else:
+        served = discover(base_url_for(url, port))
+    target = _select(appctx, served, model)
+    executable = (
+        _installed_or_none(launcher, appctx.config, appctx.output)
+        if dry_run
+        else resolve_executable(launcher, appctx.config, appctx.output)
+    )
+    options = LaunchOptions(web_port=web_port or DEFAULT_WEB_PORT, web_port_pinned=web_port is not None)
+    prep = launcher.plan(target, options, executable=executable, runner=appctx.runner)
+    start = not dry_run and not no_exec
+    env = LaunchEnv(executable, appctx.runner, appctx.output)
+    if start:
+        if prep.consent:
+            _ask(appctx, prep.consent, yes=yes)
+        launcher.apply(target, prep, env)
+    appctx.output.emit(_payload(launcher, target, prep, acted=start), renderer=_renderer)
+    if start:
+        launcher.handoff(target, prep, env)
+
+
+def _detected_hardware(appctx) -> str | None:
+    """This box's board in tt's names (`p150x4`), or None when tt can't tell."""
+    from ..backends.device import get_device_backend
+    from ..backends.serving.inference_server import infer_device_config
+
+    try:
+        return infer_device_config(get_device_backend(appctx).snapshot().devices)
+    except TTError:
+        return None
+
+
+def _secret_source(appctx):
+    """tt's secret store for a plugin's secrets, or (None, why it can't be read)."""
+    from ..secrets import SecretsManager
+
+    manager = SecretsManager.from_context(appctx)
+    try:
+        status = manager.status()
+    except TTError as exc:
+        return None, exc.why or str(exc)
+    if not status.reachable or not status.initialized:
+        return None, "the store isn't running; `tt secrets init` starts it"
+    if not status.has_keys:
+        return None, f"tt holds no key for the store at {status.address}"
+    return manager, None
+
+
 # -- list -------------------------------------------------------------------------
 @launch_app.command("list")
 @handle_tt_errors
@@ -503,7 +626,9 @@ def _renderer(payload: dict) -> Group:
     table.add_row("model", model)
     table.add_row("endpoint", payload["base_url"])
     table.add_row("tool-call parser", payload["tool_call_parser"] or "—")
-    for key in ("container", "image", "endpoint_in_container"):
+    # The last four are tt launch plugin's own rows; other clients don't have them.
+    for key in ("container", "image", "endpoint_in_container", "plugin", "capabilities", "secrets", "settings",
+                "shared_on_lan"):
         if payload.get(key):
             table.add_row(key.replace("_", " "), payload[key])
     if payload["config_path"]:
