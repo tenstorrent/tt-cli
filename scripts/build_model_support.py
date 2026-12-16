@@ -371,7 +371,9 @@ def apply_overrides(
     for entry in overrides:
         model = by_name.get(entry["model"])
         if model is None:
-            if entry["model"] in spec_models:
+            if entry["model"] in spec_models and (
+                entry.get("device") is None or (entry["model"], entry["device"]) in spec_pairs
+            ):
                 continue
             warnings.append(
                 f"{entry['model']}: not in this spec; the override is dormant "

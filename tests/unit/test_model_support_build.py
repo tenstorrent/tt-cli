@@ -417,6 +417,19 @@ def test_a_mark_on_a_pair_the_build_left_out_is_not_called_dormant():
     assert not any("dormant" in w for w in warnings)
 
 
+def test_a_mark_on_a_device_the_spec_dropped_is_still_dormant():
+    """The build left the model out, but the spec no longer has the marked device
+    either, so the mark is moot and must still be reported."""
+    spec = json.loads(json.dumps(SPEC))
+    spec["model_specs"]["org/Galaxy-Only"] = {
+        "GALAXY": {"vLLM": {"tt_transformers": _leaf("Galaxy-Only")}}
+    }
+    _, warnings = build.build_document(
+        spec, build.Overrides(marks=[_override(model="Galaxy-Only", device="n150")])
+    )
+    assert any("Galaxy-Only" in w and "dormant" in w for w in warnings)
+
+
 def test_every_engine_gets_a_tt_model_id():
     """run.py accepts any MODEL_SPECS name, so media and forge entries are
     servable too — the published list must not imply otherwise."""
