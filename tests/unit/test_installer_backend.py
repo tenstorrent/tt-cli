@@ -46,7 +46,10 @@ def fixture_golden(monkeypatch, fakes_dir):
 
 
 @pytest.fixture
-def backend(isolated_dirs):
+def backend(isolated_dirs, monkeypatch):
+    # These tests resolve the installer from installed state, so they drop the suite's
+    # missing-binary default; their runner records commands and never executes one.
+    monkeypatch.delenv("TT_TOOL_BIN_TT_INSTALLER", raising=False)
     paths = get_paths()
     registry = ToolRegistry(paths, ConfigStore(paths), runner=RecordingRunner())
     runner = RecordingRunner()

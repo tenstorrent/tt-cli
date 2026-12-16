@@ -288,6 +288,18 @@ def isolated_dirs(request, tmp_path, monkeypatch):
     # binary makes that mistake a fast TOOL_MISSING instead. `uv_bin` overrides this
     # in both modes (fake uv, or the real one under --hardware).
     monkeypatch.setenv("TT_UV_BIN", str(tmp_path / "no-uv-bin-fixture-requested"))
+    # The same for tt-installer, which is worse to reach by accident: `tt update`
+    # downloads the real install.sh and runs it, and it installs system packages and
+    # updates firmware. A test that drove `tt update --yes` without the
+    # `installer_bin` fixture did exactly that, flashing a developer machine's chips
+    # whenever its firmware was older than the installer's. A missing binary makes the
+    # mistake a fast TOOL_MISSING instead. `installer_bin` overrides this in fake mode;
+    # under --hardware the real installer is fetched on demand and those tests are
+    # gated separately.
+    if not request.config.getoption("--hardware"):
+        monkeypatch.setenv(
+            "TT_TOOL_BIN_TT_INSTALLER", str(tmp_path / "no-installer-fixture-requested")
+        )
     return tmp_path
 
 
@@ -464,6 +476,39 @@ def served():
         return _start(Handler)
 
     start.reject = reject
+    yield start
+    for server in servers:
+        server.shutdown()
+
+
+@pytest.fixture
+def answering():
+    """A real loopback server answering every GET with a fixed status and JSON
+    body, e.g. a co-host group's status endpoint or a bare /health.
+
+    Returns a callable: answering(body, status=200) -> port. `body` may be a
+    callable, asked on every request, for an answer that changes over time.
+    """
+    servers: list[ThreadingHTTPServer] = []
+
+    def start(body, status: int = 200) -> int:
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                payload = json.dumps(body() if callable(body) else body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        servers.append(server)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server.server_port
+
     yield start
     for server in servers:
         server.shutdown()
