@@ -812,16 +812,18 @@ def nothing_answers(monkeypatch):
 
 
 class _Ttdr:
-    """`ttdr recipes --json`, and `docker ps` for the ttdr Compose project (one
-    service<TAB>working_dir per line)."""
+    """`ttdr recipes --json`, `ttdr image-tag` (TAG) and `docker ps` for the ttdr Compose
+    project (one service<TAB>working_dir<TAB>image per line)."""
 
-    def __init__(self, lines: str = "", returncode: int = 0):
-        self.lines, self.returncode, self.calls = lines, returncode, []
+    def __init__(self, lines: str = "", returncode: int = 0, tag: str = "316389bba082"):
+        self.lines, self.returncode, self.tag, self.calls = lines, returncode, tag, []
 
     def capture(self, argv, **kwargs):
         self.calls.append(list(argv))
         if argv[1:] == ["recipes", "--json"]:
             return CaptureResult(returncode=0, stdout=json.dumps(RECIPES), stderr="")
+        if argv[1:] == ["image-tag"]:
+            return CaptureResult(returncode=0, stdout=self.tag + "\n", stderr="")
         return CaptureResult(returncode=self.returncode, stdout=self.lines, stderr="")
 
 
@@ -1007,13 +1009,34 @@ def test_deep_research_already_running_on_the_same_recipe_does_nothing(
 ):
     ttdr_home.mkdir()
     (ttdr_home / ".env").write_text("KEY=1\nTTDR_RECIPE=recipes/cohost-ornith-35b.toml\n")
-    running = _Ttdr(f"engine\t{ttdr_home}\nui-deepagents\t{ttdr_home}\nqdrant\t{ttdr_home}\n")
+    running = _Ttdr(_app(ttdr_home, "316389bba082"))
     prep = _deep_research_plan(ttdr_home, running)
     assert prep.steps == [] and prep.consent is None
     assert prep.url == "http://localhost:3000"
     # Started with another recipe: `ttdr up` again, which recreates what changed.
     prep = _deep_research_plan(ttdr_home, running, recipe="recipes/web-search-tavily.toml")
     assert prep.steps[0][-1] == "recipes/web-search-tavily.toml"
+
+
+def test_deep_research_started_by_an_earlier_ttdr_is_brought_up_again(ttdr_home, with_docker):
+    """Its images carry another tag than this ttdr's `ttdr image-tag`: `ttdr up` replaces them."""
+    ttdr_home.mkdir()
+    (ttdr_home / ".env").write_text("TTDR_RECIPE=recipes/cohost-ornith-35b.toml\n")
+    prep = _deep_research_plan(ttdr_home, _Ttdr(_app(ttdr_home, "0123456789ab")))
+    assert prep.steps == [["/usr/bin/ttdr", "up", "--recipe", "recipes/cohost-ornith-35b.toml"]]
+    assert "earlier tt-deep-research" in prep.consent and "models keep serving" in prep.consent
+    assert prep.rows["app"] == "started by an earlier tt-deep-research"
+    # A ttdr that can't say (no `image-tag`): left running.
+    quiet = _Ttdr(_app(ttdr_home, "0123456789ab"), tag="")
+    assert _deep_research_plan(ttdr_home, quiet).steps == []
+
+
+def _app(home, tag: str) -> str:
+    """`docker ps` rows for an app started from HOME whose images carry TAG."""
+    return "".join(
+        f"{service}\t{home}\tttdr/{image}:{tag}\n"
+        for service, image in (("engine", "engine"), ("ui-deepagents", "ui"), ("qdrant", "qdrant"))
+    )
 
 
 def test_deep_research_url_is_where_ttdr_put_the_ui(ttdr_home, with_docker):
@@ -1025,8 +1048,8 @@ def test_deep_research_url_is_where_ttdr_put_the_ui(ttdr_home, with_docker):
 def test_deep_research_state_counts_only_app_services(with_docker):
     """Data services (Qdrant, Redis, SearXNG) outlive `ttdr down`, so they alone
     do not make the app running."""
-    assert deep_research.container_state(None, _Ttdr("qdrant\t/x\nredis\t/x\n")) == "absent"
-    assert deep_research.container_state(None, _Ttdr("engine\t/x\n")) == "running"
+    assert deep_research.container_state(None, _Ttdr("qdrant\t/x\tq\nredis\t/x\tr\n")) == "absent"
+    assert deep_research.container_state(None, _Ttdr("engine\t/x\tttdr/engine:1\n")) == "running"
     assert deep_research.container_state(None, _Ttdr("", returncode=1)) == "unknown"
 
 

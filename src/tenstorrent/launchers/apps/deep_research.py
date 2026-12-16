@@ -10,7 +10,9 @@ Its recipes say which models it needs; `ttdr recipes --json` lists them with the
 tt-model bundles each serves and on which chips. tt starts the recipe whose bundles
 are running, else the one asked for (the default unless --recipe names another),
 which `ttdr up` then serves itself. It never lets `ttdr up` serve a model on chips or
-ports something else holds: it says what to stop, or which recipe fits what runs.
+ports something else holds: it says what to stop, or which recipe fits what runs. An app
+already up is left alone, unless an earlier ttdr started it: its images then carry another
+tag than `ttdr image-tag` prints, and `ttdr up` replaces them.
 """
 
 from __future__ import annotations
@@ -32,6 +34,12 @@ _COMPOSE = "com.docker.compose"
 _PROJECT = "ttdr"
 # The app's own services: its data services (Qdrant, SearXNG, Redis) alone don't mean it's up.
 _APP_SERVICES = frozenset({"engine", "aiq", "ui", "deepagents", "ui-deepagents", "ocr"})
+
+
+@dataclass(frozen=True)
+class _Container:
+    home: str  # the folder Compose started it from
+    image: str  # e.g. ttdr/engine:316389bba082
 
 
 @dataclass(frozen=True)
@@ -159,11 +167,12 @@ class DeepResearch:
         rows = {"home": str(home), "recipe": recipe}
         url = f"http://localhost:{self._ui_port(home)}"
         # Up already: this home's engine and a UI run (not a checkout's leftovers), its models
-        # serve, and it was started with this recipe.
-        ours = {s for s, d in (self._running(runner) or {}).items() if Path(d) == home}
-        up = "engine" in ours and bool(ours & {"ui", "ui-deepagents"}) and not options.serves_models
-        same = up and self._started_with(home) == Path(recipe)
-        if same and (not options.aiq or "aiq" in ours):
+        # serve, and it was started with this recipe, by this ttdr.
+        ours = {s: c for s, c in (self._running(runner) or {}).items() if Path(c.home) == home}
+        up = "engine" in ours and bool(ours.keys() & {"ui", "ui-deepagents"})
+        same = up and not options.serves_models and self._started_with(home) == Path(recipe)
+        stale = same and self._stale(ours["engine"], executable, home, runner)
+        if same and not stale and (not options.aiq or "aiq" in ours):
             return Preparation(rows={**rows, "app": "already running"}, url=url)
         exe = executable or self.binaries[0]
         env = {"TTDR_HOME": str(home)}
@@ -172,6 +181,13 @@ class DeepResearch:
         up = [exe, "up", "--recipe", recipe, *(["--aiq"] if options.aiq else [])]
         shown = " ".join(["ttdr", *up[1:]])
         consent = f"Run `{shown}`, starting its app containers"
+        if stale:
+            rows["app"] = "started by an earlier tt-deep-research"
+            consent = (
+                f"Run `{shown}`: the running app was started by an earlier tt-deep-research, "
+                "so it builds this one's app images and restarts the app containers "
+                "(the models keep serving)"
+            )
         if options.serves_models:
             consent = (
                 f"Run `{shown}`: it serves the recipe's models (about 20 minutes "
@@ -207,7 +223,8 @@ class DeepResearch:
     def stop(self, env: LaunchEnv, keep_models: bool = False) -> None:
         """`ttdr down`: the app and its models, or with keep_models only the app."""
         # From the folder the running app was started in, whatever $TTDR_HOME says now.
-        home = next(iter((self._running(env.runner) or {}).values()), None) or self.home()
+        running = next(iter((self._running(env.runner) or {}).values()), None)
+        home = running.home if running else self.home()
         argv = [env.executable, "down", *(["--keep-models"] if keep_models else [])]
         env.runner.stream(argv, env=self._env(home), tool=self.id)
 
@@ -314,8 +331,20 @@ class DeepResearch:
             details={"tool": self.id, "recipe": name, "serving": bundles},
         )
 
-    def _running(self, runner) -> dict[str, str] | None:
-        """{app service: the folder Compose started it from}, or None without docker."""
+    def _stale(self, engine: _Container, executable: str | None, home: Path, runner) -> bool:
+        """The running app's images are not the ones this ttdr builds (`ttdr image-tag`):
+        an earlier ttdr started it. Unknown (a ttdr without the command) counts as current."""
+        if executable is None:
+            return False
+        result = runner.capture(
+            [executable, "image-tag"], env=self._env(home), check=False, tool=self.id
+        )
+        tag = result.stdout.strip() if result.returncode == 0 else ""
+        return bool(tag) and engine.image.rpartition(":")[2] != tag
+
+    def _running(self, runner) -> dict[str, _Container] | None:
+        """{app service: where Compose started it from and its image}, or None without
+        docker."""
         docker = shutil.which("docker")
         if docker is None:
             return None
@@ -325,7 +354,7 @@ class DeepResearch:
                 "--filter", f"label={_COMPOSE}.project={_PROJECT}",
                 "--format",
                 f'{{{{.Label "{_COMPOSE}.service"}}}}\t'
-                f'{{{{.Label "{_COMPOSE}.project.working_dir"}}}}',
+                f'{{{{.Label "{_COMPOSE}.project.working_dir"}}}}\t{{{{.Image}}}}',
             ],
             check=False,
             tool="docker",
@@ -334,7 +363,9 @@ class DeepResearch:
             return None
         rows = (line.split("\t") for line in result.stdout.splitlines())
         return {
-            row[0]: row[1] for row in rows if len(row) == 2 and row[0] in _APP_SERVICES
+            row[0]: _Container(row[1], row[2])
+            for row in rows
+            if len(row) == 3 and row[0] in _APP_SERVICES
         }
 
     def _ui_port(self, home: Path) -> int:

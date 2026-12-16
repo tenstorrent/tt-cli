@@ -1103,7 +1103,8 @@ def deep_research(monkeypatch, tmp_path, fake_docker_containers, model_manager_b
     `serve.installs` (what tt asked the registry to install), `serve.installed()` (as if
     installed before), `serve.add_recipe(name)` (another recipe on the cohost-ornith-35b
     bundle) and
-    `serve(*bundles, app_running=False)` to set what docker reports."""
+    `serve(*bundles, app_running=False, tag=...)` to set what docker reports (the app's
+    images carry `tag`; `ttdr image-tag` prints FAKE_TTDR_IMAGE_TAG)."""
     from tenstorrent.launchers.base import RunningModel
 
     home = tmp_path / ".tt-deep-research"
@@ -1114,12 +1115,15 @@ def deep_research(monkeypatch, tmp_path, fake_docker_containers, model_manager_b
         "import json, os, sys\n"
         "if sys.argv[1:] == ['recipes', '--json']:\n"
         "    sys.exit(print(open(os.environ['FAKE_TTDR_RECIPES']).read()))\n"
+        "if sys.argv[1:] == ['image-tag']:\n"
+        "    sys.exit(print(os.environ['FAKE_TTDR_IMAGE_TAG']))\n"
         "open(os.environ['FAKE_TTDR_LOG'], 'a').write(\n"
         "    json.dumps({'argv': sys.argv[1:], 'home': os.environ.get('TTDR_HOME')}) + '\\n')\n"
     )
     exe.chmod(0o755)
     monkeypatch.setenv("TTDR_HOME", str(home))
     monkeypatch.setenv("FAKE_TTDR_LOG", str(log))
+    monkeypatch.setenv("FAKE_TTDR_IMAGE_TAG", "316389bba082")  # what `ttdr image-tag` prints
     recipes_json = Path(__file__).parents[1] / "fakes" / "data" / "ttdr_recipes.json"
     monkeypatch.setenv("FAKE_TTDR_RECIPES", str(recipes_json))
     installs: list[str] = []
@@ -1144,7 +1148,7 @@ def deep_research(monkeypatch, tmp_path, fake_docker_containers, model_manager_b
             return []
         return [json.loads(line)["argv"] for line in model_manager_bin.read_text().splitlines()]
 
-    def serve(*bundles: str, app_running: bool = False):
+    def serve(*bundles: str, app_running: bool = False, tag: str = "316389bba082"):
         containers = [
             {"Id": f"{i:012d}", "Labels": {
                 "org.tenstorrent.tt-model": bundle.split("/")[1],
@@ -1155,12 +1159,12 @@ def deep_research(monkeypatch, tmp_path, fake_docker_containers, model_manager_b
         if app_running:
             installed()  # since it is running
             containers += [
-                {"Id": f"c0ffee00000{i}", "Labels": {
+                {"Id": f"c0ffee00000{i}", "Config": {"Image": f"ttdr/{image}:{tag}"}, "Labels": {
                     "com.docker.compose.project": "ttdr",
                     "com.docker.compose.service": service,
                     "com.docker.compose.project.working_dir": str(home),
                 }}
-                for i, service in enumerate(("engine", "ui-deepagents"))
+                for i, (service, image) in enumerate((("engine", "engine"), ("ui-deepagents", "ui")))
             ]
         fake_docker_containers(containers)
 
@@ -1434,6 +1438,41 @@ def test_deep_research_already_running_is_not_restarted(runner, deep_research):
     assert result.exit_code == 0, result.output
     assert deep_research.calls() == []
     assert "http://localhost:3000" in result.output
+
+
+@pytest.mark.fakes_only
+def test_deep_research_an_app_an_earlier_ttdr_started_is_brought_up_again(
+    runner, deep_research, monkeypatch
+):
+    """A new pin builds new app images: tt sees the running ones carry another tag and runs
+    `ttdr up` instead of saying the app is already running."""
+    deep_research(COHOST, app_running=True, tag="0123456789ab")
+    deep_research.started_with("recipes/cohost-ornith-35b.toml")
+    asked: list[str] = []
+    monkeypatch.setattr("tenstorrent.commands.launch.confirm", lambda q: asked.append(q) or True)
+    result = runner.invoke(app, ["launch", "deep-research"])
+    assert result.exit_code == 0, result.output
+    assert deep_research.calls() == [{
+        "argv": ["up", "--recipe", "recipes/cohost-ornith-35b.toml"],
+        "home": str(deep_research.home),
+    }]
+    assert "already running" not in result.output
+    assert len(asked) == 1 and "earlier tt-deep-research" in asked[0]
+    assert "about 20 minutes" not in asked[0]  # the models keep serving
+
+
+@pytest.mark.fakes_only
+def test_deep_research_without_image_tag_leaves_the_running_app(
+    runner, deep_research, monkeypatch
+):
+    """A ttdr without `image-tag` can't say which images it builds: the app stays up."""
+    deep_research(COHOST, app_running=True, tag="0123456789ab")
+    deep_research.started_with("recipes/cohost-ornith-35b.toml")
+    monkeypatch.delenv("FAKE_TTDR_IMAGE_TAG")  # the fake then exits non-zero
+    result = runner.invoke(app, ["launch", "deep-research"])
+    assert result.exit_code == 0, result.output
+    assert deep_research.calls() == []
+    assert "already running" in result.output
 
 
 @pytest.mark.fakes_only
