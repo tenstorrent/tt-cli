@@ -130,6 +130,30 @@ def test_a_relaunch_rebuilds_the_folder_and_recreates_the_container(tmp_path, ru
     assert "to be rebuilt" in prep.rows["container"]
 
 
+class LocalImage(Absent):
+    """No container yet; the image is only on this machine (built by tt on an earlier launch)."""
+
+    def capture(self, argv, **kwargs):
+        if argv[1:3] == ["image", "inspect"]:
+            return CaptureResult(returncode=0, stdout="sha256:abc\n", stderr="")
+        return super().capture(argv, **kwargs)
+
+
+def test_a_given_local_image_is_run_without_a_pull(tmp_path):
+    launcher = PluginLauncher.from_folder(str(plugin_folder(tmp_path)), image="tt-plugin/chat:0.1.0")
+    model = RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1")
+    prep = launcher.plan(model, LaunchOptions(), executable="/usr/bin/docker", runner=LocalImage())
+    assert [step[1] for step in prep.steps] == ["run"]  # a pull fails for an image no registry has
+    assert "already on this machine" in prep.consent
+
+
+def test_a_given_remote_image_is_still_pulled(tmp_path):
+    launcher = PluginLauncher.from_folder(str(plugin_folder(tmp_path)), image="ghcr.io/x/chat:0.2.0")
+    model = RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1")
+    prep = launcher.plan(model, LaunchOptions(), executable="/usr/bin/docker", runner=Absent())
+    assert [step[1] for step in prep.steps] == ["pull", "run"]
+
+
 def test_a_given_image_is_not_rebuilt_on_relaunch(tmp_path):
     launcher = PluginLauncher.from_folder(str(plugin_folder(tmp_path)), image="ghcr.io/x/chat:0.2.0")
     model = RunningModel(served_id="m", base_url="http://127.0.0.1:8000/v1")
