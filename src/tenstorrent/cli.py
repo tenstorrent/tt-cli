@@ -232,6 +232,7 @@ def _register_commands() -> None:
     from .commands.model import model_app
     from .commands.self_cmd import self_app
     from .commands.report import report_app
+    from .commands.secrets_cmd import secrets_app
     from .commands.serve import SERVE_CONTEXT_SETTINGS, serve
     from .commands.stubs import compile_, train
     from .commands.update import update
@@ -263,6 +264,7 @@ def _register_commands() -> None:
     app.command("train", hidden=True, rich_help_panel=PANEL_WORKLOADS)(train)
     app.command("compile", hidden=True, rich_help_panel=PANEL_WORKLOADS)(compile_)
     app.add_typer(config_app, name="config", rich_help_panel=PANEL_CONFIG)
+    app.add_typer(secrets_app, name="secrets", rich_help_panel=PANEL_CONFIG)
     app.add_typer(report_app, name="report", rich_help_panel=PANEL_TROUBLESHOOTING)
     app.add_typer(self_app, name="self", rich_help_panel=PANEL_SOFTWARE)
 

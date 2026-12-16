@@ -288,10 +288,13 @@ def run_self_update(
         return {**base, "status": "available"}
     assert latest is not None
     if not layout.isolated:
-        _save_channel(appctx, channel)
+        saved = _save_channel(appctx, channel)
+        why = layout.detail
+        if saved:
+            why = f"{why} Channel set to {target.value}; `tt self update` will follow it next time."
         raise TTError(
             "tt cannot upgrade itself in this environment.",
-            why=layout.detail,
+            why=why,
             next_step=base["hint"],
             exit_code=ExitCode.UNSUPPORTED,
             details={"layout": layout.to_dict(), "latest": latest},

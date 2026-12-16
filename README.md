@@ -84,6 +84,7 @@ This is not an exhaustive list. For the full list of commands and options in eac
 | `tt self update` | Upgrade `tt` itself where it owns its environment (`--check` to only look, `--channel beta\|stable` to switch release channels) — see [Keeping tt up to date](/docs/DEVELOPERS.md) |
 | `tt agent [GOAL]` | Set up Claude Code with the Tenstorrent skills for today's task (deploy a model, bring up a model, or develop) and launch it (`--dry-run` to preview; `--no-launch` to only install the plugins) |
 | `tt launch <client>` | Attach a chat UI or coding agent to the served model (`tt launch list` shows them) — see [Client launchers](/docs/client-launchers.md) |
+| `tt secrets` | Experimental: keep API keys and service credentials in a local OpenBao that tt runs, initialises and unseals (`init`, `status`, `put`/`get`/`rm`/`ls`; `identity create NAME --prefix P` issues a token limited to one prefix) — see [Secrets](/docs/secrets.md) |
 
 For a comprehensive view on packaging, publishing and pulling down community models [read more here](/docs/community-models.md)
 
@@ -138,7 +139,7 @@ tt launch stop deep-research           # beta channel: its `ttdr down`: the app 
 
 - **inference-server** — every model `tt model list` shows with source `tt-inference-server`, driven through tt-inference-server's `run.py`. Preferred whenever it knows the model.
 - **studio** — [TT-Studio](https://github.com/tenstorrent/tt-studio), with its own web UI. `tt serve NAME --studio` picks it. tt installs studio's pinned PyPI release (`tt-studio`) on first use and runs `tt-studio run NAME`, which brings the stack up, deploys the model and reports the endpoint; `tt model stop NAME` runs its `--stop-model` for anything studio deployed, then `--stop` to take studio's containers and services down with it; a deploy that fails is followed by the same `--stop`, so a broken deploy leaves nothing of studio's running. Single-chip models (a `P150` entry) are listed for the multi-card Blackhole boards too, the way studio runs them — one chip of a P300. Studio allocates chips and ports itself, so `--device` and `--port` are ignored there with a warning. Its files live in `~/.tt-studio` (set `TT_STUDIO_HOME` to move them); it will not stage into a directory that is a git clone, so a developer checkout belongs elsewhere.
-- **model-manager** — tt-model bundles (`namespace/name`) neither catalog knows.
+- **model-manager** — tt-model bundles (`namespace/name`) neither catalog knows, and packages built on this machine, by the path of their `tt_kernel_manifest.json` (`tt model stop` and `tt model logs` take the same path). A local package is the author's own build, so tt does not check it against the community catalog.
 
 `tt model info` shows the paths a model is served by (`inference-server, studio` for a model both offer). `--inference-server`, `--studio` or `--model-manager` forces a path and refuses one the model does not offer. With no model, `tt serve --studio` (or `--inference-server`, `--model-manager`) lists what that path serves on this machine and asks for a number; the picker needs a terminal and is off under `--json`/`--quiet`.
 

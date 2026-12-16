@@ -166,7 +166,7 @@ class PhaseTracker:
     def _extract(self, phase: Phase, line: str) -> list[Event]:
         events: list[Event] = []
         counts = self._layer_counts(phase, line) if phase.layers else None
-        if counts is None:
+        if counts is None and phase.counts:
             bars = parse_bars(line)
             if bars:
                 state = self._bars.setdefault(phase.key, _Bars())

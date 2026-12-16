@@ -6,9 +6,9 @@ Id/Name/Config.Image/Config.Labels/Mounts/State/HostConfig.PortBindings/
 NetworkSettings.Ports/Labels/Ports — the last a raw `docker ps --format {{.Ports}}`
 string, e.g. "0.0.0.0:20000->20000/tcp". `ps` lists running records only — one with
 no State at all counts as running — unless --all/-a is passed, like the real thing;
---filter label=k[=v] narrows by top-level Labels, `--format {{.Label "k"}}` prints
-that label (each placeholder, when a format has several), `--format {{.Ports}}`
-prints the Ports string, everything else prints one 12-char id per line (what tt
+--filter label=k[=v] narrows by top-level Labels, a `--format` naming `{{.Label "k"}}`
+or `{{.Ports}}` placeholders prints it with each label and the Ports string filled in
+(any text between is kept), everything else prints one 12-char id per line (what tt
 asks for).
 FAKE_DOCKER_GONE names a file of container names (one per line) that no longer
 exist — the fake tt-studio's `--stop-model` appends to it, the way studio's own
@@ -45,12 +45,18 @@ def _label_filter(args: list) -> str | None:
 _LABEL_RE = re.compile(r'\{\{\.Label "([^"]+)"\}\}')
 
 
-def _label_format(args: list) -> str | None:
-    """A `--format` made of `{{.Label "k"}}` placeholders (and any text between)."""
+def _row_format(args: list) -> str | None:
+    """The `--format` template, when it names labels or the ports."""
     for a in args:
-        if _LABEL_RE.search(a):
+        if _LABEL_RE.search(a) or "{{.Ports}}" in a:
             return a
     return None
+
+
+def _render(template: str, entry: dict) -> str:
+    labels = entry.get("Labels") or {}
+    row = _LABEL_RE.sub(lambda m: str(labels.get(m.group(1), "")), template)
+    return row.replace("{{.Ports}}", str(entry.get("Ports", "")))
 
 
 def main() -> int:
@@ -71,15 +77,10 @@ def main() -> int:
                 e for e in entries
                 if e.get("State") is None or e["State"].get("Running")
             ]
-        wanted_label = _label_format(args)
-        if wanted_label is not None:
+        template = _row_format(args)
+        if template is not None:
             for entry in entries:
-                labels = entry.get("Labels") or {}
-                print(_LABEL_RE.sub(lambda m: labels.get(m.group(1), ""), wanted_label))
-            return 0
-        if "{{.Ports}}" in args:
-            for entry in entries:
-                print(entry.get("Ports", ""))
+                print(_render(template, entry))
             return 0
         for entry in entries:
             print(str(entry.get("Id", ""))[:12])
