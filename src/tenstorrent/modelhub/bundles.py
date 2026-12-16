@@ -347,7 +347,10 @@ def hub_manifest(repo_id: str) -> dict | None:
     try:
         from huggingface_hub import hf_hub_download
 
-        manifest = json.loads(Path(hf_hub_download(repo_id, MANIFEST_NAME)).read_text())
+        # A private bundle's manifest needs the token, which may be in tt's secrets
+        # store, where huggingface_hub doesn't look.
+        token = (hub.hf_token(ConfigStore(get_paths())) or (None,))[0]
+        manifest = json.loads(Path(hf_hub_download(repo_id, MANIFEST_NAME, token=token)).read_text())
     except Exception:  # noqa: BLE001 — network/404/auth/malformed all mean "unknown"
         return None
     return manifest if isinstance(manifest, dict) else None
@@ -484,7 +487,8 @@ def is_bundle_repo(repo_id: str) -> bool | None:
     try:
         from huggingface_hub import file_exists
 
-        return bool(file_exists(repo_id, MANIFEST_NAME))
+        token = (hub.hf_token(ConfigStore(get_paths())) or (None,))[0]
+        return bool(file_exists(repo_id, MANIFEST_NAME, token=token))
     except Exception:  # noqa: BLE001 — 404/auth/network all mean "unknown", not "no"
         return None
 

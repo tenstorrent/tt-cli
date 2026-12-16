@@ -508,6 +508,11 @@ class SecretsManager:
     def _has_keys(self) -> bool:
         return self._read_unseal_key() is not None and self._read_root_token() is not None
 
+    def has_keys(self) -> bool:
+        """Whether tt holds this store's unseal key and root token. Reads two files and
+        nothing else, so callers can check cheaply before reaching the server."""
+        return self._has_keys()
+
     def _keys_missing_error(self, settings: SecretsSettings) -> TTError:
         return TTError(
             f"OpenBao at {settings.address} is initialised, but tt has no key for it.",

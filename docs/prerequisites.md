@@ -147,8 +147,9 @@ The global `--offline` flag makes every command that needs the network exit 8
 Serving a catalog model through tt-inference-server **requires** a Hugging Face token:
 the server fetches weights and tokenizers from the Hub and would otherwise prompt on a
 TTY you cannot see. `tt serve` checks up front and exits 9 without one. The token is
-resolved from `HF_TOKEN`, then the file at `HF_TOKEN_PATH`, then `<HF_HOME>/token`
-(written by `hf auth login`). Run `hf auth login` once, or `export HF_TOKEN=hf_…`.
+resolved from `HF_TOKEN`, then `tt secrets` (`huggingface/token`, written by `tt model login`
+when the store is set up), then the file at `HF_TOKEN_PATH`, then `<HF_HOME>/token`
+(written by `hf auth login`). Run `tt model login` once, or `export HF_TOKEN=hf_…`.
 
 The studio and tt-model paths pass a token through if one exists but do not require
 it. Gated models (most Llama and Qwen repos) also require you to accept the license
