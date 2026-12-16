@@ -198,8 +198,9 @@ def read_plugin(folder: Path) -> dict:
         )
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        assert isinstance(manifest, dict) and manifest.get("id") and manifest.get("version")
-    except (ValueError, AssertionError):
+        if not (isinstance(manifest, dict) and manifest.get("id") and manifest.get("version")):
+            raise ValueError
+    except ValueError:
         raise TTError(
             f"{manifest_path} is not a valid plugin manifest.",
             why="It must be a JSON object with an id and a version.",
