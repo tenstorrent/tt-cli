@@ -10,6 +10,7 @@ import json
 import pytest
 
 from tenstorrent import __version__
+from tenstorrent.channel import Channel
 from tenstorrent.config.paths import get_paths
 from tenstorrent.selfupdate import check as C
 
@@ -125,3 +126,47 @@ def test_check_enabled_switches(monkeypatch):
 def test_default_source_is_pypi_for_this_package():
     assert C.DEFAULT_SOURCE == "https://pypi.org/pypi/tenstorrent/json"
     assert __version__  # the check compares against the running version
+
+
+def test_beta_channel_includes_pre_releases_but_never_dev_releases():
+    doc = pypi_doc(**{
+        "1.4.0": [file()],
+        "1.5.0b1": [file()],
+        "1.5.0b2": [file(yanked=True)],
+        "1.6.0.dev1": [file()],
+    })
+    assert C.latest_release(doc, python_version="3.12.3") == "1.4.0"
+    assert C.latest_release(doc, python_version="3.12.3", prereleases=True) == "1.5.0b1"
+
+
+@pytest.mark.parametrize(
+    ("latest", "current", "channel", "expected"),
+    [
+        ("1.5.0b2", "1.5.0b1", Channel.BETA, True),
+        ("1.4.0", "1.4.0", Channel.BETA, False),
+        ("1.4.0", "1.5.0b1", Channel.STABLE, True),
+        ("1.4.0", "1.5.0b1", Channel.BETA, False),
+        (None, "1.5.0b1", Channel.STABLE, False),
+    ],
+)
+def test_needs_install(latest, current, channel, expected):
+    assert C.needs_install(latest, current, channel) is expected
+
+
+def test_state_is_per_channel():
+    state = C.UpdateState(get_paths())
+    state.record(latest="99.0.0", current=__version__)
+    assert state.pending(__version__) == "99.0.0"
+    assert state.pending(__version__, channel=Channel.BETA) is None
+    assert state.is_stale(channel=Channel.BETA)
+    assert state.cached_latest(__version__, channel=Channel.BETA) is None
+    state.record(latest="99.0.0b1", current=__version__, channel=Channel.BETA)
+    assert state.pending(__version__, channel=Channel.BETA) == "99.0.0b1"
+    assert state.is_stale()
+
+
+def test_state_written_before_channels_reads_as_stable():
+    state = C.UpdateState(get_paths())
+    state.save({"checked_at": 1e12, "current": __version__, "latest": "99.0.0"})
+    assert state.pending(__version__) == "99.0.0"
+    assert not state.is_stale(now=1e12)
