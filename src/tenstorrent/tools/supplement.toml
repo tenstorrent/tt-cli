@@ -100,7 +100,7 @@ lazy = true
 kind = "uv-tool"
 package = "tt-deep-research"
 repo = "https://github.com/rnabeelTT/tt-deep-research"
-golden_version = "6a05ad0ec581a8db2698455cf596bcca5cfcfc4d"
+golden_version = "3dca00e0ca6c6f16d2f81fd182090419adea2cf4"
 bin = "ttdr"
 python = "3.12"
 # Only users who launch it need it.
