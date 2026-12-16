@@ -99,7 +99,7 @@ lazy = true
 # git commit, like tt-model; `ttdr` keeps its files and data in ~/.tt-deep-research.
 kind = "uv-tool"
 package = "tt-deep-research"
-repo = "https://github.com/rnabeelTT/tt-deep-research"
+repo = "https://github.com/rnabeelTT/tt-deep-research"  # moves to the tenstorrent org before the flag graduates
 golden_version = "55b8f16511c4059d4a50a49d532c4dd943cb1553"
 bin = "ttdr"
 python = "3.12"

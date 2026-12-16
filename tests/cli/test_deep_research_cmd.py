@@ -202,6 +202,8 @@ def test_deep_research_offers_its_recipes_on_a_free_board(runner, deep_research,
     assert result.exit_code == 0, result.output
     assert asked == [{"question": "Start which recipe", "default": "1"}]  # 1 is default
     assert deep_research.calls()[0]["argv"] == ["up", "--recipe", "recipes/ornith-35b.toml"]
+    # Picking is the yes, so the picker says what starting one costs.
+    assert "about 20 minutes" in result.output.replace("\n", " ")
 
 
 @pytest.mark.fakes_only
@@ -215,6 +217,7 @@ def test_deep_research_asks_which_when_several_recipes_fit_what_is_running(
     assert result.exit_code == 0, result.output
     assert len(asked) == 1
     assert deep_research.calls()[0]["argv"] == ["up", "--recipe", "recipes/cohost-ornith-35b.toml"]
+    assert "about 20 minutes" not in result.output.replace("\n", " ")  # its models are serving
 
 
 @pytest.mark.fakes_only
@@ -255,7 +258,7 @@ def test_deep_research_says_what_to_stop_when_other_models_hold_the_board(runner
     result = runner.invoke(app, ["deep-research", "start"])
     assert result.exit_code == ExitCode.ERROR
     output = result.output.replace("\n", " ")
-    assert "tt model stop someone/else" in output and "tt deep-research recipes" in output
+    assert "tt model stop someone/else" in output and "deep-research recipes" in output
     assert deep_research.tt_model_calls() == [] and deep_research.calls() == []
 
 
@@ -556,3 +559,23 @@ def test_status_names_the_running_app_and_its_recipe(runner, deep_research):
     payload = json.loads(result.stdout)
     assert payload["running"] is True and payload["url"] == "http://localhost:3000"
     assert payload["recipe"] == "cohost-ornith-35b"
+
+
+@pytest.mark.fakes_only
+def test_a_failing_ttdr_does_not_stop_another_clients_launch(
+    runner, deep_research, monkeypatch, tmp_path
+):
+    """A broken recipe makes `ttdr recipes` fail; `tt launch` falls back to its usual pick."""
+    from tenstorrent.launchers.base import RunningModel
+
+    deep_research(DEFAULT)
+    deep_research.installed()
+    monkeypatch.setenv("FAKE_TTDR_RECIPES", str(tmp_path / "missing.json"))  # the fake exits 1
+    served = [
+        RunningModel(served_id=m, base_url=f"http://127.0.0.1:{port}/v1")
+        for m, port in [("Qwen/Qwen3-VL-Embedding-8B", 8005), ("Qwen/Qwen3.8-27B", 8000)]
+    ]
+    monkeypatch.setattr("tenstorrent.commands.launch._discover_local", lambda appctx: served)
+    result = runner.invoke(app, ["launch", "openwebui", "--dry-run", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["model"] == "Qwen/Qwen3-VL-Embedding-8B"

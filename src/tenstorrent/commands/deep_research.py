@@ -31,6 +31,11 @@ deep_research_app = typer.Typer(
     no_args_is_help=True,
 )
 APP = DeepResearch()
+# Shown with the picker when nothing is serving: picking a recipe starts it without asking again.
+SERVE_NOTE = (
+    "Starting a recipe serves its models first: about 20 minutes from cold, "
+    "plus the first download."
+)
 
 
 def _stdin_isatty() -> bool:
@@ -115,7 +120,7 @@ def start(
             yes = True
         # Nothing running: a choice when one can start; otherwise choose() says what to stop.
         elif not running and APP.can_start(recipes, bundles):
-            recipe = _pick_recipe(appctx, rows, optional=False)
+            recipe = _pick_recipe(appctx, rows, optional=False, note=SERVE_NOTE)
             yes = True
     _start(appctx, executable, recipes, bundles, recipe, aiq=aiq, yes=yes, dry_run=dry_run)
 
@@ -164,9 +169,10 @@ def recipes(
     if not _interactive(appctx):
         appctx.output.emit(rows, renderer=_recipes_renderer)
         return
-    recipe = _pick_recipe(appctx, rows, optional=True)
+    bundles = running_bundles(appctx)
+    note = None if APP.running_recipes(listed, bundles) else SERVE_NOTE
+    recipe = _pick_recipe(appctx, rows, optional=True, note=note)
     if recipe is not None:  # picking one is the yes
-        bundles = running_bundles(appctx)
         _start(appctx, executable, listed, bundles, recipe, aiq=False, yes=True, dry_run=False)
 
 
@@ -248,10 +254,12 @@ def _start(
         appctx.output.status(f"deep-research is already running at {plan.url}")
 
 
-def _pick_recipe(appctx, rows: list[dict], *, optional: bool) -> str | None:
+def _pick_recipe(appctx, rows: list[dict], *, optional: bool, note: str | None = None) -> str | None:
     """Ask which recipe to start. With `optional`, Enter starts none (None); otherwise
-    Enter takes the default recipe."""
+    Enter takes the default recipe. Picking is the yes, so `note` says what it starts."""
     appctx.output.status_console.print(_recipes_renderer(rows, numbered=True))
+    if note:
+        appctx.output.status(note)
     names = [row["recipe"] for row in rows]
 
     def parse(value: str) -> str | None:

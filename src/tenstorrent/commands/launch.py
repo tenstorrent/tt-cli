@@ -138,7 +138,10 @@ def _deep_research_llm(appctx, served: list[RunningModel]) -> str | None:
         return None
     from ..deep_research import serving_llm
 
-    llm = serving_llm(appctx)
+    try:
+        llm = serving_llm(appctx)
+    except TTError:
+        return None  # deep-research's trouble must not stop another client's launch
     if llm not in {s.served_id for s in served}:
         return None
     appctx.output.status(f"Using {llm}, the LLM of the deep-research recipe that is serving.")
