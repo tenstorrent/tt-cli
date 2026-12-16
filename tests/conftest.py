@@ -479,3 +479,36 @@ def served():
     yield start
     for server in servers:
         server.shutdown()
+
+
+@pytest.fixture
+def answering():
+    """A real loopback server answering every GET with a fixed status and JSON
+    body, e.g. a co-host group's status endpoint or a bare /health.
+
+    Returns a callable: answering(body, status=200) -> port. `body` may be a
+    callable, asked on every request, for an answer that changes over time.
+    """
+    servers: list[ThreadingHTTPServer] = []
+
+    def start(body, status: int = 200) -> int:
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                payload = json.dumps(body() if callable(body) else body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        servers.append(server)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server.server_port
+
+    yield start
+    for server in servers:
+        server.shutdown()

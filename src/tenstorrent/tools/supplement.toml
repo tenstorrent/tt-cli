@@ -93,3 +93,17 @@ golden_version = "2.13.1"
 python = "3.12"
 # Only users who serve a studio-only model need it.
 lazy = true
+
+[images.openbao]
+# OpenBao, the secrets store behind `tt secrets` (src/tenstorrent/secrets/). tt runs
+# it as a container, so the pin is an image, not a tool: `repository:tag@digest`,
+# where `digest` is the multi-arch index digest Docker Hub publishes for the tag
+# (the reference stays immutable even if the tag is re-pushed). bump_pins.py moves
+# it to the newest GitHub release of openbao/openbao. `tt secrets init` re-creates
+# the container on the new image; storage is kept, and OpenBao upgrades it in place.
+# 2.1.0 is the version TT Studio 2 ran on hardware first: its entrypoint adds
+# -config=/openbao/config, it has no mlock (and rejects disable_mlock), and
+# `bao status` exits 0 unsealed / 2 sealed.
+repository = "openbao/openbao"
+tag = "2.1.0"
+digest = "sha256:7de07aa6df3937d44c96c2d65c188b2d4a70546f2a764ad4510301305af6a223"
