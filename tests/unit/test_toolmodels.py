@@ -140,7 +140,7 @@ def test_ps_shows_what_the_adapter_is_serving(runner, bio_adapter, tmp_path, mon
     assert "boltz2" in result.stdout
 
 
-def test_ps_without_the_adapter_has_no_such_rows_and_installs_nothing(runner, uv_bin):
+def test_ps_without_the_adapter_has_no_such_rows_and_installs_nothing(runner, uv_bin, fake_docker):
     assert toolmodels.served_rows() == []
     assert runner.invoke(app, ["model", "ps"]).exit_code == 0
     assert not uv_bin.exists()
@@ -180,6 +180,41 @@ def test_the_adapters_refusal_is_the_commands_exit_status(runner, bio_adapter, m
     monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_EXIT", "2")
     monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_REASON", "bio.model.bundle_only")
     assert runner.invoke(app, ["model", "profiles", "boltz2"]).exit_code == 2
+
+
+def test_a_failure_with_no_reason_is_not_drawn_by_tt_either(runner, bio_adapter, monkeypatch):
+    monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_EXIT", "5")
+    result = runner.invoke(app, ["model", "stop", "boltz2"])
+    assert result.exit_code == 5
+    assert "error" not in result.output
+
+
+@pytest.mark.parametrize("reason", [None, "bio.serve.not_running"])
+def test_stopping_several_goes_on_past_one_the_adapter_could_not_stop(
+    runner, bio_adapter, monkeypatch, reason
+):
+    """Each name is tried, the adapter's own words are the only account of each
+    failure (no empty error box from tt), and the summary names what is left."""
+    monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_EXIT", "5")
+    if reason:
+        monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_REASON", reason)
+    result = runner.invoke(app, ["model", "stop", "boltz2", "nesso1", "--profile", "x"])
+    stops = [argv for argv in started(bio_adapter) if argv[:3] == ["host", "model", "stop"]]
+    assert [argv[3] for argv in stops] == ["boltz2", "nesso1"]
+    assert result.exit_code == 5
+    assert result.output.count("error [") == 1
+    assert "Could not stop boltz2, nesso1." in result.output
+
+
+@pytest.mark.parametrize("status", [130, 143])
+def test_stopping_several_ends_where_the_adapter_was_interrupted(
+    runner, bio_adapter, monkeypatch, status
+):
+    monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_EXIT", str(status))
+    result = runner.invoke(app, ["model", "stop", "boltz2", "nesso1"])
+    stops = [argv for argv in started(bio_adapter) if argv[:3] == ["host", "model", "stop"]]
+    assert [argv[3] for argv in stops] == ["boltz2"]
+    assert result.exit_code == status
 
 
 def test_a_model_that_is_not_tt_bios_never_reaches_the_adapter(
@@ -223,6 +258,17 @@ def test_a_tt_bio_model_is_unknown_on_the_stable_channel(tmp_path):
         refused = _fresh_tt(tmp_path, "stable", *argv)
         assert refused.returncode == 2, argv
         assert "Unknown model" in refused.stderr, argv
+        # ... and, as `--bio` does, says where it is rather than "browse the list".
+        assert "beta feature" in refused.stderr, argv
+        assert "tt self update --channel beta" in refused.stderr, argv
+        assert "tt model list" not in refused.stderr, argv
+
+
+def test_a_typo_on_the_stable_channel_is_still_a_typo(tmp_path):
+    refused = _fresh_tt(tmp_path, "stable", "model", "info", "boltz3")
+    assert refused.returncode == 2
+    assert "beta" not in refused.stderr
+    assert "tt model list" in refused.stderr
 
 
 @pytest.mark.parametrize(

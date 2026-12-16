@@ -207,6 +207,18 @@ def merge_backends(*groups: Sequence[str]) -> list[str]:
 
 
 def unknown_model_error(name: str, origin: str) -> TTError:
+    from . import toolmodels
+
+    if toolmodels.beta_only(name):
+        # Not a typo: a model `tt bio` runs, on a tt that does not have `tt bio`.
+        return TTError(
+            f"Unknown model {name!r}.",
+            why=f"It is one of the models `tt bio` runs, and `tt bio` is a beta "
+            f"feature. {toolmodels.BETA_WHY}",
+            next_step=toolmodels.BETA_NEXT_STEP,
+            exit_code=ExitCode.USAGE,
+            reason="feature.beta_only",
+        )
     return TTError(
         f"Unknown model {name!r}.",
         why=f"It is not in the model catalog ({origin}).",

@@ -364,8 +364,8 @@ def list_models(
     if bio_only and not _BIO:
         raise TTError(
             "--bio lists the models `tt bio` runs, and `tt bio` is a beta feature.",
-            why="This tt follows the stable channel, which does not have it yet.",
-            next_step="`tt self update --channel beta` switches to the beta channel.",
+            why=toolmodels.BETA_WHY,
+            next_step=toolmodels.BETA_NEXT_STEP,
             exit_code=ExitCode.USAGE,
             reason="feature.beta_only",
         )
@@ -1180,7 +1180,8 @@ def stop_model(
         except TTError as err:
             if len(targets) == 1:
                 raise
-            appctx.output.emit_error(err)
+            if not err.shown:  # a tool that has said it already is not said again
+                appctx.output.emit_error(err)
             failed.append(name)
     if failed:
         raise TTError(

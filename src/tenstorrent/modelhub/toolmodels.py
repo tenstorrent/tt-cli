@@ -50,6 +50,20 @@ def available() -> bool:
     return enabled("bio")
 
 
+# What a stable tt says where one of these was asked for: `tt model list --bio`,
+# or a tt-bio model by name.
+BETA_WHY = "This tt follows the stable channel, which does not have it yet."
+BETA_NEXT_STEP = "`tt self update --channel beta` switches to the beta channel."
+
+
+def beta_only(name: str) -> bool:
+    """Whether `name` is a tt-bio model this tt does not have, because `tt bio` is
+    off here: a name to answer with where it is, and not as a typo."""
+    if available():
+        return False
+    return name.lower() in {model["name"].lower() for model in _snapshot()["models"]}
+
+
 def documented(extra: str):
     """Add `extra` to a command's help where the tt-bio models are available, so a
     stable `--help` does not describe models and commands that tt does not have."""

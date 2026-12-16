@@ -256,21 +256,27 @@ def run(appctx, adapter: Adapter, args: list[str]) -> tuple[int, str | None]:
 
 def hand_over(appctx, adapter: Adapter, args: list[str]) -> None:
     """Run the adapter's command as this one: return if it succeeded, and end with
-    its exit status if it did not."""
+    its exit status if it did not.
+
+    A failure is a `TTError` that is already `shown`: the adapter has said what
+    went wrong, in its own words, so the error carries its exit code and reason
+    (to the usage statistics, and to a caller with more names to go through) and
+    is not drawn again. Whoever catches one must leave it undrawn too."""
     import typer
 
     code, reason = run(appctx, adapter, args)
     if code == 0:
         return
-    if reason:
-        # The adapter has said what went wrong, in its own words. This carries its
-        # reason and exit code to the usage statistics without saying it twice.
-        try:
-            exit_code = ExitCode(code)
-        except ValueError:
-            exit_code = ExitCode.ERROR
-        raise TTError("", exit_code=exit_code, reason=reason, shown=True)
-    raise typer.Exit(code)
+    try:
+        exit_code = ExitCode(code)
+    except ValueError:
+        exit_code = None
+    if reason is None and exit_code in (None, ExitCode.INTERRUPTED):
+        # Ctrl-C, a signal, or a status that is not one of tt's and came with no
+        # reason: not a failure to report and carry on from. The command ends
+        # here, with exactly that status.
+        raise typer.Exit(code)
+    raise TTError("", exit_code=exit_code or ExitCode.ERROR, reason=reason, shown=True)
 
 
 def ask(appctx, adapter: Adapter, args: list[str], *, timeout: float = 30.0) -> dict | None:
