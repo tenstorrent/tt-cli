@@ -390,6 +390,33 @@ def test_a_vllm_image_older_than_run_py_accepts_is_not_offered():
     assert "p150x4" in _devices(document, "Media-1")
 
 
+def test_the_compat_overrides_ignore_the_image_floor():
+    """The data pipeline corrects the release's own matrix, which still has the
+    boards run.py refuses: a mark there must stay a removal, and a fallback must
+    not add a pair the spec already has."""
+    spec = json.loads(json.dumps(SPEC))
+    spec["model_specs"]["org/Demo-8B"]["P150X8"]["vLLM"]["tt_transformers"]["version"] = "0.10.1"
+    compat = build.build_compat_overrides(
+        spec, build.Overrides(marks=[_override(device="p150x8")])
+    )
+    assert compat["removals"] == [{"model": "Demo-8B", "device": "p150x8", "reason": "broken"}]
+
+
+def test_a_mark_on_a_pair_the_build_left_out_is_not_called_dormant():
+    """The spec still has the pair; only this catalog leaves it out (an excluded
+    board, an image run.py refuses), so there is no dormant mark to report."""
+    spec = json.loads(json.dumps(SPEC))
+    spec["model_specs"]["org/Demo-8B"]["P150X8"]["vLLM"]["tt_transformers"]["version"] = "0.10.1"
+    spec["model_specs"]["org/Galaxy-Only"] = {
+        "GALAXY": {"vLLM": {"tt_transformers": _leaf("Galaxy-Only")}}
+    }
+    _, warnings = build.build_document(
+        spec,
+        build.Overrides(marks=[_override(device="p150x8"), _override(model="Galaxy-Only")]),
+    )
+    assert not any("dormant" in w for w in warnings)
+
+
 def test_every_engine_gets_a_tt_model_id():
     """run.py accepts any MODEL_SPECS name, so media and forge entries are
     servable too — the published list must not imply otherwise."""

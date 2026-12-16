@@ -258,7 +258,7 @@ def fetch_spec(destination: Path) -> str:
 
 # -- build ----------------------------------------------------------------------------
 def build_models(
-    spec: dict[str, Any], validated: list[dict[str, Any]] = ()
+    spec: dict[str, Any], validated: list[dict[str, Any]] = (), *, image_floor: bool = True
 ) -> list[dict[str, Any]]:
     """Flatten the spec's model → device → engine → impl nesting into one record
     per model, with a device map holding everything needed to serve it.
@@ -289,7 +289,7 @@ def build_models(
                 continue
             # A validated pair ships with a newer-image serve_override, which run.py
             # re-reads the version from, so the floor does not apply to it.
-            if _vllm_image_too_old(engines[0], leaf.get("version")) and (
+            if image_floor and _vllm_image_too_old(engines[0], leaf.get("version")) and (
                 leaf["model_name"], device_type.lower()
             ) not in allowed:
                 continue
@@ -353,19 +353,26 @@ def _as_float(value: Any) -> float | None:
 
 
 def apply_overrides(
-    models: list[dict[str, Any]], overrides: list[dict[str, Any]]
+    models: list[dict[str, Any]],
+    overrides: list[dict[str, Any]],
+    spec_pairs: frozenset[tuple[str, str]] = frozenset(),
 ) -> list[str]:
     """Mark unsupported (model, device) pairs. Returns warnings for dormant entries.
 
     An override naming a model or a device the spec does not have is only a
     warning — the marks outlive spec versions, and a spec that drops the pairing
-    has made the mark moot.
+    has made the mark moot. A pair the spec has but the build left out (an
+    excluded board, an image run.py refuses) is skipped quietly: the mark still
+    holds, there is just nothing in this catalog for it to mark.
     """
     by_name = {model["name"]: model for model in models}
+    spec_models = {name for name, _ in spec_pairs}
     warnings = []
     for entry in overrides:
         model = by_name.get(entry["model"])
         if model is None:
+            if entry["model"] in spec_models:
+                continue
             warnings.append(
                 f"{entry['model']}: not in this spec; the override is dormant "
                 f"(drop it, or leave it for a later server pin)."
@@ -385,6 +392,8 @@ def apply_overrides(
             targets = list(model["devices"])
         elif device in model["devices"]:
             targets = [device]
+        elif (entry["model"], device) in spec_pairs:
+            continue
         else:
             warnings.append(
                 f"{entry['model']}: device {device!r} is not in this spec; the override is "
@@ -502,10 +511,25 @@ def _dormant_validations(
     ]
 
 
+def _spec_pairs(spec: dict[str, Any]) -> frozenset[tuple[str, str]]:
+    """Every (model name, device) pair the spec has, before the build leaves any out."""
+    pairs = set()
+    for device_map in (spec.get("model_specs") or {}).values():
+        if not isinstance(device_map, dict):
+            continue
+        for device_type, engine_map in device_map.items():
+            if not isinstance(engine_map, dict) or not engine_map:
+                continue
+            _, leaf = _preferred_impl(engine_map[sorted(engine_map, key=_engine_key)[0]] or {})
+            if leaf.get("model_name"):
+                pairs.add((leaf["model_name"], device_type.lower()))
+    return frozenset(pairs)
+
+
 def build_document(spec: dict[str, Any], overrides: Overrides) -> tuple[dict, list[str]]:
     models = build_models(spec, overrides.validated)
     warnings = _dormant_validations(models, overrides.validated)
-    warnings += apply_overrides(models, overrides.marks)
+    warnings += apply_overrides(models, overrides.marks, _spec_pairs(spec))
     apply_device_fallbacks(models, overrides.fallbacks)  # summarized, not warned
     warnings += apply_serve_overrides(models, overrides.serve)
     document = {
@@ -526,7 +550,7 @@ def build_compat_overrides(spec: dict[str, Any], overrides: Overrides) -> dict[s
     compatibility bucket. Serve-time overrides are left out: they change how tt
     launches a model, not whether it runs.
     """
-    models = build_models(spec, overrides.validated)
+    models = build_models(spec, overrides.validated, image_floor=False)
     apply_overrides(models, overrides.marks)
     removals = [
         {"model": model["name"], "device": device, "reason": record["unsupported"]["reason"]}

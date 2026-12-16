@@ -97,7 +97,7 @@ a container. For those you need:
   to a `--device` argument. Grayskull (e150) is still in that mapping, but current
   tt-kmd releases list only Wormhole and Blackhole as supported. The tt-inference-server
   model catalog offers every Blackhole developer system. Wormhole cards, LoudBox (T3K) and Galaxy
-  systems are offered only for models whose spec is from tt-inference-server 0.11.0 or later.
+  systems are offered only for model/board pairs validated on hardware.
 - **The kernel-mode driver (tt-kmd)**, built via DKMS against your running kernel.
   tt-kmd supports Linux 5.4 and newer. `tt` reads the driver version from tt-smi's
   snapshot but never installs or checks it itself.
