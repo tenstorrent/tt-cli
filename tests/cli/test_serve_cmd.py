@@ -222,6 +222,9 @@ def test_serve_refuses_when_there_is_no_hf_token(
     result = runner.invoke(app, ["serve", "Llama-3.1-8B-Instruct"])
     assert result.exit_code == ExitCode.CONFIG
     assert "hf auth login" in result.output
+    assert "✓ Container runtime" in result.output
+    assert "✗ Hugging Face token" in result.output
+    assert "✗ Container runtime" not in result.output
     assert not fake_server.exists()  # refused before anything was started
 
 
@@ -290,6 +293,8 @@ def test_serve_without_container_runtime(runner, fake_server, monkeypatch):
     result = runner.invoke(app, ["serve", "Llama-3.1-8B-Instruct"])
     assert result.exit_code == ExitCode.TOOL_MISSING
     assert "container runtime" in result.output
+    assert "✗ Container runtime" in result.output
+    assert "✗ Hugging Face token" not in result.output
     assert not fake_server.exists()  # preflight stopped before launching anything
 
 

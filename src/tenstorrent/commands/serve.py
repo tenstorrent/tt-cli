@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import re
 import shlex
-import shutil
 import sys
 from enum import Enum
 
@@ -308,9 +307,7 @@ def serve(
     ui = appctx.output.ui
     ui.register_phases(PHASES)
     with ui.phase("Checks"):
-        with ui.step("Container runtime") as step:
-            server.preflight(entry, workflow=workflow.value)
-            step.detail("docker" if shutil.which("docker") else "podman")
+        server.preflight(entry, workflow=workflow.value)
     with ui.phase("Prepare"):
         launch = server.prepare(
             entry,
