@@ -87,6 +87,22 @@ class InstallLayout:
             return f"uv pip install --python {self.python} --upgrade tenstorrent"
         return f"{self.python} -m pip install --upgrade tenstorrent"
 
+    def pinned_hint(self, version: str) -> str:
+        """The command a person runs by hand to install exactly `version`: the only
+        spelling that reaches a pre-release or goes back down to a stable release."""
+        requirement = f"{PACKAGE}=={version}"
+        if self.kind == KIND_UV_TOOL:
+            return f"uv tool install --force {requirement}"
+        if self.kind == KIND_PIPX:
+            return f"pipx install --force {requirement}"
+        if self.kind == KIND_USER_SITE:
+            return f"{self.python} -m pip install --user {requirement}"
+        if self.kind in (KIND_EDITABLE, KIND_SYSTEM):
+            return self.manual_hint
+        if self.installer == "uv":
+            return f"uv pip install --python {self.python} {requirement}"
+        return f"{self.python} -m pip install {requirement}"
+
     def to_dict(self) -> dict:
         return {
             "kind": self.kind,

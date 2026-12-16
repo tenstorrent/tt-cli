@@ -276,6 +276,13 @@ class ConfigStore:
     def set(self, dotted_key: str, value: Any) -> None:
         if not schema.is_known_key(dotted_key):
             raise self._unknown_key_error(dotted_key)
+        choices = schema.CHOICES.get(dotted_key)
+        if choices is not None and value not in choices:
+            raise TTError(
+                f"Invalid value for {dotted_key}: {value!r}.",
+                next_step=f"Use one of: {', '.join(choices)}.",
+                exit_code=ExitCode.CONFIG,
+            )
         self.ensure_file()
         doc = self._read_document()
         *table_parts, leaf = dotted_key.split(".")

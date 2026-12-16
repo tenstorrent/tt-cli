@@ -65,9 +65,9 @@ def _human_size(size: int | None) -> str:
         return ""
     value = float(size)
     for unit in ("B", "KB", "MB", "GB", "TB"):
-        if value < 1024 or unit == "TB":
+        if value < 1000 or unit == "TB":
             return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
-        value /= 1024
+        value /= 1000
     return f"{value:.1f} TB"  # pragma: no cover
 
 
