@@ -59,10 +59,12 @@ class Feature:
 FEATURES: tuple[Feature, ...] = (
     Feature(
         name="deep-research",
-        command="launch deep-research",  # a client in launchers/, which checks enabled()
+        command="deep-research",
         owner="rnabeelTT",
         state=FlagState.BETA,
         target="1.4.0",
+        loader="tenstorrent.commands.deep_research:deep_research_app",
+        panel="Workloads",
     ),
 )
 

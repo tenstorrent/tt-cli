@@ -77,10 +77,10 @@ Feature(
   ```python
   from ..features import enabled
 
-  if enabled("deep-research"):
-      from .apps.deep_research import DeepResearch
+  if enabled("<name>"):
+      from .apps.<module> import <Client>
 
-      LAUNCHERS["deep-research"] = DeepResearch()
+      LAUNCHERS["<name>"] = <Client>()
   ```
 
   Then find every direct lookup of the entry (`REGISTRY["name"]`) outside that
@@ -97,9 +97,7 @@ things are checked automatically, with nothing to add:
   resolve, and, in fresh processes, that stable neither imports a loader's module nor
   lists the command, while beta lists it.
 
-For **shape B**, add one fresh-process test next to the registry's tests, as
-`test_deep_research_is_only_on_the_beta_channel` in `tests/unit/test_launchers.py`
-does: with `TT_CONFIG_DIR` set to a temp dir whose `config.toml` sets `update.channel`
+For **shape B**, add one fresh-process test next to the registry's tests: with `TT_CONFIG_DIR` set to a temp dir whose `config.toml` sets `update.channel`
 to `stable` and then to `beta`, assert the feature's module is in
 `sys.modules` after `import tenstorrent.cli` only on beta, and that the registry's
 listing (`tt launch list --json`, say) includes it only on beta.

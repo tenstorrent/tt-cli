@@ -84,6 +84,7 @@ This is not an exhaustive list. For the full list of commands and options in eac
 | `tt self update` | Upgrade `tt` itself where it owns its environment (`--check` to only look, `--channel beta\|stable` to switch release channels) — see [Keeping tt up to date](/docs/DEVELOPERS.md) |
 | `tt agent [GOAL]` | Set up Claude Code with the Tenstorrent skills for today's task (deploy a model, bring up a model, or develop) and launch it (`--dry-run` to preview; `--no-launch` to only install the plugins) |
 | `tt launch <client>` | Attach a chat UI or coding agent to the served model (`tt launch list` shows them) — see [Client launchers](/docs/client-launchers.md) |
+| `tt deep-research` | Beta channel: install and start tt-deep-research, an agent that serves its own models and writes cited reports (`start`, `stop`, `recipes`, `status`) — see [Deep research](/docs/deep-research.md) |
 | `tt secrets` | Experimental: keep API keys and service credentials in a local OpenBao that tt runs, initialises and unseals (`init`, `status`, `put`/`get`/`rm`/`ls`; `identity create NAME --prefix P` issues a token limited to one prefix) — see [Secrets](/docs/secrets.md) |
 
 For a comprehensive view on packaging, publishing and pulling down community models [read more here](/docs/community-models.md)
@@ -117,7 +118,7 @@ without one it says so up front rather than stopping at a prompt you cannot see.
 ## Interactive clients with `tt launch`
 
 > [!TIP]
-> **Want a chat UI or coding agent on your model?** See **[Client launchers](/docs/client-launchers.md)** for every app `tt launch` can attach: web UIs tt pulls and runs for you (Open WebUI, AnythingLLM), tt-deep-research, which tt installs and starts (beta channel), and coding agents you install yourself (OpenCode, pi, Aider, Qwen Code, Hermes Agent). It also lists what to install first for each, and explains where TT Studio fits.
+> **Want a chat UI or coding agent on your model?** See **[Client launchers](/docs/client-launchers.md)** for every app `tt launch` can attach: web UIs tt pulls and runs for you (Open WebUI, AnythingLLM) and coding agents you install yourself (OpenCode, pi, Aider, Qwen Code, Hermes Agent). It also lists what to install first for each, and explains where TT Studio fits.
 
 `tt serve` gives you an OpenAI-compatible endpoint; `tt launch` points a client at it. tt discovers what is running by asking the server itself (`GET /v1/models`) and configures the client's endpoint for you. `tt model ps` lists what is being served and on which port, using the same probe.
 
@@ -129,8 +130,6 @@ tt launch stop openwebui               # stop it, keeping its data
 tt launch hermes                       # Hermes Agent's terminal UI on the served model
 tt launch hermes --web                 # its web dashboard and chat, on the same model
 tt launch stop hermes                  # stop that dashboard (any running Hermes dashboard)
-tt launch deep-research                # beta channel: installs and starts tt-deep-research; serves its models first if none are running
-tt launch stop deep-research           # beta channel: its `ttdr down`: the app and its models stop, data kept (--keep-models leaves the models)
 ```
 
 ## Serving backends

@@ -104,8 +104,7 @@ lives in another registry:
   function or Typer app). It is mounted at `command` on the channels its state allows,
   and its module is never imported elsewhere.
 - **An entry in another registry**, such as a `tt launch` client: leave `loader` out,
-  and have the registry add it only when `features.enabled("<name>")`. For example,
-  `launchers/__init__.py` adds deep-research that way, so `tt launch deep-research`,
+  and have the registry add it only when `features.enabled("<name>")`, so the command,
   `launch list`, `launch stop` and completion all leave it out on stable.
 
 The fake test suite runs on the beta channel, so beta features are tested; the tests in

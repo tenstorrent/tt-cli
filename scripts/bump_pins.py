@@ -416,9 +416,9 @@ _REVIEW_ITEMS = {
         "watcher read.",
     ],
     "tt-deep-research": [
-        "Re-check the `ttdr up --recipe <recipe>` / `ttdr down` / $TTDR_HOME contract and "
-        "RECIPES, the recipe → bundle table in launchers/apps/deep_research.py, against the "
-        "new commit's recipe.toml and recipes/.",
+        "Re-check the `ttdr up --recipe <recipe>` / `ttdr down` / `ttdr recipes --json` / "
+        "`ttdr image-tag` / $TTDR_HOME contract that src/tenstorrent/deep_research.py reads, "
+        "against the new commit.",
     ],
     "tt-studio": [
         "Re-check the `tt-studio` command's `run <model>`, `--stop-model <model>` and `--stop` "

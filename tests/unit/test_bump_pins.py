@@ -338,7 +338,7 @@ def test_deep_research_tracks_the_default_branch_head(gh):
     assert doc["tools"]["tt-deep-research"]["golden_version"] == (
         "6cab6892e3bcc6a1295f86d2b177beb979f5bdd3"
     )
-    assert "RECIPES" in bump_pins.render_summary(plan)
+    assert "ttdr recipes --json" in bump_pins.render_summary(plan)
 
 
 def test_model_manager_tags_are_pointed_out_once_upstream_publishes_them(gh):

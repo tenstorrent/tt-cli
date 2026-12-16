@@ -95,7 +95,7 @@ python = "3.12"
 lazy = true
 
 [tools.tt-deep-research]
-# The app `tt launch deep-research` starts. Not on PyPI yet, so uv installs it from a
+# The app `tt deep-research` starts. Not on PyPI yet, so uv installs it from a
 # git commit, like tt-model; `ttdr` keeps its files and data in ~/.tt-deep-research.
 kind = "uv-tool"
 package = "tt-deep-research"

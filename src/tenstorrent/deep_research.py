@@ -1,18 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2025-2026 Tenstorrent USA, Inc.
 
-"""tt-deep-research adapter: its own Compose stack, started by the `ttdr` tt installs.
+"""tt-deep-research: the app `tt deep-research` installs, starts and stops.
 
-Neither a binary tt configures nor a container tt runs: tt installs tt-deep-research
-at its pin on first launch, and `ttdr up` starts the app from its home folder
-($TTDR_HOME, default ~/.tt-deep-research), which ttdr fills and keeps the data in.
-Its recipes say which models it needs; `ttdr recipes --json` lists them with the
-tt-model bundles each serves and on which chips. tt starts the recipe whose bundles
-are running, else the one asked for (the default unless --recipe names another),
-which `ttdr up` then serves itself. It never lets `ttdr up` serve a model on chips or
-ports something else holds: it says what to stop, or which recipe fits what runs. An app
-already up is left alone, unless an earlier ttdr started it: its images then carry another
-tag than `ttdr image-tag` prints, and `ttdr up` replaces them.
+tt installs tt-deep-research at its pin on first use, and `ttdr up` starts the app from
+its home folder ($TTDR_HOME, default ~/.tt-deep-research), which ttdr fills and keeps the
+data in. `ttdr recipes --json` lists its recipes with the tt-model bundles each serves and
+on which chips. tt starts the recipe whose bundles are running, else the one asked for
+(the default unless --recipe names another), which `ttdr up` then serves itself. It never
+lets `ttdr up` serve a model on chips or ports something else holds: it says what to stop,
+or which recipe fits what runs. An app already up is left alone, unless an earlier ttdr
+started it: its images then carry another tag than `ttdr image-tag` prints, and `ttdr up`
+replaces them.
 """
 
 from __future__ import annotations
@@ -20,16 +19,18 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from ...errors import ExitCode, TTError
-from ..base import LaunchEnv, LaunchOptions, Preparation, RunningModel
-from ..discovery import probe
+from .backends.serving.model_manager import ModelManagerBackend
+from .errors import ExitCode, TTError
+from .launchers.base import RunningModel
+from .launchers.discovery import probe
 
+TOOL = "tt-deep-research"  # its entry in tools/supplement.toml
 DEFAULT_HOME = "~/.tt-deep-research"
 UI_PORT = 3000  # ttdr moves it to the next free port when another program holds it
-LIST_HINT = "`tt launch deep-research --list-recipes` shows every recipe."
+LIST_HINT = "`tt deep-research recipes` shows every recipe."
 _COMPOSE = "com.docker.compose"
 _PROJECT = "ttdr"
 # The app's own services: its data services (Qdrant, SearXNG, Redis) alone don't mean it's up.
@@ -48,22 +49,47 @@ class Choice:
     serves_models: bool  # `ttdr up` serves its models: the board is free for them
 
 
+@dataclass(frozen=True)
+class Plan:
+    rows: dict[str, str]
+    url: str
+    steps: list[list[str]] = field(default_factory=list)  # empty: already running
+    consent: str | None = None
+    env: dict[str, str] = field(default_factory=dict)
+
+
+def installed(registry) -> str | None:
+    """The installed `ttdr`, or None. Never installs."""
+    try:
+        return str(registry.resolve(TOOL))
+    except TTError:
+        return None
+
+
+def running_bundles(appctx) -> list[str]:
+    """tt-model bundles being served now."""
+    try:
+        return ModelManagerBackend(
+            appctx.registry, appctx.runner, appctx.config, appctx.output
+        ).running_repos()
+    except TTError:
+        return []
+
+
+def serving_llm(appctx) -> str | None:
+    """The LLM of the recipe whose bundles are serving: of its several models, the one a
+    chat client wants (the others embed and rerank)."""
+    bundles = running_bundles(appctx)
+    executable = installed(appctx.registry) if bundles else None
+    if executable is None:
+        return None
+    app = DeepResearch()
+    running = app.running_recipes(app.recipes(executable, appctx.runner), bundles)
+    return next((m["model"] for r in running for m in r["models"] if "llm" in m["roles"]), None)
+
+
 class DeepResearch:
     id = "deep-research"
-    binaries = ("ttdr",)
-    # Installed and pinned by tt, through the tool registry, on first launch.
-    managed_tool = "tt-deep-research"
-    install_hint = "`tt launch deep-research` installs it."
-    # Its recipe, not tt's catalog, says what the models can do.
-    requires_tool_calling = False
-    model_requirement = "a bundle its recipes name"
-    hands_over_terminal = False
-    uses_recipes = True
-    # `ttdr up` prints its own progress and where the app is, so tt adds no summary table.
-    reports_itself = True
-
-    def target(self) -> str:
-        return "tt-deep-research app"
 
     def home(self) -> Path:
         """Where ttdr keeps the app's files and data."""
@@ -96,7 +122,7 @@ class DeepResearch:
                 raise TTError(
                     "Several deep-research recipes fit the models tt-model is serving.",
                     why=f"They all use what is running: {names}.",
-                    next_step="Pick one: `tt launch deep-research --recipe <name>`.",
+                    next_step="Pick one: `tt deep-research start --recipe <name>`.",
                     exit_code=ExitCode.USAGE,
                     details={"tool": self.id, "recipes": [r["name"] for r in running]},
                 )
@@ -111,7 +137,7 @@ class DeepResearch:
         return Choice(recipe, serves_models=True)
 
     def listed(self, recipes: list[dict]) -> list[dict]:
-        """`--list-recipes`: each described recipe and what it serves."""
+        """Each described recipe and what it serves."""
         return [
             {
                 "recipe": recipe["name"],
@@ -156,29 +182,31 @@ class DeepResearch:
 
     def plan(
         self,
-        model: RunningModel,
-        options: LaunchOptions,
+        recipe: str,
         *,
+        serves_models: bool,
+        aiq: bool,
+        hf_home: Path | None,
         executable: str | None,
         runner,
-    ) -> Preparation:
-        assert options.home is not None and options.recipe is not None
-        home, recipe = options.home, options.recipe
+    ) -> Plan:
+        """`ttdr up` for `recipe` (a path relative to the home), or nothing to run when
+        the app is already up on it."""
+        home = self.home()
         rows = {"home": str(home), "recipe": recipe}
-        url = f"http://localhost:{self._ui_port(home)}"
+        url = self.url()
         # Up already: this home's engine and a UI run (not a checkout's leftovers), its models
         # serve, and it was started with this recipe, by this ttdr.
         ours = {s: c for s, c in (self._running(runner) or {}).items() if Path(c.home) == home}
-        up = "engine" in ours and bool(ours.keys() & {"ui", "ui-deepagents"})
-        same = up and not options.serves_models and self._started_with(home) == Path(recipe)
+        app_up = "engine" in ours and bool(ours.keys() & {"ui", "ui-deepagents"})
+        same = app_up and not serves_models and self._started_with(home) == Path(recipe)
         stale = same and self._stale(ours["engine"], executable, home, runner)
-        if same and not stale and (not options.aiq or "aiq" in ours):
-            return Preparation(rows={**rows, "app": "already running"}, url=url)
-        exe = executable or self.binaries[0]
+        if same and not stale and (not aiq or "aiq" in ours):
+            return Plan(rows={**rows, "app": "already running"}, url=url)
         env = {"TTDR_HOME": str(home)}
-        if options.hf_home:  # the model cache `tt serve` mounts at /hf; ttdr stages templates there
-            env["HF_HOME"] = str(options.hf_home)
-        up = [exe, "up", "--recipe", recipe, *(["--aiq"] if options.aiq else [])]
+        if hf_home:  # the model cache `tt serve` mounts at /hf; ttdr stages templates there
+            env["HF_HOME"] = str(hf_home)
+        up = [executable or "ttdr", "up", "--recipe", recipe, *(["--aiq"] if aiq else [])]
         shown = " ".join(["ttdr", *up[1:]])
         consent = f"Run `{shown}`, starting its app containers"
         if stale:
@@ -188,53 +216,37 @@ class DeepResearch:
                 "so it builds this one's app images and restarts the app containers "
                 "(the models keep serving)"
             )
-        if options.serves_models:
+        if serves_models:
             consent = (
                 f"Run `{shown}`: it serves the recipe's models (about 20 minutes "
                 "from cold, plus the first download) and starts its app containers"
             )
-        return Preparation(
-            rows=rows,
-            steps=[up],
-            consent=consent,
-            url=url,
-            env=env,
-        )
+        return Plan(rows=rows, url=url, steps=[up], consent=consent, env=env)
 
-    def apply(self, model: RunningModel, prep: Preparation, env: LaunchEnv) -> None:
-        for step in prep.steps:
+    def start(self, plan: Plan, runner) -> None:
+        for step in plan.steps:
             # Streamed: a first run builds images and waits on every endpoint.
-            env.runner.stream(step, env={**os.environ, **prep.env}, tool=self.id)
+            runner.stream(step, env={**os.environ, **plan.env}, tool=self.id)
 
-    def handoff(self, model: RunningModel, prep: Preparation, env: LaunchEnv) -> None:
-        # `ttdr up` exits non-zero unless every endpoint answered, and says where the UI is
-        # itself; only an app already running needs telling.
-        if not prep.steps:
-            env.output.status(f"deep-research is already running at {prep.url}")
+    def is_running(self, runner) -> bool:
+        """Any container `ttdr down` would stop is up."""
+        return bool(self._running(runner))
 
-    def container_state(self, executable: str | None, runner) -> str:
-        """running / absent / unknown: running while any container `ttdr down`
-        would stop is up. Nothing to ask without docker."""
-        services = self._running(runner)
-        if services is None:
-            return "unknown"
-        return "running" if services else "absent"
-
-    def stop(self, env: LaunchEnv, keep_models: bool = False) -> None:
+    def stop(self, executable: str, runner, keep_models: bool = False) -> None:
         """`ttdr down`: the app and its models, or with keep_models only the app."""
         # From the folder the running app was started in, whatever $TTDR_HOME says now.
-        running = next(iter((self._running(env.runner) or {}).values()), None)
+        running = next(iter((self._running(runner) or {}).values()), None)
         home = running.home if running else self.home()
-        argv = [env.executable, "down", *(["--keep-models"] if keep_models else [])]
-        env.runner.stream(argv, env=self._env(home), tool=self.id)
+        argv = [executable, "down", *(["--keep-models"] if keep_models else [])]
+        runner.stream(argv, env=self._env(home), tool=self.id)
 
-    def disconnect_plan(self, executable: str | None, runner) -> str | None:
-        """Nothing persists outside the app's own home folder, so there is never
-        anything to undo."""
-        return None
-
-    def disconnect(self, env: LaunchEnv) -> None:
-        pass
+    def url(self) -> str:
+        """Where the UI listens: the port `ttdr up` recorded in data/ports.json."""
+        try:
+            port = int(json.loads((self.home() / "data" / "ports.json").read_text())["ui"])
+        except (OSError, ValueError, KeyError, TypeError):
+            port = UI_PORT
+        return f"http://localhost:{port}"
 
     def _env(self, home: Path | str) -> dict[str, str]:
         return {**os.environ, "TTDR_HOME": str(home)}
@@ -256,12 +268,6 @@ class DeepResearch:
             exit_code=ExitCode.USAGE,
             details={"recipe": wanted},
         )
-
-    def serving_llm(self, executable: str, bundles: list[str], runner) -> str | None:
-        """The LLM of the recipe whose bundles are serving: of its several models, the one a
-        chat client wants (the others embed and rerank)."""
-        running = self.running_recipes(self.recipes(executable, runner), bundles)
-        return next((m["model"] for r in running for m in r["models"] if "llm" in m["roles"]), None)
 
     def running_recipes(self, recipes: list[dict], bundles: list[str]) -> list[dict]:
         """Listed recipes whose bundles tt-model is serving now. Where several share them,
@@ -321,7 +327,7 @@ class DeepResearch:
         fits = self.running_recipes(recipes, bundles)
         if fits:
             steps.append(
-                f"Or use what is running: `tt launch deep-research --recipe {fits[0]['name']}`."
+                f"Or use what is running: `tt deep-research start --recipe {fits[0]['name']}`."
             )
         return TTError(
             f"deep-research can't start its {name} recipe: something else holds the board.",
@@ -367,13 +373,6 @@ class DeepResearch:
             for row in rows
             if len(row) == 3 and row[0] in _APP_SERVICES
         }
-
-    def _ui_port(self, home: Path) -> int:
-        """Where the UI listens: the port `ttdr up` recorded in data/ports.json."""
-        try:
-            return int(json.loads((home / "data" / "ports.json").read_text())["ui"])
-        except (OSError, ValueError, KeyError, TypeError):
-            return UI_PORT
 
     def _started_with(self, home: Path) -> Path | None:
         """The recipe the app was last started with: `ttdr up` records it in .env."""
