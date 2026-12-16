@@ -946,3 +946,58 @@ def test_a_bare_metal_engine_asking_for_a_reset_gets_the_reset_card():
     err = boot._boot_error("acme/thin", Evidence(), raw_log=Path("serve.log"), exited=True, deadline_s=60)
     assert "needs a reset" in err.what
     assert "tt device reset" in err.next_step
+
+
+@pytest.fixture
+def media_server():
+    """A server with no /v1/models, as older media-server images are: it answers
+    /tt-liveness (model_ready as set) and /health only."""
+    import http.server
+    import threading
+
+    state = {"model_ready": True}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/tt-liveness":
+                body = json.dumps({"status": "alive", "model_ready": state["model_ready"]})
+            elif self.path == "/health":
+                body = "{}"
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_address[1], state
+    server.shutdown()
+
+
+def _answering_media(port, monkeypatch, *, media):
+    monkeypatch.setattr(boot, "_serves_on", lambda *a, **k: True)
+    prepare = SimpleNamespace(container="tt-media", endpoint_port=None)
+    return boot._answering(None, "docker", prepare, port, {}, media=media)
+
+
+def test_a_media_server_without_v1_models_is_ready_by_its_liveness(media_server, monkeypatch):
+    port, _ = media_server
+    assert _answering_media(port, monkeypatch, media=True)
+
+
+def test_a_media_server_still_loading_is_not_ready(media_server, monkeypatch):
+    port, state = media_server
+    state["model_ready"] = False
+    assert not _answering_media(port, monkeypatch, media=True)
+
+
+def test_liveness_does_not_stand_in_for_v1_models_outside_media(media_server, monkeypatch):
+    """An LLM server must answer /v1/models; a liveness route alone is not ready."""
+    port, _ = media_server
+    assert not _answering_media(port, monkeypatch, media=False)

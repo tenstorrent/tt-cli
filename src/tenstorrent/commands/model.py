@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+import json
 import sys
 import time
+from importlib import resources
 from pathlib import Path
 from typing import Callable
 
@@ -120,12 +122,27 @@ def _add_columns(table: Table, columns: tuple[str, ...]) -> None:
         table.add_column(column, overflow="fold")
 
 
+def _spec_devices() -> set[str]:
+    """Every device the bundled release spec names. The catalog leaves boards out
+    until a pair is validated on them (dual_galaxy, quad_galaxy today), and such a
+    board is still a real target: asking for it should list nothing, not fail."""
+    spec = json.loads(
+        resources.files("tenstorrent.modelhub").joinpath("release_model_spec.json").read_text()
+    )
+    return {
+        device.lower()
+        for device_map in (spec.get("model_specs") or {}).values()
+        if isinstance(device_map, dict)
+        for device in device_map
+    }
+
+
 def _validate_hardware(hardware: str) -> str:
-    """`hardware`, lowercased, once it is confirmed real — a catalog device or
-    a recognised board/mesh tag — so a typo like p250 is refused up front
-    instead of quietly returning zero rows."""
+    """`hardware`, lowercased, once it is confirmed real — a catalog device, a
+    device the release spec names, or a recognised board/mesh tag — so a typo
+    like p250 is refused up front instead of quietly returning zero rows."""
     device = hardware.lower()
-    if device in _known_devices() or bundles.is_hardware_tag(device):
+    if device in _known_devices() or bundles.is_hardware_tag(device) or device in _spec_devices():
         return device
     raise TTError(
         f"{hardware!r} is not a recognized hardware target.",

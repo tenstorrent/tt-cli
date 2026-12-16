@@ -10,6 +10,7 @@ confusingly halfway through."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -735,6 +736,12 @@ class InferenceServerBackend:
             if os.fstat(fd).st_size == 0 and plan.env.get("HF_TOKEN"):
                 f.write(f"HF_TOKEN={plan.env['HF_TOKEN']}\n")
         with container_readable_umask():
+            if "--host-hf-cache" in plan.argv:
+                # run.py refuses a mount source that does not exist, and the HF cache
+                # does not until `hf auth login` or a first pull creates it.
+                hf_cache = plan.argv[plan.argv.index("--host-hf-cache") + 1]
+                with contextlib.suppress(OSError):  # run.py still names the path
+                    Path(hf_cache).mkdir(parents=True, exist_ok=True)
             return self._launch(plan)
 
     def _launch(self, plan: "ServeLaunch") -> int:
@@ -814,6 +821,14 @@ class InferenceServerBackend:
                 raise self._in_use(model, f"All {len(ids)} chips are in use.")
             self.output.ui.note(f"Serving on chip {free[0]} ({sent}).")
             return free[:1]
+        if sent == "galaxy_t3k":
+            # run.py needs the 8 chips of one Galaxy tray, which enumerate together.
+            trays = [ids[i : i + 8] for i in range(0, len(ids) - 7, 8)]
+            tray = next((t for t in trays if not set(t) & taken), None)
+            if tray is None:
+                raise self._in_use(model, "No Galaxy tray has all 8 chips free.")
+            self.output.ui.note(f"Serving on chips {tray[0]}-{tray[-1]} ({sent}).")
+            return tray
         if taken:
             held = ", ".join(map(str, sorted(taken)))
             raise self._in_use(
