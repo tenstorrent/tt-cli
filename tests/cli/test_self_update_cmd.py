@@ -578,6 +578,7 @@ def test_shared_venv_gets_the_pinned_command_for_a_beta(runner, source, shared_l
     assert result.exit_code == 7, result.output
     assert f"/venv/bin/python -m pip install tenstorrent=={BETA}" in result.output
     assert _channel() == "beta"
+    assert "Channel set to beta" in result.output
 
 
 def test_an_unknown_channel_is_a_usage_error(runner, source, uv_tool_layout):
