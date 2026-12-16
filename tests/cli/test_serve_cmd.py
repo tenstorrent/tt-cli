@@ -126,6 +126,23 @@ def test_serve_host_hf_cache_honors_config(runner, docker_present, fake_server):
 
 
 @pytest.mark.fakes_only
+def test_serve_creates_a_missing_hf_cache_before_run_py_mounts_it(
+    runner, docker_present, fake_server, tmp_path
+):
+    """run.py refuses a mount source that does not exist, and a fresh box has no
+    HF cache until `hf auth login` or a first pull creates one."""
+    cache = tmp_path / "fresh" / "hf"
+    assert runner.invoke(
+        app, ["config", "set", "paths.hf_model_cache_directory", str(cache)]
+    ).exit_code == 0
+    result = runner.invoke(app, ["serve", "Llama-3.1-8B-Instruct"])
+    assert result.exit_code == 0, result.output
+    argv = json.loads(fake_server.read_text().splitlines()[-1])
+    assert argv[argv.index("--host-hf-cache") + 1] == str(cache)
+    assert cache.is_dir()
+
+
+@pytest.mark.fakes_only
 def test_serve_runs_with_repo_root_as_cwd(
     runner, docker_present, fake_server, tmp_path, monkeypatch
 ):
