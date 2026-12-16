@@ -66,7 +66,7 @@ and, on your next interactive run, prints a short notice asking you to update.
 | How you installed `tt` | What `tt self update` does |
 |---|---|
 | `uv tool install tenstorrent` | `uv tool install --force tenstorrent==<new>` into the same tool venv |
-| `pipx install tenstorrent` | `pipx upgrade tenstorrent` |
+| `pipx install tenstorrent` | `pipx upgrade tenstorrent` (`pipx install --force tenstorrent==<version>` for a beta or a switch back to stable) |
 | a venv with nothing else in it | `pip install tenstorrent==<new>` or `uv pip install …`, whichever made the venv |
 | a venv shared with other packages | Refuses (exit 7) and prints the exact command, so *you* decide; this can break dependencies for other packages in the venv. |
 | `pip install -e .` checkout | Nothing, ever: `git pull` |
@@ -78,6 +78,30 @@ surprised: without a TTY it only prints the notice, `--yes` or not.
 Turn the check off with `tt config set update.check false`, per run with
 `TT_NO_UPDATE_CHECK=1`; `--offline` and CI skip it as well. `TT_UPDATE_CHECK_URL` points it
 at a mirror (a URL or a local file with PyPI's project JSON shape).
+
+### Release channels
+
+`tt` follows the **stable** channel by default. The **beta** channel also installs
+pre-releases (`1.5.0b1`) and shows features that are still in beta.
+
+```console
+tt self update --channel beta     # switch, install the newest beta, save update.channel
+tt self update --channel stable   # switch back to the newest stable release
+```
+
+On the beta channel, `tt self update` and the daily notice consider pre-releases; on
+stable they ignore them. The channel is the `update.channel` setting, which a
+checkout run with `uv run tt` reads too.
+
+Experimental features are declared in `src/tenstorrent/features.py`, each with a state
+of `off`, `beta` (beta channel only) or `stable`. Existing commands are not in the
+registry; they are registered in `cli._register_commands()` as always.
+
+`stable` is a developer convenience: set it locally to run a feature from a checkout
+with `uv run tt` while you work on it, or flip it in a release to graduate the feature
+with a one-line change. A graduated feature should not stay in the registry: move its
+registration into `cli._register_commands()` and delete the entry, so the registry
+only ever holds work in progress.
 
 # Model catalog
 
