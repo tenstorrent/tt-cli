@@ -2403,6 +2403,60 @@ def test_model_login_without_a_token_hands_over_the_terminal(
     assert not fake_model_manager.exists()  # exec'd, never spawned
 
 
+
+class _Store:
+    """tt's secrets store, as a dict."""
+
+    def __init__(self):
+        self.values = {}
+
+    def put(self, path, value):
+        self.values[path] = value
+
+    def exists(self, path):
+        return path in self.values
+
+    def delete(self, path):
+        self.values.pop(path, None)
+
+
+@pytest.fixture
+def secrets_store(monkeypatch):
+    from tenstorrent.modelhub import hub
+
+    store = _Store()
+    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: store)
+    monkeypatch.setattr(hub, "hf_whoami", lambda token: "ada")
+    return store
+
+
+@pytest.mark.fakes_only
+def test_model_login_keeps_the_token_in_tt_secrets_when_there_is_a_store(
+    runner, fake_model_manager, secrets_store
+):
+    result = runner.invoke(app, ["model", "login"], input="hf_abc\n")
+    assert result.exit_code == 0, result.output
+    assert secrets_store.values == {"huggingface/token": "hf_abc"}
+    assert "as ada" in result.output and "hf_abc" not in result.output
+    assert not fake_model_manager.exists()  # Hugging Face's plain-file login never ran
+
+
+@pytest.mark.fakes_only
+def test_model_login_with_a_token_flag_uses_the_store_too(runner, fake_model_manager, secrets_store):
+    result = runner.invoke(app, ["model", "login", "--token", "hf_abc"])
+    assert result.exit_code == 0, result.output
+    assert secrets_store.values == {"huggingface/token": "hf_abc"}
+    assert not fake_model_manager.exists()
+
+
+def test_model_logout_removes_the_stored_token(runner, secrets_store):
+    secrets_store.values["huggingface/token"] = "hf_abc"
+    result = runner.invoke(app, ["model", "logout"])
+    assert result.exit_code == 0, result.output
+    assert secrets_store.values == {} and "Removed" in result.output
+    again = runner.invoke(app, ["model", "logout", "--json"])
+    assert again.exit_code == 0 and json.loads(again.output)["removed"] is False
+
 # Stands in for a token left in the file. Deliberately not token-shaped, so secret
 # scanners do not mistake the fixture for a credential.
 STORED_TOKEN_PLACEHOLDER = "placeholder-standing-in-for-a-stored-token"

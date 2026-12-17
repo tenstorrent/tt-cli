@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from tenstorrent.errors import TTError
 from tenstorrent.modelhub import hub
 from tenstorrent.modelhub.catalog import ModelCatalog, ModelSupportSource
 from tenstorrent.modelhub.studio import (
@@ -154,3 +155,116 @@ def test_hf_token_is_none_without_any_source(monkeypatch, tmp_path):
     monkeypatch.setenv("HF_HOME", str(tmp_path))
     assert hub.hf_token(_Config()) is None
     assert hub.hf_token(None) is None
+
+
+# -- the token in tt's secrets store -------------------------------------------------
+class _FakeStore:
+    """Stands in for SecretsManager: a dict, plus a switch for a store that's down."""
+
+    def __init__(self, values=None, down=False):
+        self.values = dict(values or {})
+        self.down = down
+
+    def get(self, path):
+        if self.down:
+            raise TTError("down", reason="secrets.unreachable")
+        return self.values.get(path)
+
+    def put(self, path, value):
+        self.values[path] = value
+
+    def exists(self, path):
+        return path in self.values
+
+    def delete(self, path):
+        self.values.pop(path, None)
+
+
+def _no_shell_token(monkeypatch, tmp_path):
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HF_TOKEN_PATH", raising=False)
+    monkeypatch.setenv("HF_HOME", str(tmp_path))
+
+
+def test_hf_token_reads_tt_secrets_before_the_login_file(monkeypatch, tmp_path):
+    _no_shell_token(monkeypatch, tmp_path)
+    (tmp_path / "token").write_text("from-file\n")
+    store = _FakeStore({hub.HF_TOKEN_SECRET: "from-store"})
+    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: store)
+    assert hub.hf_token(_Config()) == ("from-store", "tt-secrets")
+
+
+def test_hf_token_still_prefers_the_shell_over_tt_secrets(monkeypatch, tmp_path):
+    _no_shell_token(monkeypatch, tmp_path)
+    monkeypatch.setenv("HF_TOKEN", "from-env")
+    monkeypatch.setattr(hub, "hf_secrets_manager",
+                        lambda config: _FakeStore({hub.HF_TOKEN_SECRET: "from-store"}))
+    assert hub.hf_token(_Config()) == ("from-env", "env")
+
+
+def test_hf_token_falls_back_to_the_file_when_the_store_is_down(monkeypatch, tmp_path):
+    _no_shell_token(monkeypatch, tmp_path)
+    (tmp_path / "token").write_text("from-file\n")
+    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: _FakeStore(down=True))
+    assert hub.hf_token(_Config()) == ("from-file", "hf-login")
+
+
+def test_no_store_means_no_secrets_lookup(monkeypatch, tmp_path):
+    """A config without tt's paths (or a machine without store keys) never builds a
+    SecretsManager, so a plain pull pays nothing for the new source."""
+    _no_shell_token(monkeypatch, tmp_path)
+    assert hub.hf_secrets_manager(_Config()) is None
+    assert hub.stored_hf_token(None) is None
+
+
+def test_store_hf_token_checks_the_token_before_keeping_it(monkeypatch):
+    store = _FakeStore()
+    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: store)
+    monkeypatch.setattr(hub, "hf_whoami", lambda token: "ada")
+    assert hub.store_hf_token(_Config(), "  hf_abc\n") == "ada"
+    assert store.values == {hub.HF_TOKEN_SECRET: "hf_abc"}
+
+
+def test_a_refused_token_is_not_stored(monkeypatch):
+    store = _FakeStore()
+    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: store)
+
+    def refuse(token):
+        raise TTError("refused", reason="model.login.token_invalid")
+
+    monkeypatch.setattr(hub, "hf_whoami", refuse)
+    with pytest.raises(TTError) as err:
+        hub.store_hf_token(_Config(), "hf_bad")
+    assert err.value.reason == "model.login.token_invalid" and store.values == {}
+
+
+def test_store_hf_token_needs_a_store(monkeypatch):
+    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: None)
+    with pytest.raises(TTError) as err:
+        hub.store_hf_token(_Config(), "hf_abc")
+    assert err.value.reason == "model.login.no_store"
+
+
+def test_remove_hf_token(monkeypatch):
+    store = _FakeStore({hub.HF_TOKEN_SECRET: "hf_abc"})
+    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: store)
+    assert hub.remove_hf_token(_Config()) is True and store.values == {}
+    assert hub.remove_hf_token(_Config()) is False
+
+
+def test_a_pull_passes_the_token_huggingface_hub_cannot_find(monkeypatch, tmp_path):
+    """snapshot_download looks for HF_TOKEN and its own file, not tt secrets."""
+    _no_shell_token(monkeypatch, tmp_path)
+    monkeypatch.setattr(hub, "hf_secrets_manager",
+                        lambda config: _FakeStore({hub.HF_TOKEN_SECRET: "from-store"}))
+    seen = {}
+
+    def fake_download(kwargs, output):
+        seen.update(kwargs)
+        return str(tmp_path)
+
+    monkeypatch.setattr(hub, "_snapshot_download_with_xet_fallback", fake_download)
+    model = type("M", (), {"name": "m", "hf_repo": "ns/private"})()
+    monkeypatch.setattr(hub, "hf_cache_dir", lambda config: None)
+    hub.download_weights(model, _Config())
+    assert seen["token"] == "from-store"
