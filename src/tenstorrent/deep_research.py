@@ -376,10 +376,11 @@ class DeepResearch:
 
     def _started_with(self, home: Path) -> Path | None:
         """The recipe the app was last started with: `ttdr up` records it in .env."""
-        env = home / ".env"
-        if not env.is_file():
+        try:
+            lines = (home / ".env").read_text().splitlines()
+        except OSError:  # missing or unreadable, like ttdr's own reader
             return None
-        for line in env.read_text().splitlines():
+        for line in lines:
             key, _, value = line.partition("=")
             if key.strip() == "TTDR_RECIPE":
                 return Path(value.strip())

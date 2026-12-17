@@ -4,6 +4,7 @@
 """`tt deep-research`, against a fake `ttdr` and docker."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -592,6 +593,18 @@ def test_status_shows_what_a_failed_start_left_serving(runner, deep_research):
     assert payload["recipe"] is None and payload["bundles"] == left
     human = runner.invoke(app, ["deep-research", "status"])
     assert "part of a recipe" in human.output and "no recipe serving" not in human.output
+
+
+@pytest.mark.fakes_only
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+def test_status_with_an_unreadable_env_still_reports(runner, deep_research):
+    deep_research(COHOST, app_running=True)
+    deep_research.add_recipe("cohost-ornith-35b-variant")  # two fit, so status reads .env
+    deep_research.started_with("recipes/cohost-ornith-35b.toml")
+    (deep_research.home / ".env").chmod(0)
+    result = runner.invoke(app, ["deep-research", "status", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["running"] is True
 
 
 @pytest.mark.fakes_only
