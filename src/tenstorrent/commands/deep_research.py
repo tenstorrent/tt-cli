@@ -189,11 +189,8 @@ def status(
     appctx = _context(ctx, json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
     executable = installed(appctx.registry)
     bundles = running_bundles(appctx)
-    serving = (
-        APP.running_recipes(APP.recipes(executable, appctx.runner), bundles)
-        if executable and bundles
-        else []
-    )
+    listed = APP.recipes(executable, appctx.runner) if executable and bundles else []
+    serving = APP.running_recipes(listed, bundles)
     running = APP.is_running(appctx.runner)
     payload = {
         "tool": APP.id,
@@ -201,6 +198,7 @@ def status(
         "running": running,
         "url": APP.url() if running else None,
         "recipe": serving[0]["name"] if len(serving) == 1 else None,
+        "bundles": [b for b in bundles if any(b in r["bundles"] for r in listed)],
     }
     appctx.output.emit(payload, renderer=_status_renderer)
 
@@ -315,6 +313,9 @@ def _status_renderer(payload: dict) -> Table:
     table.add_column("field", style="bold")
     table.add_column("value", overflow="fold")
     table.add_row("app", f"running at {payload['url']}" if payload["running"] else "stopped")
-    table.add_row("models", payload["recipe"] or "no recipe serving")
+    models = payload["recipe"] or "no recipe serving"
+    if not payload["recipe"] and payload["bundles"]:
+        models = f"part of a recipe: {', '.join(payload['bundles'])}"
+    table.add_row("models", models)
     table.add_row("installed", "yes" if payload["installed"] else "no (installs on first start)")
     return table

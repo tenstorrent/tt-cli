@@ -10,7 +10,7 @@ Unlike the clients of [`tt launch`](client-launchers.md), which connect to a mod
 tt deep-research start                        # pick a recipe, serve its models, start the app
 tt deep-research start --recipe ornith-35b    # pick the recipe yourself
 tt deep-research recipes                      # its recipes and what each serves; on a terminal, pick one to start
-tt deep-research status                       # whether the app runs, where, and which recipe is serving
+tt deep-research status                       # whether the app runs, where, and which recipe (or part of one) is serving
 tt deep-research stop                         # `ttdr down`: the app and its models stop, data kept
 tt deep-research stop --keep-models           # stop the app, leave its models serving
 ```

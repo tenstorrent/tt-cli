@@ -547,6 +547,7 @@ def test_status_before_it_is_installed(runner, deep_research):
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) == {
         "tool": "deep-research", "installed": False, "running": False, "url": None, "recipe": None,
+        "bundles": [],
     }
     assert deep_research.installs == []
 
@@ -559,6 +560,21 @@ def test_status_names_the_running_app_and_its_recipe(runner, deep_research):
     payload = json.loads(result.stdout)
     assert payload["running"] is True and payload["url"] == "http://localhost:3000"
     assert payload["recipe"] == "cohost-ornith-35b"
+
+
+@pytest.mark.fakes_only
+def test_status_shows_what_a_failed_start_left_serving(runner, deep_research):
+    """A start that failed partway leaves some of a recipe's bundles: no recipe is serving,
+    but status names them rather than looking stopped."""
+    left = ["raahemnabeel/qwen3-vl-embedding-8b", "raahemnabeel/qwen3-vl-reranker-8b"]
+    deep_research(*left)
+    deep_research.installed()
+    result = runner.invoke(app, ["deep-research", "status", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["recipe"] is None and payload["bundles"] == left
+    human = runner.invoke(app, ["deep-research", "status"])
+    assert "part of a recipe" in human.output and "no recipe serving" not in human.output
 
 
 @pytest.mark.fakes_only
