@@ -385,7 +385,8 @@ def test_search_unverified_lists_hub_bundles_outside_the_curated_catalog(
 def test_pipeline_tag_comes_from_the_curated_entry_or_the_hub_listing(
     curated_catalog, monkeypatch
 ):
-    """`tt robotics list` filters on it, so the curated rows carry it without a Hub call."""
+    """`tt robotics list` picks its policies by it, so the curated rows carry it
+    without a Hub call."""
     curated_catalog({"repo": "ns/arm", "hardware": ["p150"], "pipeline_tag": "robotics"}, "ns/llm")
     assert [b.pipeline_tag for b in search_community()] == ["robotics", None]
 

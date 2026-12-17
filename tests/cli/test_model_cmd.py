@@ -1429,8 +1429,8 @@ ROBOTICS_BUNDLES = {
 def test_model_list_json_tags_the_shipped_robotics_bundles_without_the_hub(
     runner, monkeypatch, isolated_dirs
 ):
-    """What `tt robotics list` filters on: the Hub's pipeline_tag, carried by the
-    shipped catalog so the curated rows need no Hub call."""
+    """How `tt robotics list` picks its policies: the Hub's pipeline_tag, carried by
+    the shipped catalog so the curated rows need no Hub call."""
     from tenstorrent.modelhub import bundles
 
     def hub(*args, **kw):  # pragma: no cover - the Hub must not be reached

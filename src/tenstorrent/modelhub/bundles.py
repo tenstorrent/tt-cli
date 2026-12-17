@@ -193,8 +193,10 @@ class BundleInfo:
     weights_bytes: int | None = None
     verified: bool = False  # in the curated community catalog, or a Tenstorrent copy
     copy_of: str | None = None  # for a Tenstorrent copy: the bundle it was copied from
-    # The Hub's pipeline_tag ("robotics", "text-generation", …); what `tt robotics`
-    # filters on. None when the source does not publish one. Last: --json order.
+    # The Hub's pipeline_tag ("robotics", "text-generation", …). `tt robotics list`
+    # takes the robotics-tagged rows as its policies and adds the perception models
+    # TT-Robotics serves beside them, which are not tagged robotics. None when the
+    # source does not publish one. Last: --json order.
     pipeline_tag: str | None = None
 
 
