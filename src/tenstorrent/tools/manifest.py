@@ -18,6 +18,11 @@ never needed them, and the registry refuses to *install* at an unknown pin.
 A cache written for a different tag than the supplement records is ignored, so
 upgrading tt invalidates stale pins by construction.
 
+On the beta channel a newer set can replace the pinned one: an update check caches
+tt-sw-manifest's latest golden.json next to the pinned copy, and the manifest prefers
+it for as long as this tt can install it (`latest_usable`). TT_NO_UPDATE_CHECK=1
+keeps tt on the pinned set.
+
 `TT_GOLDEN_PATH` overrides the fetch/cache layer with a local golden.json
 (tests, air-gapped installs); `TT_MANIFEST_PATH` overrides the supplement.
 `supplement.toml` also adds the CLI-only tools golden.json doesn't cover
@@ -31,6 +36,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
@@ -61,6 +67,20 @@ INSTALLER_MANAGED_TOOLS = frozenset(_TT_PYTHON_TOOL_INFO)
 # installer is pinned in the supplement instead (deliberately allowed to be newer
 # than the release's CI-validated one), test-sha is upstream CI metadata.
 _GOLDEN_NON_SYSTEM_KEYS = {"smi", "flash", "firmware", "installer", "test-sha"}
+
+# golden.json key → the install.sh option that pins that component. tt passes these
+# when the set it installs is newer than the one its install.sh was cut with; they
+# are the options tt-sw-manifest's CI installs a set with.
+INSTALLER_VERSION_FLAGS = {
+    "kmd": "--kmd-version",
+    "firmware": "--fw-version",
+    "hugepages": "--systools-version",
+    "sfpi": "--sfpi-version",
+    "smi": "--smi-version",
+    "flash": "--flash-version",
+}
+_PLAIN_VERSION = re.compile(r"\d+(\.\d+)+")
+_RELEASE_TAG_RE = re.compile(r"/releases/download/([^/]+)/")
 
 
 @dataclass(frozen=True)
@@ -99,7 +119,11 @@ class Manifest:
     golden_tag: str | None = None
     golden_sha256: str | None = None
     golden_url_template: str | None = None  # a {tag} slot
+    golden_latest_url: str | None = None  # the newest release's golden.json
     golden_data: dict[str, str] | None = None  # raw golden.json map (debugging/provenance)
+    # The release the loaded map came from: golden_tag, or a newer one from the
+    # latest-set cache. None for a TT_GOLDEN_PATH override or before the first fetch.
+    golden_loaded_tag: str | None = None
 
     def spec(self, name: str) -> ToolSpec:
         try:
@@ -182,6 +206,7 @@ def build_manifest(
     supplement: dict[str, ToolSpec],
     origin: str,
     golden_meta: dict[str, Any] | None = None,
+    loaded_tag: str | None = None,
 ) -> Manifest:
     tools: dict[str, ToolSpec] = {}
     for name, info in _TT_PYTHON_TOOL_INFO.items():
@@ -204,7 +229,9 @@ def build_manifest(
         golden_tag=golden_meta.get("tag") or None,
         golden_sha256=golden_meta.get("sha256") or None,
         golden_url_template=golden_meta.get("url_template") or None,
+        golden_latest_url=golden_meta.get("latest_url") or None,
         golden_data=golden or None,
+        golden_loaded_tag=loaded_tag,
     )
 
 
@@ -222,11 +249,76 @@ def golden_cache_read(paths: Paths, expected_tag: str | None) -> dict[str, str] 
     return _as_golden_map(wrapper.get("data"))
 
 
-def golden_cache_write(paths: Paths, tag: str, golden: dict[str, str]) -> None:
-    paths.golden_file.parent.mkdir(parents=True, exist_ok=True)
-    tmp = paths.golden_file.with_suffix(".json.tmp")
+def golden_cache_write(
+    paths: Paths, tag: str, golden: dict[str, str], *, file: Path | None = None
+) -> None:
+    file = file or paths.golden_file
+    file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = file.with_suffix(".json.tmp")
     tmp.write_text(json.dumps({"tag": tag, "data": golden}, indent=2) + "\n")
-    os.replace(tmp, paths.golden_file)
+    os.replace(tmp, file)
+
+
+# -- the newest released set (beta channel) -------------------------------------------
+def latest_allowed() -> bool:
+    """Whether tt may look for, and use, a golden set newer than the one it pins."""
+    from ..features import enabled
+    from ..selfupdate.check import DISABLE_ENV
+    from ..telemetry.env import env_flag
+
+    return enabled("update-nudge") and not env_flag(DISABLE_ENV)
+
+
+def fetch_latest_golden(url: str, *, timeout: float = 10) -> tuple[str, dict[str, str]]:
+    """The newest released golden.json and its tag, in one request. `url` is
+    tt-sw-manifest's `releases/latest/download/golden.json`; GitHub redirects it to
+    the release's own `releases/download/<tag>/golden.json`, which names the tag.
+    Raises on any failure: the caller decides whether that is worth mentioning."""
+    import httpx
+
+    response = httpx.get(url, follow_redirects=True, timeout=timeout)
+    response.raise_for_status()
+    for hop in response.history:
+        match = _RELEASE_TAG_RE.search(hop.headers.get("location", ""))
+        if match:
+            return match.group(1), parse_golden(response.text, url)
+    raise ValueError(f"{url} did not redirect to a tagged release")
+
+
+def golden_latest_read(paths: Paths) -> tuple[str, dict[str, str]] | None:
+    """(tag, map) of the newest set a check has cached, or None. As tolerant as
+    golden_cache_read: a bad file means "nothing newer is known"."""
+    try:
+        wrapper = json.loads(paths.golden_latest_file.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(wrapper, dict) or not isinstance(wrapper.get("tag"), str):
+        return None
+    golden = _as_golden_map(wrapper.get("data"))
+    return (wrapper["tag"], golden) if golden else None
+
+
+def latest_usable(
+    tag: str, golden: dict[str, str], *, pinned_tag: str | None, installer_pin: str | None
+) -> bool:
+    """Whether this tt can install golden set `tag`: it is newer than the pinned set,
+    it was validated with an installer no newer than the one tt runs, and every
+    version tt hands on is plain dotted numbers, because they end up on the command
+    line of a script that runs with sudo. Anything unreadable is a no: the pinned set
+    is always there to fall back on."""
+    from packaging.version import InvalidVersion, Version
+
+    try:
+        if pinned_tag and Version(tag) <= Version(pinned_tag):
+            return False
+        if Version(golden["installer"]) > Version(installer_pin or ""):
+            return False
+    except (InvalidVersion, KeyError):
+        return False
+    pins = [golden.get(key) for key in INSTALLER_VERSION_FLAGS]
+    if not all(golden.get(key) for key in ("kmd", "firmware", "smi", "flash")):
+        return False
+    return all(_PLAIN_VERSION.fullmatch(value) for value in pins if value)
 
 
 @dataclass(frozen=True)
@@ -285,7 +377,10 @@ class LocalManifestSource:
             "bundled supplement.toml",
         )
 
-    def _load_golden(self, golden_meta: dict[str, Any]) -> tuple[dict[str, str], str]:
+    def _load_golden(
+        self, golden_meta: dict[str, Any], installer_pin: str | None
+    ) -> tuple[dict[str, str], str, str | None]:
+        """The golden map, where it came from, and its release tag if known."""
         override = os.environ.get(GOLDEN_PATH_ENV)
         if override:
             path = Path(override)
@@ -295,12 +390,15 @@ class LocalManifestSource:
                     next_step=f"Fix or unset {GOLDEN_PATH_ENV} to use the fetched cache.",
                     exit_code=ExitCode.CONFIG,
                 )
-            return parse_golden(path.read_text(), str(path)), str(path)
+            return parse_golden(path.read_text(), str(path)), str(path), None
         tag = golden_meta.get("tag")
+        latest = golden_latest_read(self.paths) if latest_allowed() else None
+        if latest and latest_usable(*latest, pinned_tag=tag, installer_pin=installer_pin):
+            return latest[1], f"golden.json {latest[0]} (latest)", latest[0]
         cached = golden_cache_read(self.paths, tag)
         if cached is not None:
-            return cached, f"golden.json {tag} (cached)"
-        return {}, "golden versions not fetched yet (run `tt update`)"
+            return cached, f"golden.json {tag} (cached)", tag
+        return {}, "golden versions not fetched yet (run `tt update`)", None
 
     def image_pin(self, name: str) -> ImagePin:
         """The pinned image `name` from the supplement (TT_MANIFEST_PATH honoured)."""
@@ -310,10 +408,14 @@ class LocalManifestSource:
     def load(self) -> Manifest:
         supp_text, supp_origin = self._read_supplement()
         supplement, golden_meta = _parse_supplement(supp_text, supp_origin)
-        golden, golden_origin = self._load_golden(golden_meta)
+        installer = supplement.get("tt-installer")
+        golden, golden_origin, loaded_tag = self._load_golden(
+            golden_meta, installer.golden_version if installer else None
+        )
         return build_manifest(
             golden,
             supplement,
             origin=f"{supp_origin} + {golden_origin}",
             golden_meta=golden_meta,
+            loaded_tag=loaded_tag,
         )

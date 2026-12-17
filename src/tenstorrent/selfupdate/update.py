@@ -319,7 +319,7 @@ def _latest_for_update(appctx: Any, *, dry_run: bool) -> str | None:
     --dry-run preview never waits on the network: it uses whatever the cache says."""
     state = check_module.UpdateState(appctx.paths)
     channel = current_channel(appctx.config)
-    if not state.is_stale(channel=channel):
+    if not state.is_stale(channel=channel, interval=check_module.check_interval(appctx.config)):
         return state.pending(__version__, channel=channel)
     if dry_run:
         return None

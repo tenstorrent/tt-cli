@@ -12,10 +12,13 @@
 
 The team changes a state through a PR to `main`. A hidden feature's module is never
 imported.
+
+A feature that also changes an existing command gates that code on `enabled(name)`.
 """
 
 from __future__ import annotations
 
+import functools
 import importlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -51,13 +54,48 @@ class Feature:
         return self.command.rpartition(" ")[2]
 
 
-FEATURES: tuple[Feature, ...] = ()
+FEATURES: tuple[Feature, ...] = (
+    # `tt status`, plus what enabled("update-nudge") gates: the newest golden set in
+    # `tt update` (and its --check), and the "Update now?" nudge after a command.
+    Feature(
+        name="update-nudge",
+        command="status",
+        loader="tenstorrent.commands.status:status",
+        owner="anirudTT",
+        state=FlagState.BETA,
+        target="1.4.0",
+        panel="Software",
+    ),
+)
 
 
 def is_visible(feature: Feature, channel: Channel) -> bool:
     if feature.state is FlagState.STABLE:
         return True
     return feature.state is FlagState.BETA and channel is Channel.BETA
+
+
+@functools.cache
+def startup_channel() -> Channel:
+    """This process's channel, read once from config; stable if config can't be read."""
+    from .channel import current_channel
+
+    try:
+        from .config.paths import get_paths
+        from .config.store import ConfigStore
+
+        return current_channel(ConfigStore(get_paths()))
+    except Exception:
+        return Channel.STABLE
+
+
+def enabled(name: str) -> bool:
+    """Whether the feature `name` is on for this process. Raises KeyError for a name
+    not in FEATURES, so a typo fails loudly instead of hiding the feature."""
+    feature = next((f for f in FEATURES if f.name == name), None)
+    if feature is None:
+        raise KeyError(name)
+    return is_visible(feature, startup_channel())
 
 
 def mount(

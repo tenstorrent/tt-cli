@@ -24,6 +24,10 @@ from tenstorrent.selfupdate import check as C
 from tenstorrent.selfupdate import layout as L
 from tenstorrent.selfupdate import update as U
 
+# What the stable channel does. The suite runs as beta, where the update nudge
+# replaces this notice (tests/cli/test_update_nudge.py).
+pytestmark = pytest.mark.usefixtures("stable_channel")
+
 NEWER = "99.0.0"
 
 

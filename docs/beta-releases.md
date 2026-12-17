@@ -22,7 +22,10 @@ gitGraph
 ```
 
 Scope: the channel covers tt-cli only. Drivers, firmware and serving
-components stay on the CI-tested golden set on both channels.
+components come from a CI-tested golden set on both channels. One beta feature
+changes which set: with the update nudge, `tt update` installs tt-sw-manifest's
+newest golden set, not the one the release pins (see "Update nudge" in
+[DEVELOPERS.md](DEVELOPERS.md)).
 
 ## Feature flags
 

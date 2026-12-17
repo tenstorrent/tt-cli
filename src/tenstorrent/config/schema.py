@@ -46,6 +46,8 @@ DEFAULTS: dict[str, Any] = {
         # and mention it on the next interactive run. Off: never look.
         "check": True,
         "channel": "stable",
+        # How often tt looks, and how often it reminds: "daily" or "weekly".
+        "interval": "daily",
     },
     "output": {
         # Page listings taller than the terminal through less. Off: print them
@@ -138,11 +140,15 @@ backend = "smi"
 # background process, carrying nothing but tt's version) and mentions it on your
 # next interactive run. `tt self update` applies it where tt owns its environment.
 # false = never look. Per-run: TT_NO_UPDATE_CHECK=1; --offline also skips it.
+# On the beta channel the same check also fetches the newest tested versions of the
+# firmware, driver and tools from GitHub, and tt offers to update when one is behind.
 check = true
 # Release channel: "stable", or "beta" for pre-releases and features still in beta.
 # Switch with `tt self update --channel beta|stable`, which also installs the
 # matching release.
 channel = "stable"
+# How often tt looks for updates and reminds you about them: "daily" or "weekly".
+interval = "daily"
 
 [output]
 # Listings taller than the terminal (e.g. `tt model list`) open in less; press q to
@@ -181,6 +187,7 @@ network = ""
 # Keys that only accept a fixed set of values.
 CHOICES: dict[str, tuple[str, ...]] = {
     "update.channel": ("stable", "beta"),
+    "update.interval": ("daily", "weekly"),
 }
 
 
