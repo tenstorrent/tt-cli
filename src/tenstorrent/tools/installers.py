@@ -4,8 +4,9 @@
 """Installers, one per ToolSpec kind.
 
 uv-tool installs go into per-tool venvs under our data dir (UV_TOOL_DIR), which
-sidesteps cross-tool pin conflicts; tools are invoked by absolute path afterwards
-so the user's PATH is never touched.
+sidesteps cross-tool pin conflicts, each from a uv cache of its own there
+(UV_CACHE_DIR, Paths.tool_uv_cache) so that removing it frees its space; tools are
+invoked by absolute path afterwards so the user's PATH is never touched.
 """
 
 from __future__ import annotations
@@ -152,6 +153,9 @@ class UvToolInstaller:
         env = dict(os.environ)
         env["UV_TOOL_DIR"] = str(self.paths.tools_dir)
         env["UV_TOOL_BIN_DIR"] = str(self.paths.tool_bin_dir)
+        # The tool's own cache, not uv's shared one: the venv's files are hardlinks
+        # into it, so only removing both gives the space back.
+        env["UV_CACHE_DIR"] = str(self.paths.tool_uv_cache(spec.name))
         self.paths.tools_dir.mkdir(parents=True, exist_ok=True)
         self.paths.tool_bin_dir.mkdir(parents=True, exist_ok=True)
         # Was a silent capture(): a cold install of a big tool spent minutes with

@@ -15,6 +15,9 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
+import stat
+from collections.abc import Iterable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +33,7 @@ from .installers import (
     Installer,
     ScriptInstaller,
     UvToolInstaller,
+    find_uv_bin,
 )
 from .manifest import (
     INSTALLER_MANAGED_TOOLS,
@@ -113,6 +117,37 @@ def describe_processes(processes: list[ToolProcess]) -> str:
     first = processes[0]
     more = f", and {len(processes) - 1} more" if len(processes) > 1 else ""
     return f"pid {first.pid}: {first.command}{more}"
+
+
+def disk_footprint(roots: Iterable[Path]) -> tuple[int, int]:
+    """(freed, kept) for deleting every tree in `roots`: the bytes that gives back,
+    and the bytes of their files that stay on disk because a hard link outside the
+    trees still holds them. uv hardlinks a venv's files from its cache, so a venv
+    whose cache is not deleted with it frees almost nothing; summing file sizes
+    claimed the lot. Allocated blocks, as du and df count them, each file once."""
+    seen: dict[tuple[int, int], list] = {}  # (dev, ino) -> [links found here, stat]
+
+    def visit(path: str) -> None:
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return
+        entry = seen.setdefault((st.st_dev, st.st_ino), [0, st])
+        entry[0] += 1
+
+    for root in roots:
+        visit(str(root))
+        for parent, dirs, files in os.walk(root):
+            for name in (*dirs, *files):
+                visit(os.path.join(parent, name))
+    freed = kept = 0
+    for links, st in seen.values():
+        size = st.st_blocks * 512
+        if stat.S_ISDIR(st.st_mode) or links >= st.st_nlink:
+            freed += size
+        else:
+            kept += size
+    return freed, kept
 
 
 @dataclass(frozen=True)
@@ -270,19 +305,71 @@ class ToolRegistry:
             return None
         return installed.version, spec.golden_version
 
+    def uv_tool_venv(self, name: str) -> Path | None:
+        """The venv tt installed uv tool `name` into (UV_TOOL_DIR/<tool>), or None
+        when tt has not installed it there (not installed, another kind)."""
+        installed = self.state.get(name)
+        if installed is None or self.spec(name).kind != "uv-tool":
+            return None
+        venv = Path(os.path.realpath(installed.path)).parent.parent
+        if venv.parent != Path(os.path.realpath(self.paths.tools_dir)) or not venv.is_dir():
+            return None
+        return venv
+
+    def remove(self, name: str) -> None:
+        """Uninstall uv tool `name` from tt's tool dir (`uv tool uninstall`), delete the
+        uv cache tt installed it from (Paths.tool_uv_cache), and forget it. Under its
+        install lock, so it never races an install, and never while a process runs
+        from it (TTError naming the process): looked at again once the lock is held,
+        since an install this waited for may have started the tool."""
+        with self._install_lock(name):
+            self.refuse_in_use(name)
+            venv = self.uv_tool_venv(name)
+            if venv is not None and venv.exists():
+                self._runner.capture(
+                    [find_uv_bin(), "tool", "uninstall", venv.name],
+                    env={
+                        **os.environ,
+                        "UV_TOOL_DIR": str(self.paths.tools_dir),
+                        "UV_TOOL_BIN_DIR": str(self.paths.tool_bin_dir),
+                    },
+                    tool=f"uv (removing {name})",
+                )
+            self.state.forget(name)
+            cache = self.paths.tool_uv_cache(name)
+            try:
+                shutil.rmtree(cache)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                raise TTError(
+                    f"Removed {name}, but not all of its uv cache at {cache}.",
+                    why=str(exc),
+                    next_step=f"Delete what is left by hand: rm -rf {cache}",
+                    exit_code=ExitCode.ERROR,
+                    reason="tool.remove_cache_failed",
+                ) from exc
+
+    def refuse_in_use(self, name: str) -> None:
+        """TTError naming the process when one runs from uv tool `name`'s venv, which
+        removing the tool would delete from under it."""
+        users = self.processes_using(name)
+        if users:
+            raise TTError(
+                f"{name} is in use ({describe_processes(users)}), so tt leaves it in place.",
+                next_step=f"Stop it, then run `tt self remove-tool {name}` again.",
+                exit_code=ExitCode.ERROR,
+                reason="tool.in_use",
+            )
+
     def processes_using(self, name: str) -> list[ToolProcess]:
         """The processes running out of the venv tt installed uv tool `name` into.
 
         Reinstalling (`uv tool install --force`) or removing a uv tool deletes that
         venv, files a running process still loads from included. Empty for a tool tt
         did not install there (not installed, an env/config override, another kind)."""
-        installed = self.state.get(name)
-        if installed is None or self.spec(name).kind != "uv-tool":
-            return []
-        venv = Path(os.path.realpath(installed.path)).parent.parent
-        if venv.parent != Path(os.path.realpath(self.paths.tools_dir)):
-            return []
-        return processes_under(venv)
+        venv = self.uv_tool_venv(name)
+        return processes_under(venv) if venv is not None else []
 
     def install(
         self, spec: ToolSpec, *, offline: bool = False, reuse_concurrent: bool = False

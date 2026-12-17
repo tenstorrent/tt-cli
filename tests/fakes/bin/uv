@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Fake `uv` for tests: records argv, emulates `uv tool install` the way uv lays a
 tool out (an entry point in the tool's venv under UV_TOOL_DIR, linked from
-UV_TOOL_BIN_DIR) and `uv tool uninstall`. Never touches the network."""
+UV_TOOL_BIN_DIR, and the package's files hardlinked from UV_CACHE_DIR) and
+`uv tool uninstall`. Never touches the network."""
 
 import json
 import os
@@ -9,6 +10,9 @@ import shutil
 import stat
 import sys
 import time
+
+# What the fake package's files take, so a test can tell what removing a tool frees.
+FAKE_PACKAGE_BYTES = 256 * 1024
 
 
 def record() -> None:
@@ -51,6 +55,20 @@ def main() -> int:
         with open(target, "w") as fh:
             fh.write("#!/bin/sh\necho fake %s\n" % name)
         os.chmod(target, os.stat(target).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        cache = os.environ.get("UV_CACHE_DIR")
+        if cache and tool_dir:
+            # Like uv: the package's files are unpacked into the cache once and
+            # hardlinked into the venv, so the venv holds almost nothing of its own.
+            blob = os.path.join(cache, "archive-v0", name, "package.bin")
+            if not os.path.exists(blob):
+                os.makedirs(os.path.dirname(blob), exist_ok=True)
+                with open(blob, "wb") as fh:
+                    fh.write(b"\0" * FAKE_PACKAGE_BYTES)
+            linked = os.path.join(tool_dir, name, "lib", "package.bin")
+            os.makedirs(os.path.dirname(linked), exist_ok=True)
+            if os.path.lexists(linked):
+                os.remove(linked)
+            os.link(blob, linked)
         if target != path:
             if os.path.lexists(path):
                 os.remove(path)

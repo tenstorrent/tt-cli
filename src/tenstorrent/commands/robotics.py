@@ -55,9 +55,11 @@ from ..tools.registry import env_var_for
 TOOL = "tt-robotics"
 
 # Said before the install, so the first `tt robotics …` is not a long pause before any
-# help. The size is the installed tool at the pin, its simulator and the CPU build of
-# torch included (re-measure when the pin moves).
-FIRST_USE = "Installing TT-Robotics for its first use (once per version, about 2 GB on disk)…"
+# help. The size is what the install takes on disk at the pin (the tool, its simulator
+# and the CPU build of torch), counted as `tt self remove-tool` frees it: the uv cache
+# tt installs it from and the venv hardlinked from it. 2.8 GB at 89faaab; re-measure
+# when the pin moves.
+FIRST_USE = "Installing TT-Robotics for its first use (once per version, about 3 GB on disk)…"
 
 # TT-Robotics' help and version options. Click handles them before anything runs (help
 # at any level, the version at the top), so a call with one needs nothing of tt's.
@@ -292,7 +294,7 @@ def robotics(ctx: typer.Context) -> None:
             "TT-Robotics is not installed yet, and installing it needs the network once.",
             why="--offline is set, and no copy of it is cached on this machine.",
             next_step=f"Run {shlex.join(['tt', 'robotics', *ctx.args])} once without "
-            "--offline (about 2 GB); later runs work offline.",
+            "--offline (about 3 GB); later runs work offline.",
             exit_code=ExitCode.OFFLINE,
             reason="robotics.offline_not_installed",
             details=err.details,

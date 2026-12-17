@@ -412,6 +412,33 @@ def test_ensure_reinstalls_a_running_stale_tool_unless_asked_to_keep_it(
     assert registry._fake_installer.calls == [("tt-model", False)]
 
 
+# -- what removing a tool frees -------------------------------------------------------------
+def test_disk_footprint_counts_a_file_as_freed_only_when_every_link_goes(tmp_path):
+    """#177 review: uv hardlinks a venv's files from its cache, so summing the venv's
+    file sizes reported 1.9 GB freed where deleting it gave back about 2 MiB."""
+    venv, cache, elsewhere = tmp_path / "venv", tmp_path / "cache", tmp_path / "uv-own"
+    for tree in (venv, cache, elsewhere):
+        tree.mkdir()
+    (cache / "torch.so").write_bytes(b"\0" * 64 * 1024)
+    (venv / "torch.so").hardlink_to(cache / "torch.so")  # from the tool's own cache
+    (elsewhere / "numpy.so").write_bytes(b"\0" * 32 * 1024)
+    (venv / "numpy.so").hardlink_to(elsewhere / "numpy.so")  # from a cache that stays
+    (venv / "own.py").write_bytes(b"\0" * 8 * 1024)
+
+    def blocks(path):
+        return path.stat().st_blocks * 512
+
+    dirs = blocks(venv) + blocks(cache)
+    freed, kept = registry_module.disk_footprint([venv, cache])
+    assert (freed, kept) == (blocks(cache / "torch.so") + blocks(venv / "own.py") + dirs,
+                             blocks(elsewhere / "numpy.so"))
+    # The venv alone: the cache still holds torch.so.
+    freed, kept = registry_module.disk_footprint([venv])
+    assert (freed, kept) == (blocks(venv / "own.py") + blocks(venv),
+                             blocks(cache / "torch.so") + blocks(elsewhere / "numpy.so"))
+    assert registry_module.disk_footprint([tmp_path / "missing"]) == (0, 0)
+
+
 # -- offline, a tool uv cannot fetch --------------------------------------------------------
 @pytest.mark.fakes_only
 def test_an_offline_upgrade_uv_cannot_fetch_says_the_installed_version_stays(

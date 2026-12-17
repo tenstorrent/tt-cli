@@ -51,11 +51,18 @@ distro-specific installer schema (.ttis) for the same release. Note that tt-inst
 
 Tools delegated to by tt-cli (tt-smi, tt-flash, tt-model) are pinned into isolated
 per-tool venvs under `~/.local/share/tenstorrent/` so they can never conflict with each
-other or with your Python environment. With `--offline`, tool pins converge from local
-caches and the system stack is skipped (tt-installer inherently needs the network).
+other or with your Python environment. Each uv tool is installed from a uv cache of its
+own there (`uv-cache/<tool>`), not from uv's shared one: uv hardlinks a venv's files from
+its cache, so the venv alone holds almost none of the tool's space. With `--offline`, tool
+pins converge from local caches and the system stack is skipped (tt-installer inherently
+needs the network).
 A new pin never replaces a tool's venv while a process runs from it (the TT-Robotics
 web app, a training run): `tt update` reports that tool as not updated, and `tt robotics`
-keeps running the installed TT-Robotics until it stops.
+keeps running the installed TT-Robotics until it stops. `tt self remove-tool NAME`
+removes a uv tool tt installed, its venv and its uv cache, unless it is running, and
+says how much space that frees (about 3 GB for TT-Robotics). tt installs it again,
+downloading it, when a command needs it. A tool an older tt installed from uv's shared
+cache frees only what that cache does not also hold; tt says how much stays there.
 
 ## Keeping tt up to date
 

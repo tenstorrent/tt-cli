@@ -87,6 +87,17 @@ def test_uv_tool_installer_failure_is_tool_failed(paths, fake_uv, monkeypatch):
     assert exc.value.exit_code == ExitCode.TOOL_FAILED
 
 
+def test_uv_tool_installer_installs_from_the_tools_own_uv_cache(paths, fake_uv):
+    """#177 review: from uv's shared cache, a tool's venv is hardlinks into it, and
+    removing the tool freed almost nothing. Each tool gets a cache of tt's own."""
+    installer = UvToolInstaller(paths, Runner(sudo_command=""))
+    installer.install(SMI_SPEC)
+    cache = paths.tool_uv_cache("tt-smi")
+    assert cache.parent.parent == paths.data_dir  # beside tools_dir: one filesystem
+    package = paths.tools_dir / "tt-smi" / "lib" / "package.bin"
+    assert package.samefile(cache / "archive-v0" / "tt-smi" / "package.bin")
+
+
 def test_uv_tool_installer_offline_failure_is_a_short_offline_error(paths, fake_uv, monkeypatch):
     """#177: offline with nothing cached, uv's own box ("Remote Git fetches are not
     allowed…") was the whole message, exit 5. It is tt's usual offline error now."""
