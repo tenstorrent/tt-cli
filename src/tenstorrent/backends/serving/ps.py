@@ -105,6 +105,7 @@ def list_served(
             if check is not None and check.how != readiness.OPENAI:
                 checks[row.container] = check
     rows += [_bundle_row(server, now) for server in bare_metal.running_servers()]
+    rows = [_with_task(row) for row in rows]
     if probe:
         rows = _probe_rows(rows, catalog, checks)
     rows.sort(key=lambda r: (r.status != "running", r.port or 0, r.name.lower()))
@@ -241,6 +242,16 @@ def _bundle_row(server: bare_metal.BundleServer, now: datetime) -> ServedModel:
         devices=server.devices,
         pid=server.pid,
     )
+
+
+def _with_task(row: ServedModel) -> ServedModel:
+    """A tt-model row with its installed bundle's declared task."""
+    if row.backend != MODEL_MANAGER:
+        return row
+    from ...modelhub import bundles
+
+    task = bundles.installed_pipeline_tag(row.name)
+    return dataclasses.replace(row, pipeline_tag=task) if task else row
 
 
 def _bundle_name(labels: dict) -> str:

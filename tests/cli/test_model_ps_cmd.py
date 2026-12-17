@@ -30,7 +30,7 @@ TT_MODEL_LABELS = {
 CONTRACT_KEYS = {
     "name", "backend", "container", "container_id", "image", "port", "base_url",
     "status", "health", "started_at", "uptime_s", "profile", "served_id",
-    "devices", "pid",
+    "devices", "pid", "pipeline_tag",
 }
 
 
@@ -183,6 +183,22 @@ def test_ps_lists_a_thin_bundle_server_without_docker(runner, thin_bundle, monke
 
     names = runner.invoke(app, ["model", "ps", "--names"])
     assert names.output.split() == ["acme/thin"]  # so `tt model stop $(tt model ps --names)` stops it
+    assert row["pipeline_tag"] is None  # its manifest declares no task
+
+
+def test_ps_reports_a_bundles_declared_task(runner, thin_bundle, monkeypatch):
+    monkeypatch.setattr(
+        "tenstorrent.backends.serving.inference_server.shutil.which", lambda name: None
+    )
+    manifest = thin_bundle.install / "tt_kernel_manifest.json"
+    data = json.loads(manifest.read_text())
+    data["deps"]["card"] = {"pipeline_tag": "text-to-image"}
+    manifest.write_text(json.dumps(data))
+    thin_bundle.serve(port=20010)
+    result = runner.invoke(app, ["model", "ps", "--no-probe", "--json"])
+    assert result.exit_code == 0, result.output
+    [row] = _served(result)["served"]
+    assert row["pipeline_tag"] == "text-to-image"
 
 
 @pytest.mark.fakes_only
