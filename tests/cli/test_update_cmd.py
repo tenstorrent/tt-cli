@@ -721,7 +721,7 @@ def test_update_offline_says_an_upgrade_it_cannot_fetch_leaves_the_installed_one
     """#177 review: `tt --offline update` with TT-Robotics installed and its pin moved
     said "tt-robotics is not installed here", while the installed one still worked."""
     stale_uv_tool("tt-robotics")
-    monkeypatch.setenv("FAKE_UV_FAIL", "1")  # nothing in uv's cache to install from
+    monkeypatch.setenv("FAKE_UV_FAIL", "offline")  # nothing in uv's cache to install from
     result = runner.invoke(app, ["--offline", "update"])
     assert result.exit_code == ExitCode.TOOL_FAILED, result.output
     pin = LocalManifestSource(get_paths()).load().spec("tt-robotics").golden_version[:7]
@@ -731,4 +731,36 @@ def test_update_offline_says_an_upgrade_it_cannot_fetch_leaves_the_installed_one
         "--offline forbids downloading it; the installed 0000000 is unchanged."
     ) in text
     assert "tt-robotics is not installed here" not in text
+    assert "Full output" not in text  # an expected offline miss needs no log
     assert ToolState(get_paths()).get("tt-robotics").version == "0" * 40
+
+
+@pytest.mark.fakes_only
+@pytest.mark.parametrize("flags", [[], ["--offline"]], ids=["online", "offline"])
+def test_update_keeps_a_tool_whose_new_version_does_not_build(
+    runner, fake_uv, fake_installer, stale_uv_tool, monkeypatch, flags
+):
+    """e2e-new-2: `tt --offline update` with TT-Robotics' pin moved to a commit without
+    web/dist (fetchable offline from a local mirror): uv deleted the installed one
+    before the build failed, and tt said "tt-robotics is not installed here, and
+    --offline forbids downloading it". The installed one stays, tt says the new one
+    did not install and where uv's output is, and the record keeps naming the one
+    that is there."""
+    venv = stale_uv_tool("tt-robotics")
+    monkeypatch.setenv("FAKE_UV_FAIL", "build")
+    result = runner.invoke(app, [*flags, "update"])
+    assert result.exit_code == ExitCode.TOOL_FAILED, result.output
+    pin = LocalManifestSource(get_paths()).load().spec("tt-robotics").golden_version[:7]
+    text = " ".join(result.output.split())
+    assert (
+        f"warning: tt-robotics was not updated: tt-robotics {pin} did not install; the "
+        "installed 0000000 is unchanged. Full output: "
+    ) in text
+    assert "uv--installing-tt-robotics.log" in text
+    assert "not installed here" not in text
+    assert "--offline forbids" not in text
+    assert ToolState(get_paths()).get("tt-robotics").version == "0" * 40
+    assert (get_paths().tool_bin_dir / "tt-robotics").read_text() == (
+        "#!/bin/sh\necho fake tt-robotics\n"
+    )
+    assert (venv / "bin" / "tt-robotics").is_file()

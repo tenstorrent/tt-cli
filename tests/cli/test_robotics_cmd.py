@@ -358,12 +358,12 @@ def test_offline_without_tt_robotics_is_tts_short_offline_error(
 ):
     """#177: `tt --offline robotics --version` before the first install showed uv's
     raw box ("Remote Git fetches are not allowed…"), its log line twice, exit 5."""
-    monkeypatch.setenv("FAKE_UV_FAIL", "1")
+    monkeypatch.setenv("FAKE_UV_FAIL", "offline")
     result = runner.invoke(app, ["--offline", "robotics", "--version"])
     assert result.exit_code == ExitCode.OFFLINE, result.output
     assert "TT-Robotics is not installed yet, and installing it needs the network once" in result.output
     assert "Run tt robotics --version once without --offline" in result.output
-    assert "forced failure" not in result.output  # uv's words stay in the log
+    assert "Remote Git fetches" not in result.output  # uv's words stay in the log
     assert result.output.count("Full output") == 1
     assert not handoff
 
@@ -396,7 +396,7 @@ def test_offline_with_tt_model_at_another_pin_says_the_installed_one_is_unchange
     "tt-model is not installed here", though the installed one was there, untouched."""
     monkeypatch.delenv("TT_TOOL_BIN_TT_MODEL")  # tt's own tt-model, recorded at 0000000
     stale_uv_tool("tt-model")
-    monkeypatch.setenv("FAKE_UV_FAIL", "1")
+    monkeypatch.setenv("FAKE_UV_FAIL", "offline")
     result = runner.invoke(app, ["--offline", "robotics", "serve", "pi0"])
     assert result.exit_code == ExitCode.OFFLINE, result.output
     pin = LocalManifestSource(get_paths()).load().spec("tt-model").golden_version[:7]
@@ -497,6 +497,53 @@ def test_a_failed_install_ends_in_a_failure_card_and_runs_nothing(
     assert result.exit_code == ExitCode.TOOL_FAILED, result.output
     assert "tt-robotics" in result.output
     assert not handoff
+
+
+@pytest.mark.fakes_only
+def test_an_update_that_fails_runs_the_installed_tt_robotics(
+    runner, handoff, uv_bin, model_manager_bin, stale_uv_tool, monkeypatch
+):
+    """e2e-new-2: with TT-Robotics installed and tt's pin moved to a commit that does
+    not build, `tt robotics status` deleted the working install and ended in uv's
+    build traceback, under "Installing TT-Robotics for its first use". The installed
+    one stays and takes the call, with one warning that says why and where the log is;
+    the next call tries the pin again."""
+    stale_uv_tool("tt-robotics")
+    monkeypatch.setenv("FAKE_UV_FAIL", "build")
+    installed = get_paths().tool_bin_dir / "tt-robotics"
+    pin = _spec().golden_version[:7]
+    for attempt in (1, 2):
+        handoff.clear()
+        result = runner.invoke(app, ["robotics", "status"])
+        assert result.exit_code == 0, result.output
+        assert len(_uv_calls(uv_bin)) == attempt
+        assert handoff["argv"] == [str(installed), "status"]
+        text = " ".join(result.output.split())
+        assert f"Updating TT-Robotics 0000000 to {pin}, this tt's pin" in text
+        assert (
+            f"warning: tt-robotics {pin} did not install; the installed 0000000 is "
+            f"unchanged. Running 0000000 for this call; the next one tries {pin} again. "
+            "Full output: "
+        ) in text
+        assert "first use" not in text
+        assert "Traceback" not in text  # uv's words stay in the log
+        assert installed.read_text() == "#!/bin/sh\necho fake tt-robotics\n"
+
+
+def test_a_first_install_whose_build_fails_ends_in_a_failure_card(
+    runner, handoff, uv_bin, model_manager_bin, monkeypatch
+):
+    """Nothing installed to fall back on: the failure is the card, offline too, and
+    it is not called a download --offline forbade."""
+    monkeypatch.setenv("FAKE_UV_FAIL", "build")
+    for flags in ([], ["--offline"]):
+        result = runner.invoke(app, [*flags, "robotics", "status"])
+        assert result.exit_code == ExitCode.TOOL_FAILED, result.output
+        assert "uv (installing tt-robotics) exited with status 1." in result.output
+        assert "Installing TT-Robotics for its first use" in result.output
+        assert "--offline forbids" not in result.output
+        assert "needs the network" not in result.output
+        assert not handoff
 
 
 # -- the environment --------------------------------------------------------------------

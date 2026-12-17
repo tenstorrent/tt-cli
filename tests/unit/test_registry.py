@@ -449,7 +449,7 @@ def test_an_offline_upgrade_uv_cannot_fetch_says_the_installed_version_stays(
     paths = get_paths()
     registry = ToolRegistry(paths, ConfigStore(paths), runner=Runner(sudo_command=""))
     stale_uv_tool("tt-model")  # recorded at 0000000…, the pin has moved on
-    monkeypatch.setenv("FAKE_UV_FAIL", "1")
+    monkeypatch.setenv("FAKE_UV_FAIL", "offline")
     with pytest.raises(TTError) as exc:
         registry.ensure("tt-model", offline=True)
     pin = registry.spec("tt-model").golden_version[:7]
@@ -468,3 +468,36 @@ def test_an_offline_upgrade_uv_cannot_fetch_says_the_installed_version_stays(
         registry.ensure("tt-robotics", offline=True)
     assert exc.value.what == "tt-robotics is not installed here, and --offline forbids downloading it."
     assert exc.value.reason == "tool.offline_not_cached"
+
+
+# -- an upgrade whose build fails ----------------------------------------------------------
+@pytest.mark.fakes_only
+@pytest.mark.parametrize("offline", [False, True])
+def test_a_failed_upgrade_leaves_the_installed_version_and_says_so(
+    isolated_dirs, uv_bin, stale_uv_tool, monkeypatch, offline
+):
+    """e2e-new-2: TT-Robotics' pin moved to a commit that does not build (no web/dist).
+    The failed build deleted the working install while installed.toml still named it,
+    and offline the error read "tt-robotics is not installed here, and --offline
+    forbids downloading it": wrong on both counts. The installed version stays, the
+    record stays true, and the error says what happened."""
+    paths = get_paths()
+    registry = ToolRegistry(paths, ConfigStore(paths), runner=Runner(sudo_command=""))
+    stale_uv_tool("tt-robotics")  # recorded at 0000000…, the pin has moved on
+    monkeypatch.setenv("FAKE_UV_FAIL", "build")
+    with pytest.raises(TTError) as exc:
+        registry.ensure("tt-robotics", offline=offline)
+    pin = registry.spec("tt-robotics").golden_version[:7]
+    err = exc.value
+    assert err.what == f"tt-robotics {pin} did not install; the installed 0000000 is unchanged."
+    assert err.exit_code == ExitCode.TOOL_FAILED
+    assert err.reason == "tool.update_failed"
+    assert "web/dist is missing" in err.why
+    assert err.next_step == err.__cause__.next_step  # where uv's full output is
+    assert err.details["tool"] == "tt-robotics"
+    assert err.details["installed"] == "0" * 40
+    assert registry.state.get("tt-robotics").version == "0" * 40
+    link = paths.tool_bin_dir / "tt-robotics"
+    assert link.read_text() == "#!/bin/sh\necho fake tt-robotics\n"
+    # The installed one still resolves, so the next call can run it.
+    assert registry.resolve("tt-robotics") == link

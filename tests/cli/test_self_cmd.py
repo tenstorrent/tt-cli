@@ -88,6 +88,21 @@ def test_remove_tool_frees_what_tt_installed(runner, installed_robotics, uv_bin)
 
 
 @pytest.mark.fakes_only
+def test_remove_tool_also_removes_what_a_killed_install_set_aside(
+    runner, installed_robotics, uv_bin
+):
+    """An install sets the installed venv aside until the new one is in; a tt killed
+    in between leaves it there, and removing the tool takes it too."""
+    paths = installed_robotics
+    aside = paths.tools_dir / ".tt-robotics.previous"
+    (aside / "bin").mkdir(parents=True)
+    result = runner.invoke(app, ["self", "remove-tool", "tt-robotics"])
+    assert result.exit_code == 0, result.output
+    assert not aside.exists()
+    assert not (paths.tools_dir / "tt-robotics").exists()
+
+
+@pytest.mark.fakes_only
 def test_remove_tool_says_what_stays_in_uvs_own_cache(
     runner, installed_robotics, uv_bin, tmp_path
 ):

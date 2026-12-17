@@ -2,7 +2,14 @@
 """Fake `uv` for tests: records argv, emulates `uv tool install` the way uv lays a
 tool out (an entry point in the tool's venv under UV_TOOL_DIR, linked from
 UV_TOOL_BIN_DIR, and the package's files hardlinked from UV_CACHE_DIR) and
-`uv tool uninstall`. Never touches the network."""
+`uv tool uninstall`. Never touches the network.
+
+FAKE_UV_FAIL makes every call fail: `1` with a line of its own and nothing touched;
+`offline` as uv 0.13 does when --offline keeps it from a git source it has not fetched
+(during resolution, so nothing is touched either); `build` as uv 0.13 does when the
+package at the pin fails to build (TT-Robotics without web/dist): with --force, the
+tool's venv and executables are deleted first, as uv deletes them, then the build
+fails. The last two print uv's own words, captured in tests/fixtures/streams."""
 
 import json
 import os
@@ -15,6 +22,13 @@ import time
 FAKE_PACKAGE_BYTES = 256 * 1024
 
 
+def captured(name: str) -> str:
+    """Real uv output, from tests/fixtures/streams."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    with open(os.path.join(here, "..", "..", "fixtures", "streams", name)) as fh:
+        return fh.read()
+
+
 def record() -> None:
     log = os.environ.get("FAKE_UV_LOG")
     if log:
@@ -25,7 +39,11 @@ def record() -> None:
 def main() -> int:
     record()
     args = sys.argv[1:]
-    if os.environ.get("FAKE_UV_FAIL"):
+    fail = os.environ.get("FAKE_UV_FAIL")
+    if fail == "offline":
+        print(captured("uv_tool_install_offline_git.txt"), end="", file=sys.stderr)
+        return 1
+    if fail and fail != "build":
         print("fake uv: forced failure", file=sys.stderr)
         return 1
     if args[:2] == ["tool", "install"]:
@@ -35,6 +53,16 @@ def main() -> int:
             return 2
         # The executable is named for the package, not its extras: tt-robotics[robot] → tt-robotics.
         name = spec.split(" @ ")[0].split("==")[0].split("[")[0]
+        if fail == "build":
+            tool_dir, bin_dir = os.environ.get("UV_TOOL_DIR"), os.environ.get("UV_TOOL_BIN_DIR")
+            venv = os.path.join(tool_dir or "", name)
+            if "--force" in args and tool_dir and os.path.isdir(venv):
+                shutil.rmtree(venv)
+                link = os.path.join(bin_dir or "", name)
+                if bin_dir and os.path.islink(link):
+                    os.remove(link)
+            print(captured("uv_tool_install_build_failed.txt"), end="", file=sys.stderr)
+            return 1
         bin_dir = os.environ.get("UV_TOOL_BIN_DIR")
         if not bin_dir:
             print("fake uv: UV_TOOL_BIN_DIR not set", file=sys.stderr)
@@ -73,6 +101,10 @@ def main() -> int:
             if os.path.lexists(path):
                 os.remove(path)
             os.symlink(target, path)
+        if tool_dir:
+            # Like uv, which writes the tool's receipt last, once the install is done.
+            with open(os.path.join(tool_dir, name, "uv-receipt.toml"), "w") as fh:
+                fh.write(f'[tool]\nrequirements = [{{ name = "{name}" }}]\n')
         print(f"Installed 1 executable: {name}", file=sys.stderr)
         return 0
     if args[:2] == ["tool", "uninstall"]:

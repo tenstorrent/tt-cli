@@ -32,8 +32,10 @@ from .installers import (
     InstallResult,
     Installer,
     ScriptInstaller,
+    SetAside,
     UvToolInstaller,
     find_uv_bin,
+    uv_tool_dir_name,
 )
 from .manifest import (
     INSTALLER_MANAGED_TOOLS,
@@ -336,6 +338,13 @@ class ToolRegistry:
                     tool=f"uv (removing {name})",
                 )
             self.state.forget(name)
+            # What a tt killed mid-install had set aside: the install lock is held, so
+            # no install is using it.
+            package = self.spec(name).package or name
+            shutil.rmtree(
+                SetAside.kept_path(self.paths.tools_dir / uv_tool_dir_name(package)),
+                ignore_errors=True,
+            )
             cache = self.paths.tool_uv_cache(name)
             try:
                 shutil.rmtree(cache)
@@ -423,19 +432,32 @@ class ToolRegistry:
             try:
                 result = installer.install(spec, offline=offline)
             except TTError as err:
-                # The installer cannot tell an upgrade from a first install. In an
-                # upgrade, the version installed is still there and still works.
-                if err.reason != "tool.offline_not_cached" or not (done and done.path.exists()):
+                # The installer's error reads as a first install's. In an upgrade the
+                # version installed is still there and still works: every installer
+                # keeps it until the new one is in (uv-tool sets its venv aside, the
+                # others install each version beside the last), and the record still
+                # names it. Say so, rather than "not installed here".
+                if not (done and done.path.exists()):
                     raise
+                new, old = short_version(spec.golden_version), short_version(done.version)
+                details = {**err.details, "tool": spec.name, "installed": done.version}
+                if err.reason == "tool.offline_not_cached":
+                    raise TTError(
+                        f"{spec.name} {new} is not in the local cache, and --offline "
+                        f"forbids downloading it; the installed {old} is unchanged.",
+                        why="uv could not install the new version without the network.",
+                        next_step="Run the command once without --offline to update it.",
+                        exit_code=ExitCode.OFFLINE,
+                        reason="tool.offline_update_not_cached",
+                        details=details,
+                    ) from err
                 raise TTError(
-                    f"{spec.name} {short_version(spec.golden_version)} is not in the local "
-                    "cache, and --offline forbids downloading it; the installed "
-                    f"{short_version(done.version)} is unchanged.",
-                    why="uv could not install the new version without the network.",
-                    next_step="Run the command once without --offline to update it.",
-                    exit_code=ExitCode.OFFLINE,
-                    reason="tool.offline_update_not_cached",
-                    details={**err.details, "installed": done.version},
+                    f"{spec.name} {new} did not install; the installed {old} is unchanged.",
+                    why=err.why,
+                    next_step=err.next_step,
+                    exit_code=err.exit_code,
+                    reason="tool.update_failed",
+                    details=details,
                 ) from err
             self.state.record(spec.name, version=result.version, path=result.path)
             return result

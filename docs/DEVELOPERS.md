@@ -58,7 +58,11 @@ pins converge from local caches and the system stack is skipped (tt-installer in
 needs the network).
 A new pin never replaces a tool's venv while a process runs from it (the TT-Robotics
 web app, a training run): `tt update` reports that tool as not updated, and `tt robotics`
-keeps running the installed TT-Robotics until it stops. `tt self remove-tool NAME`
+keeps running the installed TT-Robotics until it stops. Nor does a new pin that fails to
+install (a build that fails, a network that drops, Ctrl-C): the installed version is set
+aside while uv installs and put back if the install does not finish, so `tt update`
+reports the tool as not updated, `tt robotics` runs the installed TT-Robotics with a
+warning, and tt's record keeps naming the version that is there. `tt self remove-tool NAME`
 removes a uv tool tt installed, its venv and its uv cache, unless it is running, and
 says how much space that frees (about 3 GB for TT-Robotics). tt installs it again,
 downloading it, when a command needs it. A tool an older tt installed from uv's shared

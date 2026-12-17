@@ -16,7 +16,9 @@ What tt adds:
   under the registry's per-tool lock, so two first uses install it once, and said
   in one line first, so the wait before the first help is not a silent pause. When
   tt's pin moves while a TT-Robotics runs (the web app, a training run), the call
-  runs the installed one, rather than reinstall it under that process;
+  runs the installed one, rather than reinstall it under that process, and so it does,
+  with a warning, when the update to the new pin fails, which leaves the installed
+  one as it was;
 * tt's own pieces, in the environment (`_env`): the `tt` that is running, tt's
   Hugging Face cache, `TT_ROBOTICS_FRONTEND=tt` so TT-Robotics' hints name `tt
   robotics` commands, and, for a verb that starts or stops models (`_starts_models`),
@@ -50,7 +52,7 @@ from ..cli import handle_tt_errors
 from ..context import AppContext, get_app_context
 from ..errors import ExitCode, TTError
 from ..modelhub.hub import hf_home_dir, hf_token
-from ..tools.registry import env_var_for
+from ..tools.registry import env_var_for, short_version
 
 TOOL = "tt-robotics"
 
@@ -272,6 +274,12 @@ def _stale_install(appctx: AppContext) -> Path | None:
     return done.path if done.version != appctx.registry.spec(TOOL).golden_version else None
 
 
+def _installed_version(appctx: AppContext) -> str:
+    """The TT-Robotics version tt's record names, short."""
+    done = appctx.registry.state.get(TOOL)
+    return short_version(done.version) if done else "?"
+
+
 def _will_install(appctx: AppContext) -> bool:
     """What registry.ensure(TOOL) is about to decide: install, unless an env or config
     override names a binary or TT-Robotics is already installed at its pin."""
@@ -303,8 +311,15 @@ def robotics(ctx: typer.Context) -> None:
 
 def _ensure_tt_robotics(appctx: AppContext, typed: list[str]) -> Path:
     """TT-Robotics at this tt's pin, installed first if need be (said in one line)."""
+    stale = _stale_install(appctx)
+    pin = short_version(appctx.registry.spec(TOOL).golden_version or "")
     if _will_install(appctx):
-        appctx.output.ui.note(FIRST_USE)
+        if stale is None:
+            appctx.output.ui.note(FIRST_USE)
+        else:
+            appctx.output.ui.note(
+                f"Updating TT-Robotics {_installed_version(appctx)} to {pin}, this tt's pin…"
+            )
     # Any TT-Robotics can take the call, so neither of two cases replaces one under a
     # running process: another tt installing it (at its own pin, mid-upgrade) is waited
     # for and its install run; one that runs (the web app, a training run) when this tt
@@ -314,6 +329,16 @@ def _ensure_tt_robotics(appctx: AppContext, typed: list[str]) -> Path:
             TOOL, offline=appctx.offline, reuse_concurrent=True, keep_in_use=True
         )
     except TTError as err:
+        # An update that failed (the new pin's build, the network) left the installed
+        # TT-Robotics as it was, and that one can take the call too.
+        kept = _stale_install(appctx) if err.reason == "tool.update_failed" else None
+        if kept is not None and err.details.get("tool") == TOOL:
+            log = err.details.get("log_path")
+            appctx.output.warn(
+                f"{err.what} Running {_installed_version(appctx)} for this call; the next "
+                f"one tries {pin} again." + (f" Full output: {log}" if log else "")
+            )
+            return kept
         if err.reason != "tool.offline_not_cached" or err.details.get("tool") != TOOL:
             raise
         raise TTError(

@@ -513,8 +513,16 @@ class InstallerBackend:
             if error is not None:
                 failed.append({"tool": item.name, "error": error.what})
                 # Actionable, so never folded — and rendered after the step
-                # collapses, not inside it.
-                self.output.warn(f"{item.name} was not updated: {error.what}")
+                # collapses, not inside it. The warning is all a failed tool gets, so
+                # when the tool itself failed (a build, say) it names the log that
+                # says why; "--offline forbids downloading it" needs no log.
+                log = error.details.get("log_path")
+                if error.exit_code != ExitCode.TOOL_FAILED:
+                    log = None
+                self.output.warn(
+                    f"{item.name} was not updated: {error.what}"
+                    + (f" Full output: {log}" if log else "")
+                )
                 continue
             updated.append(item.name)
             self._after_install(item.name, offline=offline)
