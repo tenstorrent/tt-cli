@@ -15,10 +15,12 @@ What tt adds:
 * the install: TT-Robotics is a lazy uv tool, installed at its pin on first use
   under the registry's per-tool lock, so two first uses install it once, and said
   in one line first, so the wait before the first help is not a silent pause;
-* tt's own pieces, in the environment (`_env`): the tt-model tt pins (TT-Robotics
-  serves stacks with it, and the one on PATH may not be the pinned one), the `tt`
-  that is running, tt's Hugging Face cache and token, and `TT_ROBOTICS_FRONTEND=tt`
-  so TT-Robotics' hints name `tt robotics` commands.
+* tt's own pieces, in the environment (`_env`): the `tt` that is running, tt's
+  Hugging Face cache and token, `TT_ROBOTICS_FRONTEND=tt` so TT-Robotics' hints name
+  `tt robotics` commands, and, for a verb that starts or stops models (`_starts_models`),
+  the tt-model tt pins (TT-Robotics serves stacks with it, and the one on PATH may
+  not be the pinned one). Help, the version and the verbs that only read never need
+  tt-model, so they never install it and never fail for want of it.
 """
 
 from __future__ import annotations
@@ -43,6 +45,21 @@ TOOL = "tt-robotics"
 # torch included (re-measure when the pin moves).
 FIRST_USE = "Installing TT-Robotics for its first use (once per version, about 2 GB on disk)…"
 
+# TT-Robotics' help and version options. Click handles them before anything runs (help
+# at any level, the version at the top), so a call with one needs nothing of tt's.
+HELP_FLAGS = frozenset({"-h", "--help"})
+VERSION_FLAGS = frozenset({"-V", "--version"})
+
+# TT-Robotics' verbs that never start or stop a model, at the pinned release: they read
+# tt's catalog, what runs, logs and served policies, or work on files. TT-Robotics runs
+# tt-model itself only to bring stacks up and down (`serve --stack`, `stop --stack`,
+# `demo`, the web app's buttons, `train --take-chips`), so these never need it. Any verb
+# not named here, one a later TT-Robotics adds included, gets tt-model: a wrong guess
+# costs an install, never a broken command. Re-check when the pin moves.
+READ_ONLY_VERBS = frozenset(
+    {"list", "status", "logs", "spec", "check", "bench", "sim", "dataset", "home"}
+)
+
 
 class Verbatim(TyperCommand):
     """A command that parses nothing: every token after its name is TT-Robotics'.
@@ -63,8 +80,28 @@ def _tt_binary() -> str | None:
     return str(beside) if beside.is_file() else shutil.which("tt")
 
 
-def _env(appctx: AppContext) -> dict[str, str]:
-    """What every forwarded run gets on top of the caller's environment.
+def _before_dashdash(args: list[str]) -> list[str]:
+    """The arguments TT-Robotics' own parser reads: everything before a `--`."""
+    return args[: args.index("--")] if "--" in args else args
+
+
+def _starts_models(args: list[str]) -> bool:
+    """Whether this call may start or stop a model, and so needs tt-model.
+
+    The verb is the first argument that is not an option (TT-Robotics' top level
+    takes only flags). No verb is the first screen; a help or version flag means
+    nothing runs; READ_ONLY_VERBS never start or stop anything."""
+    head = _before_dashdash(args)
+    verb_at = next((i for i, arg in enumerate(head) if not arg.startswith("-")), len(head))
+    if any(arg in HELP_FLAGS for arg in head) or any(
+        arg in VERSION_FLAGS for arg in head[:verb_at]
+    ):
+        return False
+    return verb_at < len(head) and head[verb_at] not in READ_ONLY_VERBS
+
+
+def _env(appctx: AppContext, args: list[str]) -> dict[str, str]:
+    """What a forwarded run gets on top of the caller's environment.
 
     A TT_ROBOTICS_* value or HF_TOKEN the user exported wins. HF_HOME is
     hf_home_dir(), the cache every `tt serve` path uses (it already honours an
@@ -72,7 +109,7 @@ def _env(appctx: AppContext) -> dict[str, str]:
     serves and a model `tt serve` serves share one copy of the weights.
     """
     env: dict[str, str] = {"TT_ROBOTICS_FRONTEND": "tt"}
-    if not os.environ.get("TT_ROBOTICS_TT_MODEL"):
+    if _starts_models(args) and not os.environ.get("TT_ROBOTICS_TT_MODEL"):
         # ensure, not resolve: on a box where tt never installed its tt-model,
         # TT-Robotics would otherwise fall back to whatever tt-model is on PATH.
         env["TT_ROBOTICS_TT_MODEL"] = str(appctx.registry.ensure("tt-model", offline=appctx.offline))
@@ -106,4 +143,4 @@ def robotics(ctx: typer.Context) -> None:
     # Another tt may be installing TT-Robotics (at its own pin, mid-upgrade): run what it
     # installs rather than force a second install over the venv it is about to run.
     binary = appctx.registry.ensure(TOOL, offline=appctx.offline, reuse_concurrent=True)
-    appctx.runner.exec_tty([str(binary), *ctx.args], env=_env(appctx))
+    appctx.runner.exec_tty([str(binary), *ctx.args], env=_env(appctx, ctx.args))

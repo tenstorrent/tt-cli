@@ -226,7 +226,7 @@ def test_tt_robotics_gets_tts_own_pieces(runner, robotics_bin, handoff, tmp_path
     hf_home = Path(os.environ["HF_HOME"])  # isolated per test
     hf_home.mkdir(parents=True, exist_ok=True)
     (hf_home / "token").write_text("hf_from_the_login_store\n")
-    result = runner.invoke(app, ["robotics", "status"])
+    result = runner.invoke(app, ["robotics", "serve", "--stack", "reference"])
     assert result.exit_code == 0, result.output
     env = handoff["env"]
     assert env["TT_ROBOTICS_TT_MODEL"] == os.environ["TT_TOOL_BIN_TT_MODEL"]
@@ -260,6 +260,96 @@ def test_tts_pinned_tt_model_is_installed_rather_than_the_one_on_path(
     (install,) = _uv_calls(uv_bin)
     assert install[2].startswith("tt-model @ git+")
     assert handoff["env"]["TT_ROBOTICS_TT_MODEL"] == str(get_paths().tool_bin_dir / "tt-model")
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--help"],
+        ["-h"],
+        ["--version"],
+        ["-V"],
+        [],
+        ["serve", "--help"],
+        ["demo", "up", "-h"],
+        ["list"],
+        ["status", "--json"],
+        ["spec", "xvla-base-p150"],
+        ["check"],
+        ["bench", "-n", "20"],
+        ["logs", "xvla-base-p150"],
+        ["dataset", "validate", "/data/run1"],
+        ["sim"],
+        ["home"],
+        ["--json"],
+    ],
+    ids=lambda args: " ".join(args) or "first-screen",
+)
+def test_help_and_verbs_that_only_read_never_need_tt_model(
+    runner, robotics_bin, handoff, uv_bin, monkeypatch, args
+):
+    """Nate #13: `tt robotics --help` failed when tt-model could not be installed
+    (offline, no Python 3.10), though TT-Robotics itself was there. Only a verb that
+    starts or stops models needs tt-model; the rest never install it or fail on it."""
+    monkeypatch.delenv("TT_TOOL_BIN_TT_MODEL")
+    monkeypatch.setenv("FAKE_UV_FAIL", "1")  # installing tt-model would fail
+    result = runner.invoke(app, ["robotics", *args])
+    assert result.exit_code == 0, result.output
+    assert handoff["argv"][1:] == args
+    assert not _uv_calls(uv_bin)  # tt-model was neither installed nor tried
+    assert "TT_ROBOTICS_TT_MODEL" not in handoff["env"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["serve", "changh95/xvla-base-p150"],
+        ["serve", "--stack", "reference"],
+        ["stop", "--stack", "reference"],
+        ["demo", "up"],
+        ["ui"],
+        ["train", "g1-walk", "--chips", "2", "--take-chips"],
+        ["finetune", "--dataset", "/data/run1"],
+        ["a-verb-added-later"],
+    ],
+    ids=lambda args: " ".join(args),
+)
+def test_verbs_that_may_start_or_stop_models_get_tts_tt_model(
+    runner, robotics_bin, handoff, args
+):
+    result = runner.invoke(app, ["robotics", *args])
+    assert result.exit_code == 0, result.output
+    assert handoff["env"]["TT_ROBOTICS_TT_MODEL"] == os.environ["TT_TOOL_BIN_TT_MODEL"]
+
+
+def test_a_verb_that_needs_tt_model_fails_when_it_cannot_be_installed(
+    runner, robotics_bin, handoff, uv_bin, monkeypatch
+):
+    monkeypatch.delenv("TT_TOOL_BIN_TT_MODEL")
+    monkeypatch.setenv("FAKE_UV_FAIL", "1")
+    result = runner.invoke(app, ["robotics", "demo", "up"])
+    assert result.exit_code == ExitCode.TOOL_FAILED, result.output
+    assert "tt-model" in result.output
+    assert not handoff  # nothing ran without the tt-model it needs
+
+
+@pytest.mark.parametrize(
+    ("args", "starts"),
+    [
+        ([], False),
+        (["--json"], False),
+        (["--version", "serve"], False),  # the version is printed; serve never runs
+        (["serve", "--version"], True),  # not a serve option: TT-Robotics says so
+        (["serve", "x", "--", "--help"], True),  # after --, --help is serve's argument
+        (["demo", "run", "--", "-h"], True),
+        (["demo", "run", "-h", "--", "x"], False),
+        (["list", "--json"], False),
+        (["--json", "status"], False),
+        (["stop", "xvla-base-p150"], True),
+    ],
+)
+def test_which_calls_start_models(args, starts):
+    assert robotics_cmd._starts_models(args) is starts
 
 
 def test_values_the_user_exported_win_and_install_nothing(
