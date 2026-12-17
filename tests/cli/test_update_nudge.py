@@ -25,6 +25,8 @@ from tenstorrent.config.store import ConfigStore
 from tenstorrent.errors import ExitCode
 from tenstorrent.models.device import SystemSnapshot
 from tenstorrent.selfupdate import check as C
+from tenstorrent.selfupdate import layout as L
+from tenstorrent.selfupdate import status as S
 from tenstorrent.tools.manifest import (
     fetch_latest_golden,
     golden_cache_write,
@@ -64,6 +66,13 @@ def _sysfs(tmp_path, *firmware: str, kmd: str = "2.11.0") -> None:
     module = tmp_path / "sys" / "module" / "tenstorrent"
     module.mkdir(parents=True, exist_ok=True)
     (module / "version").write_text(f"{kmd}\n")
+
+
+def _installed_as(monkeypatch, tmp_path, kind: str) -> None:
+    """How tt itself is installed, which decides whether tt has a row of its own. The
+    suite runs from a checkout on a laptop and from a pip install in CI."""
+    layout = L.InstallLayout(kind, tmp_path, "uv", __version__, "python")
+    monkeypatch.setattr(S, "detect_layout", lambda: layout)
 
 
 @pytest.fixture(autouse=True)
@@ -289,7 +298,8 @@ def test_update_check_fails_when_it_cannot_look(runner, newest, monkeypatch, how
     assert "Could not check for updates." in result.output
 
 
-def test_status_reads_what_is_recorded(runner, behind, newest, tmp_path):
+def test_status_reads_what_is_recorded(runner, behind, newest, tmp_path, monkeypatch):
+    _installed_as(monkeypatch, tmp_path, L.KIND_EDITABLE)
     tools = ToolState(get_paths())
     tools.record("tt-smi", version="6.6.0", path=tmp_path)  # installed by tt, older than 9.9.0
     result = runner.invoke(app, ["status", "--json"])
@@ -301,11 +311,21 @@ def test_status_reads_what_is_recorded(runner, behind, newest, tmp_path):
         "firmware": True,
         "kmd": False,
         "tt-smi": True,
-    }  # tt-flash was never installed by tt, so it has no row
+    }  # no row for tt-flash, which tt never installed, nor for tt in a checkout
     human = runner.invoke(app, ["status"]).output
     assert "Software status" in human and f"Tested set {NEWEST}" in human
     assert "2 components are behind." in human
     assert newest["calls"] == 0 and newest["spawns"] == []
+
+
+def test_tt_has_a_row_where_tt_self_update_applies(runner, behind, terminal, monkeypatch, tmp_path):
+    _installed_as(monkeypatch, tmp_path, L.KIND_UV_TOOL)
+    behind.record(latest="99.0.0", current=__version__)
+    rows = {row["component"]: row for row in _json(runner.invoke(app, ["status", "--json"]))["components"]}
+    assert rows["tt"] == {"component": "tt", "installed": __version__, "available": "99.0.0", "behind": True}
+    terminal += ["", ""]
+    nudge = runner.invoke(app, ["config", "path"]).output
+    assert f"Update available: tt {__version__} → 99.0.0, firmware 19.15.0 → 19.99.0" in nudge
 
 
 def test_status_before_any_check(runner):
