@@ -195,7 +195,7 @@ def test_hub_manifest_reads_the_fetched_file(tmp_path, monkeypatch):
     manifest_path = tmp_path / MANIFEST_NAME
     manifest_path.write_text(json.dumps(manifest))
 
-    def fake_download(repo_id, filename):
+    def fake_download(repo_id, filename, token=None):
         assert (repo_id, filename) == ("ns/untagged", MANIFEST_NAME)
         return str(manifest_path)
 
@@ -204,7 +204,7 @@ def test_hub_manifest_reads_the_fetched_file(tmp_path, monkeypatch):
 
 
 def test_hub_manifest_is_none_on_any_failure(monkeypatch):
-    def boom(repo_id, filename):
+    def boom(repo_id, filename, token=None):
         raise OSError("404")
 
     monkeypatch.setattr("huggingface_hub.hf_hub_download", boom)

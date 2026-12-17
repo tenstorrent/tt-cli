@@ -677,6 +677,8 @@ def _token_cell(source: str | None) -> str:
     """Where HF_TOKEN would come from — never the token itself."""
     if source == "env":
         return "from the shell (HF_TOKEN)"
+    if source == "tt-secrets":
+        return "from tt secrets (`tt model login`)"
     if source == "hf-login":
         return "from the Hugging Face login store"
     return "none [dim](gated models need `hf auth login` or HF_TOKEN)[/dim]"

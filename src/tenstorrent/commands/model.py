@@ -21,6 +21,7 @@ from typing import Callable
 
 import typer
 from rich.table import Table
+from rich.text import Text
 
 from ..backends.device import get_device_backend
 from ..backends.serving import bare_metal
@@ -1822,7 +1823,9 @@ def model_login(
 ) -> None:
     """Log in to the Hugging Face Hub for gated or private bundles and weights.
 
-    Uses Hugging Face's own token store, so `hf auth login` and tt agree.
+    With tt's secrets store set up (`tt secrets init`), the token is checked with the
+    Hub and kept there, encrypted, where every tt pull and serve finds it. Without
+    one, it goes to Hugging Face's own token store, so `hf auth login` and tt agree.
     """
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
@@ -1839,6 +1842,16 @@ def model_login(
             next_step="Drop --offline.",
             exit_code=ExitCode.OFFLINE,
         )
+    if hub.hf_secrets_manager(appctx.config) is not None:
+        account = hub.store_hf_token(appctx.config, token if token is not None else _read_hf_token(appctx))
+        appctx.output.emit(
+            {"stored_in": "tt-secrets", "key": hub.HF_TOKEN_SECRET, "account": account},
+            renderer=lambda d: Text(
+                f"Logged in to Hugging Face{' as ' + d['account'] if d['account'] else ''}. "
+                f"The token is in tt secrets ({d['key']})."
+            ),
+        )
+        return
     broken_store = hub.unparseable_stored_tokens(appctx.config)
     if broken_store is not None:
         raise TTError(
@@ -1855,6 +1868,42 @@ def model_login(
     )
     backend.login(token)
 
+
+
+def _read_hf_token(appctx) -> str:
+    """The token from stdin when piped, else from a hidden prompt: never echoed."""
+    import getpass
+
+    from .secrets_cmd import _stdin_isatty
+
+    if not _stdin_isatty():
+        return sys.stdin.read().strip()
+    with appctx.output.ui.prompting():
+        return getpass.getpass("Hugging Face token (input hidden): ", stream=sys.stderr).strip()
+
+
+@model_app.command("logout")
+@handle_tt_errors
+def model_logout(
+    ctx: typer.Context,
+    json_mode: JsonFlag = False,
+    quiet: QuietFlag = False,
+    verbose: VerboseFlag = False,
+    no_color: NoColorFlag = False,
+) -> None:
+    """Remove the Hugging Face token `tt model login` kept in tt's secrets store."""
+    appctx = get_app_context(ctx)
+    appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
+    removed = hub.remove_hf_token(appctx.config)
+    appctx.output.emit(
+        {"removed": removed, "key": hub.HF_TOKEN_SECRET},
+        renderer=lambda d: Text(
+            f"Removed the Hugging Face token from tt secrets ({d['key']})."
+            if d["removed"]
+            else "tt secrets holds no Hugging Face token. A token in Hugging Face's own "
+            "store is removed with `hf auth logout`."
+        ),
+    )
 
 def _catalog_listing(appctx, name: str, *, listed: bool, yes: bool) -> None:
     verb = "publish" if listed else "unpublish"
