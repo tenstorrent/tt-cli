@@ -368,6 +368,20 @@ def test_offline_without_tt_robotics_is_tts_short_offline_error(
     assert not handoff
 
 
+def test_offline_runs_an_installed_tt_robotics_at_another_pin(
+    runner, handoff, uv_bin, model_manager_bin, stale_uv_tool
+):
+    """Offline after a pin change, the installed TT-Robotics takes the call rather
+    than an install that cannot reach the network (and a "not installed" error)."""
+    stale_uv_tool("tt-robotics")
+    result = runner.invoke(app, ["--offline", "robotics", "status"])
+    assert result.exit_code == 0, result.output
+    assert handoff["argv"] == [str(get_paths().tool_bin_dir / "tt-robotics"), "status"]
+    assert "Offline: running the installed TT-Robotics" in result.output
+    assert "first use" not in result.output
+    assert not _uv_calls(uv_bin)
+
+
 def test_offline_asks_uv_to_install_offline(runner, handoff, uv_bin, model_manager_bin):
     result = runner.invoke(app, ["--offline", "robotics", "list"])
     assert result.exit_code == 0, result.output

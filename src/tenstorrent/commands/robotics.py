@@ -259,17 +259,29 @@ def _forward_flags(appctx: AppContext, args: list[str]) -> tuple[list[str], dict
     return args, env
 
 
+def _overridden(appctx: AppContext) -> bool:
+    """An env or config override names the TT-Robotics binary: tt installs nothing."""
+    return bool(os.environ.get(env_var_for(TOOL)) or appctx.config.get(f"tools.override.{TOOL}"))
+
+
+def _stale_install(appctx: AppContext) -> Path | None:
+    """The TT-Robotics tt installed at another pin than this tt's, if that is so."""
+    done = appctx.registry.state.get(TOOL)
+    if _overridden(appctx) or not (done and done.path.exists()):
+        return None
+    return done.path if done.version != appctx.registry.spec(TOOL).golden_version else None
+
+
 def _will_install(appctx: AppContext) -> bool:
     """What registry.ensure(TOOL) is about to decide: install, unless an env or config
     override names a binary or TT-Robotics is already installed at its pin."""
-    registry = appctx.registry
-    if os.environ.get(env_var_for(TOOL)) or appctx.config.get(f"tools.override.{TOOL}"):
+    if _overridden(appctx):
         return False
-    done = registry.state.get(TOOL)
+    done = appctx.registry.state.get(TOOL)
     if not (done and done.path.exists()):
         return True
     # A stale TT-Robotics that is running is kept (ensure's keep_in_use), not replaced.
-    return done.version != registry.spec(TOOL).golden_version and not registry.processes_using(TOOL)
+    return _stale_install(appctx) is not None and not appctx.registry.processes_using(TOOL)
 
 
 @handle_tt_errors
@@ -277,6 +289,20 @@ def robotics(ctx: typer.Context) -> None:
     """Robot policies on Tenstorrent: serve, check, bench, train, simulate (TT-Robotics)."""
     appctx = get_app_context(ctx)
     args, flag_env = _forward_flags(appctx, ctx.args)
+    binary = _stale_install(appctx) if appctx.offline else None
+    if binary is not None:
+        # Any TT-Robotics can take the call; the new pin can wait for the network.
+        appctx.output.ui.note(
+            "Offline: running the installed TT-Robotics; updating it to this tt's pin "
+            "needs the network once."
+        )
+    else:
+        binary = _ensure_tt_robotics(appctx, ctx.args)
+    appctx.runner.exec_tty([str(binary), *args], env={**_env(appctx, args), **flag_env})
+
+
+def _ensure_tt_robotics(appctx: AppContext, typed: list[str]) -> Path:
+    """TT-Robotics at this tt's pin, installed first if need be (said in one line)."""
     if _will_install(appctx):
         appctx.output.ui.note(FIRST_USE)
     # Any TT-Robotics can take the call, so neither of two cases replaces one under a
@@ -284,7 +310,7 @@ def robotics(ctx: typer.Context) -> None:
     # for and its install run; one that runs (the web app, a training run) when this tt
     # pins another version is kept, and the new pin installs after it stops.
     try:
-        binary = appctx.registry.ensure(
+        return appctx.registry.ensure(
             TOOL, offline=appctx.offline, reuse_concurrent=True, keep_in_use=True
         )
     except TTError as err:
@@ -293,10 +319,9 @@ def robotics(ctx: typer.Context) -> None:
         raise TTError(
             "TT-Robotics is not installed yet, and installing it needs the network once.",
             why="--offline is set, and no copy of it is cached on this machine.",
-            next_step=f"Run {shlex.join(['tt', 'robotics', *ctx.args])} once without "
+            next_step=f"Run {shlex.join(['tt', 'robotics', *typed])} once without "
             "--offline (about 3 GB); later runs work offline.",
             exit_code=ExitCode.OFFLINE,
             reason="robotics.offline_not_installed",
             details=err.details,
         ) from err
-    appctx.runner.exec_tty([str(binary), *args], env={**_env(appctx, args), **flag_env})
