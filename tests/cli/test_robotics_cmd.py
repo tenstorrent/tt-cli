@@ -237,6 +237,49 @@ def test_tt_robotics_gets_tts_own_pieces(runner, robotics_bin, handoff, tmp_path
     assert env["HF_TOKEN"] == "hf_from_the_login_store"
 
 
+@pytest.mark.parametrize(
+    "args",
+    [["--help"], ["--version"], ["serve", "--help"], [], ["list"], ["status", "--json"], ["check"]],
+    ids=lambda args: " ".join(args) or "first-screen",
+)
+def test_the_token_from_the_login_store_goes_only_to_calls_that_start_models(
+    runner, robotics_bin, handoff, args
+):
+    """#177 / Nate #16: the token was put in the child's environment on every call,
+    `--help` included. Only a call that may start models (whose containers tt-model
+    starts with the token from its own environment) is given it."""
+    hf_home = Path(os.environ["HF_HOME"])
+    hf_home.mkdir(parents=True, exist_ok=True)
+    (hf_home / "token").write_text("hf_from_the_login_store\n")
+    result = runner.invoke(app, ["robotics", *args])
+    assert result.exit_code == 0, result.output
+    assert "HF_TOKEN" not in handoff["env"]
+    assert handoff["env"]["HF_HOME"] == str(hf_home)  # where huggingface_hub finds this one
+
+    handoff.clear()
+    result = runner.invoke(app, ["robotics", "demo", "up"])
+    assert result.exit_code == 0, result.output
+    assert handoff["env"]["HF_TOKEN"] == "hf_from_the_login_store"
+
+
+def test_the_token_tt_model_login_keeps_in_tt_secrets_goes_to_calls_that_start_models(
+    runner, robotics_bin, handoff, monkeypatch
+):
+    """#174 keeps the token in tt secrets, which huggingface_hub does not read: a stack
+    call is given it, and a read-only call still is not."""
+    monkeypatch.setattr(
+        "tenstorrent.modelhub.hub.stored_hf_token", lambda config: "hf_from_tt_secrets"
+    )
+    result = runner.invoke(app, ["robotics", "serve", "--stack", "reference"])
+    assert result.exit_code == 0, result.output
+    assert handoff["env"]["HF_TOKEN"] == "hf_from_tt_secrets"
+
+    handoff.clear()
+    result = runner.invoke(app, ["robotics", "list"])
+    assert result.exit_code == 0, result.output
+    assert "HF_TOKEN" not in handoff["env"]
+
+
 def test_hf_home_is_the_cache_tt_serve_uses(runner, robotics_bin, handoff, tmp_path, monkeypatch):
     """A stack TT-Robotics serves and a model `tt serve` serves share one copy of the
     weights: tt's configured cache wins over an exported HF_HOME, as for tt-model."""

@@ -16,11 +16,12 @@ What tt adds:
   under the registry's per-tool lock, so two first uses install it once, and said
   in one line first, so the wait before the first help is not a silent pause;
 * tt's own pieces, in the environment (`_env`): the `tt` that is running, tt's
-  Hugging Face cache and token, `TT_ROBOTICS_FRONTEND=tt` so TT-Robotics' hints name
-  `tt robotics` commands, and, for a verb that starts or stops models (`_starts_models`),
+  Hugging Face cache, `TT_ROBOTICS_FRONTEND=tt` so TT-Robotics' hints name `tt
+  robotics` commands, and, for a verb that starts or stops models (`_starts_models`),
   the tt-model tt pins (TT-Robotics serves stacks with it, and the one on PATH may
-  not be the pinned one). Help, the version and the verbs that only read never need
-  tt-model, so they never install it and never fail for want of it.
+  not be the pinned one) and the Hugging Face token. Help, the version and the verbs
+  that only read need neither: they never install tt-model, never fail for want of
+  it, and never see the token.
 """
 
 from __future__ import annotations
@@ -107,16 +108,26 @@ def _env(appctx: AppContext, args: list[str]) -> dict[str, str]:
     hf_home_dir(), the cache every `tt serve` path uses (it already honours an
     exported HF_HOME unless tt's config names another), so a stack TT-Robotics
     serves and a model `tt serve` serves share one copy of the weights.
+
+    The Hugging Face token goes only where it is used. A model TT-Robotics serves
+    through `tt serve` gets it from that tt; the containers tt-model starts for a
+    stack get it only from tt-model's own environment, so a call that may start
+    models is given the token hf_token() finds: tt secrets, where `tt model login`
+    keeps it, else `hf auth login`'s file. Help, the version and the read-only verbs
+    never see it. None of them calls the Hub, and a tt they run reads tt secrets
+    itself; huggingface_hub does not, so a verb that came to download from the Hub
+    would have to be given the token too.
     """
     env: dict[str, str] = {"TT_ROBOTICS_FRONTEND": "tt"}
-    if _starts_models(args) and not os.environ.get("TT_ROBOTICS_TT_MODEL"):
+    starts_models = _starts_models(args)
+    if starts_models and not os.environ.get("TT_ROBOTICS_TT_MODEL"):
         # ensure, not resolve: on a box where tt never installed its tt-model,
         # TT-Robotics would otherwise fall back to whatever tt-model is on PATH.
         env["TT_ROBOTICS_TT_MODEL"] = str(appctx.registry.ensure("tt-model", offline=appctx.offline))
     tt = _tt_binary()
     if tt:
         env["TT_ROBOTICS_TT"] = tt
-    token = hf_token(appctx.config)
+    token = hf_token(appctx.config) if starts_models else None
     if token:
         env["HF_TOKEN"] = token[0]
     env = {key: value for key, value in env.items() if not os.environ.get(key)}
