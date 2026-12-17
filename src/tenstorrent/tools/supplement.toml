@@ -100,7 +100,7 @@ lazy = true
 kind = "uv-tool"
 package = "tt-deep-research"
 repo = "https://github.com/rnabeelTT/tt-deep-research"  # moves to the tenstorrent org before the flag graduates
-golden_version = "2ff5fce7fbac5d3a66607f3eb34cf9513a147343"
+golden_version = "99a93a810d5e161f6047a6a51011074039f3a1a7"
 bin = "ttdr"
 python = "3.12"
 # Only users who launch it need it.

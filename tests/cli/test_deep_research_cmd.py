@@ -198,7 +198,7 @@ def _answer(monkeypatch, text: str) -> list[dict]:
 def test_deep_research_offers_its_recipes_on_a_free_board(runner, deep_research, monkeypatch):
     deep_research()
     deep_research.answering = False
-    asked = _answer(monkeypatch, "5")  # in ttdr's order: 5 is ornith-35b
+    asked = _answer(monkeypatch, "6")  # in ttdr's order: 6 is ornith-35b
     result = runner.invoke(app, ["deep-research", "start"])
     assert result.exit_code == 0, result.output
     assert asked == [{"question": "Start which recipe", "default": "1"}]  # 1 is default
@@ -299,7 +299,7 @@ def test_deep_research_lists_its_recipes(runner, deep_research):
     rows = json.loads(result.stdout)
     assert [r["recipe"] for r in rows] == [
         "cohost-qwen38-27b-dflash", "cohost-inkling-2-mini", "cohost-ornith-35b",
-        "inkling-2-mini-split", "ornith-35b", "web-search-tavily",
+        "cohost-qwen4-35b-regen", "inkling-2-mini-split", "ornith-35b", "web-search-tavily",
     ]
     assert set(rows[0]) == {"recipe", "default", "serves", "about"}
     assert deep_research.calls() == []
