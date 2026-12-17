@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import re
 import shlex
-import shutil
 import sys
 from enum import Enum
 
@@ -113,9 +112,9 @@ def serve(
     ctx: typer.Context,
     model: str = typer.Argument(
         None,
-        help="Catalog model name (Llama-3.1-8B-Instruct) or a tt-model bundle id "
-        "(namespace/name). Omit it with --inference-server/--studio/"
-        "--model-manager to pick from a list.",
+        help="Catalog model name (Llama-3.1-8B-Instruct), a tt-model bundle id "
+        "(namespace/name), or the path of a local package's tt_kernel_manifest.json. "
+        "Omit it with --inference-server/--studio/--model-manager to pick from a list.",
         autocompletion=complete_model,
     ),
     inference_server: bool = typer.Option(
@@ -308,9 +307,7 @@ def serve(
     ui = appctx.output.ui
     ui.register_phases(PHASES)
     with ui.phase("Checks"):
-        with ui.step("Container runtime") as step:
-            server.preflight(entry, workflow=workflow.value)
-            step.detail("docker" if shutil.which("docker") else "podman")
+        server.preflight(entry, workflow=workflow.value)
     with ui.phase("Prepare"):
         launch = server.prepare(
             entry,
@@ -580,6 +577,8 @@ def _plan_renderer(plan: dict) -> Group:
                 if plan["port"]
                 else f"{bundle['port'] or '—'}  [dim](from the bundle)[/dim]",
             )
+            if bundle.get("members"):
+                table.add_row("members", _members_cell(bundle, plan["port"] or bundle["port"]))
         elif bundle is None:
             table.add_row(
                 "configuration",
@@ -664,10 +663,22 @@ def _plan_renderer(plan: dict) -> Group:
     return Group(table, Text("\ncommand:", style="bold"), command)
 
 
+def _members_cell(bundle: dict, port: int | None) -> str:
+    """A cohost group's members and status endpoint, at real ports when the
+    serve port is known, else as offsets from it."""
+    def at(offset: int) -> str:
+        return str(port + offset) if port else f"+{offset}"
+
+    members = ", ".join(f"{m['name']} {at(m['port_offset'])}" for m in bundle["members"])
+    return f"{members} · status {at(bundle['status_offset'])}"
+
+
 def _token_cell(source: str | None) -> str:
     """Where HF_TOKEN would come from — never the token itself."""
     if source == "env":
         return "from the shell (HF_TOKEN)"
+    if source == "tt-secrets":
+        return "from tt secrets (`tt model login`)"
     if source == "hf-login":
         return "from the Hugging Face login store"
     return "none [dim](gated models need `hf auth login` or HF_TOKEN)[/dim]"
@@ -745,8 +756,10 @@ def _serve_with_tt_model_manager(
     yes: bool = False,
 ) -> None:
     """Fallback path: a name the released spec does not know. Only Hub-style bundle
-    ids route here — anything else is a catalog typo and gets the catalog's error."""
-    if not looks_like_bundle_id(model):
+    ids and local package manifests route here — anything else is a catalog typo
+    and gets the catalog's error."""
+    local = bundles.is_manifest_path(model)
+    if not (local or looks_like_bundle_id(model)):
         raise unknown_model_error(model, catalog_origin)
     backend = ModelManagerBackend(
         appctx.registry, appctx.runner, appctx.config, appctx.output
@@ -756,9 +769,12 @@ def _serve_with_tt_model_manager(
     if device is not None:
         appctx.output.warn(
             "--device is a tt-inference-server option; tt-model detects the machine "
-            "itself (override with its own --arch)."
+            "itself (override with its own --arch). To serve on one chip, pass "
+            "tt-model's --device-id N."
         )
-    verified = _check_verified(appctx, model)
+    # The author's own build: no catalog row can vouch for it, so there is
+    # nothing to warn about or confirm.
+    verified = local or _check_verified(appctx, model)
     if dry_run:
         plan = backend.plan(
             model, offline=offline, port=port, serve_flags=serve_flags, extra_args=extra_args
@@ -768,7 +784,9 @@ def _serve_with_tt_model_manager(
     if not verified and "--print" not in (serve_flags or []):
         _confirm_unverified(appctx, model, yes=yes)
     ui = appctx.output.ui
-    if verified:
+    if local:
+        ui.note(f"Serving the local package {model} through tt-model")
+    elif verified:
         ui.note(f"{model} is in the community catalog — serving it with tt-model")
     else:
         origin = f" ({catalog_origin})" if appctx.output.verbose else ""
