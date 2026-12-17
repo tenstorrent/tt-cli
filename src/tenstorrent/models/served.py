@@ -44,3 +44,4 @@ class ServedModel:
     served_id: str | None  # the id GET /v1/models reports, once healthy
     devices: list[int] | None = None  # /dev/tenstorrent ids a running container holds
     pid: int | None = None  # a bare-metal bundle server's process; None for containers
+    pipeline_tag: str | None = None  # a tt-model bundle's declared task, from its manifest

@@ -530,3 +530,30 @@ def test_is_thin_asks_the_hub_only_for_an_unpulled_bundle(isolated_dirs, monkeyp
     assert not bundles.is_thin("ns/box")
     assert not bundles.is_thin("ns/unknown")  # unknown keeps the container path
     assert not bundles.is_thin("ns/thin", offline=True)
+
+
+def test_pipeline_tag_of_reads_the_declared_card_only():
+    assert bundles.pipeline_tag_of({"deps": {"kind": "tt-dit-server", "card": {"pipeline_tag": "text-to-image"}}}) == "text-to-image"
+    assert bundles.pipeline_tag_of({"container": {"kind": "vllm-plugin", "card": {"pipeline_tag": " text-generation "}}}) == "text-generation"
+    # No card, an empty one, or no manifest: not declared — no guess from the kind.
+    assert bundles.pipeline_tag_of({"deps": {"kind": "vllm"}}) is None
+    assert bundles.pipeline_tag_of({"container": {"card": {"pipeline_tag": ""}}}) is None
+    assert bundles.pipeline_tag_of(None) is None
+
+
+def test_local_bundles_carry_the_installed_manifests_task(tmp_path, curated_catalog, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    curated_catalog()
+    install = tmp_path / "moss"
+    install.mkdir()
+    (install / "tt_kernel_manifest.json").write_text(json.dumps(
+        {"schema_version": "6", "deps": {"kind": "tt-dit-server", "card": {"pipeline_tag": "text-to-image"}}}
+    ))
+    (tmp_path / "tt-model").mkdir()
+    (tmp_path / "tt-model" / "installed.json").write_text(json.dumps({
+        "me/moss": {"repo_id": "me/moss", "self_contained": True, "install_dir": str(install)},
+        "me/old": {"repo_id": "me/old"},
+    }))
+    assert {b.name: b.pipeline_tag for b in bundles.local_bundles()} == {"me/moss": "text-to-image", "me/old": None}
+    assert bundles.installed_pipeline_tag("ME/moss") == "text-to-image"
+    assert bundles.installed_pipeline_tag("me/absent") is None
