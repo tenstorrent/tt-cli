@@ -78,6 +78,7 @@ surprised: without a TTY it only prints the notice, `--yes` or not.
 Turn the check off with `tt config set update.check false`, per run with
 `TT_NO_UPDATE_CHECK=1`; `--offline` and CI skip it as well. `TT_UPDATE_CHECK_URL` points it
 at a mirror (a URL or a local file with PyPI's project JSON shape).
+`tt config set update.interval weekly` makes the check, and the notice, weekly.
 
 ### Release channels
 
@@ -102,6 +103,44 @@ with `uv run tt` while you work on it, or flip it in a release to graduate the f
 with a one-line change. A graduated feature should not stay in the registry: move its
 registration into `cli._register_commands()` and delete the entry, so the registry
 only ever holds work in progress.
+
+### Update nudge (beta channel)
+
+On the stable channel `tt update` installs the golden set the `tt` release pins, and
+the daily check only looks for a newer `tt`. On the beta channel
+(`tt self update --channel beta`) the `update-nudge` feature goes further:
+
+- The daily check also downloads tt-sw-manifest's newest `golden.json` (one GET to
+  GitHub that says nothing about the machine) and compares it with what is installed:
+  `tt`, the firmware on each chip, the kernel driver, and the tools `tt` installed.
+- When something is behind, the next command in a terminal ends with one line
+  (`Update available: firmware 19.15.0 → 19.17.1, ...`) and `Update now? [y/N]`. `y`
+  runs `tt update`, which shows its plan and asks again before it changes anything.
+  The first `n` is followed once by `How often should tt remind you?`
+  (`daily`, `weekly`, `never`). No answer in 30 seconds is a no. Without a terminal
+  on both ends there is no question, and under `--json`, `--quiet`, `--offline` or
+  CI there is no line either.
+- `tt update` looks for the newest set itself and installs it: the tools at its
+  versions, and the system stack through the same pinned `install.sh`, with one
+  version option per component (`--fw-version`, `--kmd-version`, ...). A set is used
+  only if it is newer than the pinned one, was validated with an installer no newer
+  than the pinned one, and holds plain version numbers; otherwise `tt` stays on the
+  pinned set and says a newer `tt` is needed. On a terminal `tt update` always asks
+  `Continue with tt update?` once; `--yes` skips it.
+- `tt update --check` looks now and reports without changing anything. `tt status`
+  prints the same table from what the last check recorded, with no network. Both
+  take `--json` (`behind`, `tested_set`, `checked_at`, `reminders`, `components`).
+  `tt update --json` gains `tested_set` and `components`; nothing else moves.
+
+| Setting | Effect |
+|---|---|
+| `update.interval` | `daily` (default) or `weekly`: how often `tt` looks, and how often it reminds |
+| `update.check false` | No background check and no reminder. `tt update` still installs the newest set |
+| `TT_NO_UPDATE_CHECK=1` | The above, and `tt update` stays on the pinned set. Set this where another program drives `tt update` and expects the release's own pins |
+| `TT_GOLDEN_PATH` | As before: that file is the golden set, and nothing is fetched |
+
+The newest set is trusted over HTTPS from GitHub; only the pinned one is checked
+against a sha256 that ships in the release.
 
 # Model catalog
 
@@ -177,7 +216,7 @@ weights alone do not make a model servable.
 | `TT_SERVE_READY_TIMEOUT` | How long `tt serve` waits for a catalog model's server to answer, in seconds (default 3600). A cold boot compiles kernels and can take most of an hour |
 | `SERVICE_PORT` | Default host port for `tt serve` on the tt-inference-server path when `--port` is not given (tt's own default is 20000) |
 | `TT_TOOL_BIN_CLAUDE` / `TT_AGENT_MARKETPLACE` | How `tt agent` finds Claude Code, and where it registers the plugin marketplace from (GitHub `owner/repo`, git URL, or a local checkout path; default `tenstorrent/skills`, also `tt config set agent.marketplace_source …`) |
-| `TT_NO_UPDATE_CHECK` | Skip the daily "newer tt available?" lookup for this run (`tt config set update.check false` to turn it off for good) |
+| `TT_NO_UPDATE_CHECK` | Skip the daily "newer tt available?" lookup for this run (`tt config set update.check false` to turn it off for good). On the beta channel it also keeps `tt update` on the pinned golden set |
 | `TT_UPDATE_CHECK_URL` | Where that lookup reads PyPI-shaped project JSON from (URL or local file; default `https://pypi.org/pypi/tenstorrent/json`) |
 | `HF_TOKEN` | Hugging Face token handed to tt-inference-server, which requires one for every containerized serve. Falls back to the token `hf auth login` stores; `tt serve` refuses up front when neither exists |
 | `HF_HOME` | Weights cache root when `paths.hf_model_cache_directory` is unset; exported to tt-model and passed to tt-inference-server so every tool shares one cache |

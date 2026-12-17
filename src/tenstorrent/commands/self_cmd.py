@@ -230,6 +230,7 @@ def check_update(
 ) -> None:
     """Refresh the cached "newest tt release" lookup and print it. Normally launched
     detached by `tt` itself once a day; run it by hand to see what the check found."""
+    from .. import features
     from ..channel import current_channel
     from ..selfupdate.check import run_check
 
@@ -238,6 +239,14 @@ def check_update(
     # skip_if_busy: several commands finishing during one slow lookup may each have
     # spawned a check; the flock lets exactly one of them do the work.
     result = run_check(appctx.paths, channel=current_channel(appctx.config), skip_if_busy=True)
+    if not result.busy and features.enabled("update-nudge"):
+        # Beta channel: the same check also fetches the newest tested set and records
+        # whether anything is behind, which is what the after-command nudge reads.
+        from ..selfupdate import status
+
+        problem = status.refresh(appctx, offline=appctx.offline)
+        if problem:
+            appctx.output.debug(f"update check: tested set not refreshed: {problem}")
     appctx.output.emit(
         {
             "current": result.current,

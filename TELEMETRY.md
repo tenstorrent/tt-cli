@@ -165,6 +165,10 @@ version in the User-Agent and nothing else, is never correlated with telemetry, 
 its own switches: `tt config set update.check false`, `TT_NO_UPDATE_CHECK=1`,
 `--offline`. Opting out of telemetry does not turn it off, and vice versa.
 
+On the beta channel the same check also downloads tt-sw-manifest's newest
+`golden.json` from GitHub, to tell you when firmware, the driver or a tool is behind.
+That request sends nothing about `tt` or the machine, and the same switches turn it off.
+
 ## How delivery works
 
 **No command ever waits on the network.** By default (`flush_mode = "async"`) each event

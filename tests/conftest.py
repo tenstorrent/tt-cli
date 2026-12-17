@@ -31,6 +31,13 @@ from types import SimpleNamespace
 import pytest
 from typer.testing import CliRunner
 
+from tenstorrent import features
+from tenstorrent.channel import Channel
+
+# The suite runs on the beta channel, so beta features are mounted and tested.
+# test_features checks that the stable channel hides them, in fresh processes.
+features.startup_channel = lambda: Channel.BETA
+
 from tenstorrent.backends.serving import boot as serving_boot
 from tenstorrent.backends.serving.bare_metal import SERVE_PID_FILE
 from tenstorrent.telemetry.env import CI_ENV_VARS
@@ -237,6 +244,8 @@ def isolated_dirs(request, tmp_path, monkeypatch):
         # tt serve places models on the chips under /dev/tenstorrent; the fake
         # suite must not see the developer's own board.
         monkeypatch.setenv("TT_DEVICE_ROOT", str(tmp_path / "dev-tenstorrent"))
+        # ... nor its driver and firmware versions, which `tt status` reads from sysfs.
+        monkeypatch.setenv("TT_SYSFS_ROOT", str(tmp_path / "sys"))
         monkeypatch.setenv("TT_GOLDEN_PATH", str(FAKES_DIR / "data" / "golden.json"))
         # Redirect HOME too: tt reports on paths install.sh hardcodes under
         # ~/.local/lib, so without this the suite would describe the developer's own
@@ -301,6 +310,12 @@ def isolated_dirs(request, tmp_path, monkeypatch):
             "TT_TOOL_BIN_TT_INSTALLER", str(tmp_path / "no-installer-fixture-requested")
         )
     return tmp_path
+
+
+@pytest.fixture
+def stable_channel(monkeypatch):
+    """Run a test as the stable channel does: beta features off."""
+    monkeypatch.setattr(features, "startup_channel", lambda: Channel.STABLE)
 
 
 @pytest.fixture
