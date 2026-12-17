@@ -177,6 +177,11 @@ class Checklist:
         self._rows.append(_Row(text, mark=GLYPH_SKIP, style="muted", elapsed=0.0, is_note=True))
         self._emit(self._rows[-1])
 
+    def aside(self, text: str) -> None:
+        """A note about the step still running, printed above it: the step
+        stays active and keeps its clock (a note() would settle it as done)."""
+        self._emit(_Row(text, mark=GLYPH_SKIP, style="muted", elapsed=0.0, is_note=True))
+
     # -- internals --------------------------------------------------------------------
     def _reach(self, label: str) -> None:
         if label in self._pending:

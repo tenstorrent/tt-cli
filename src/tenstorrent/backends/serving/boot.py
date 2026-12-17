@@ -71,6 +71,10 @@ _WEIGH_INTERVAL_S = 1.5
 #: while it is mid-write would break its pipe for no reason.
 _EXIT_GRACE_S = 20.0
 READY_ROW = "endpoint answering"
+#: How long a boot may go without a new log line before tt says so. A device
+#: that will not open, or a loader spinning one core, looks exactly like a slow
+#: step otherwise, and the endpoint stays the only judge of ready either way.
+STALL_S = 180.0
 #: How a `docker logs --follow` that a Ctrl-C reached ends: 130 from a docker
 #: CLI that handles SIGINT itself (29.x does), -SIGINT from one killed by it.
 _INTERRUPTED_EXITS = (128 + signal.SIGINT, -signal.SIGINT)
@@ -376,6 +380,9 @@ def watch_detached_serve(
     serving = fatal = False
     next_probe = next_weigh = 0.0
     weighed = 0  # bytes of the server's own weights download seen so far
+    # When the server last wrote a line, its last one, and whether this quiet
+    # stretch has been called out.
+    heard, last, stalled = started, None, False
 
     def fetching() -> bool:
         phase = engine.current
@@ -386,10 +393,13 @@ def watch_detached_serve(
         view.begin(prepare.label, placeholder=True)
 
         def read() -> bool:
-            nonlocal serving, fatal, weighed
+            nonlocal serving, fatal, weighed, heard, last, stalled
             chunk = log.read(_CHUNK * _MAX_CHUNKS_PER_PASS)
             for line in lines.feed(chunk):
                 output.raw(line)
+                heard, stalled = time.monotonic(), False
+                if line.strip():
+                    last = line
                 prepared = prepare.feed(line)
                 was_fetching = fetching()
                 booted = engine.feed(line)
@@ -440,6 +450,13 @@ def watch_detached_serve(
                     _apply(view, engine.finish() if serving else prepare.finish())
                     view.instant(READY_ROW)
                     return BootResult(True, base_url, None, raw_log, now - started)
+            if not stalled and now - heard >= STALL_S:
+                stalled = True
+                phase = engine.current if serving else None
+                for line in stall_hint(
+                    model_name, phase.key if phase else None, last, now - heard
+                ):
+                    view.aside(line)
             if now >= deadline:
                 raise fail(exited=False)
 
@@ -489,6 +506,7 @@ def watch_serve(
             view, prepare, trackers, engines, keep,
             proc=proc, port=port, runner=runner, runtime=runtime, deadline=deadline,
             weights=WeightsProgress(weights_cache, token=hf_token) if weights_cache else None,
+            model_name=model_name,
         )
         if outcome == "failed" and _adopt_already_running(runner, runtime, prepare):
             outcome = "already"
@@ -602,6 +620,7 @@ def _watch(
     deadline: float,
     weights: WeightsProgress | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    model_name: str = "<model>",
 ) -> str:
     """Drain the backend and the container's log together until one settles it.
 
@@ -620,6 +639,9 @@ def _watch(
         # The container's labels, read once it exists: they say which test of
         # readiness applies (readiness.py), so nothing is probed before them.
         "labels": None,
+        # When the container last wrote a line, its last one, and whether this
+        # quiet stretch has been called out (notice_a_stall).
+        "heard": 0.0, "last": None, "stalled": False,
     }
 
     def pump_backend(chunk: bytes) -> None:
@@ -671,6 +693,7 @@ def _watch(
             state["gone"] = True
             return
         state["logs"] = logs
+        state["heard"] = time.monotonic()
         selector.register(logs.stdout, selectors.EVENT_READ)
 
     def read_logs(stream) -> None:
@@ -699,6 +722,9 @@ def _watch(
                 return
             for line in tail.feed(chunk):
                 keep(line)
+                state["heard"], state["stalled"] = time.monotonic(), False
+                if line.strip():
+                    state["last"] = line
                 _apply(view, trackers["container"].feed(line))
                 if _FATAL_RE.search(line):
                     state["fatal"] = True
@@ -759,6 +785,23 @@ def _watch(
         if size.isdigit() and int(size):
             view.detail(fmt_bytes(int(size)))
 
+    def notice_a_stall() -> None:
+        """Say so, once per quiet stretch, when the container has written
+        nothing for STALL_S: its last line, and what usually causes that."""
+        tracker = trackers.get("container")
+        if state["logs"] is None or tracker is None or state["stalled"]:
+            return
+        quiet = time.monotonic() - float(state["heard"])
+        if quiet < STALL_S:
+            return
+        state["stalled"] = True
+        phase = tracker.current
+        held = _held_chips(runner, runtime, str(prepare.container))[1]
+        for line in stall_hint(
+            model_name, phase.key if phase else None, state["last"], quiet, held=held
+        ):
+            view.aside(line)
+
     def drain() -> None:
         """Read out everything the backend said on its way out, before judging
         it. Deciding first and reading afterwards loses the container it names
@@ -818,6 +861,8 @@ def _watch(
             follow_container()
             show_weights()
             show_container_weights()
+            if ready_at is None:
+                notice_a_stall()
 
             if proc.poll() is not None and not drained:
                 drain()
@@ -1015,6 +1060,37 @@ def _stopped_watching(runner: Runner, runtime: str, container: str | None) -> St
         return StoppedWatching()
     running, held = _held_chips(runner, runtime, container)
     return StoppedWatching(container, running=running, chips=held)
+
+
+def stall_hint(
+    model_name: str,
+    phase_key: str | None,
+    last_line: str | None,
+    quiet_s: float,
+    *,
+    held: Sequence[int] = (),
+) -> list[str]:
+    """What to say when a boot has written nothing for a while: for how long,
+    its last line, and the likely cause with the commands for it. Pure."""
+    said = f"no new output for {fmt_duration(quiet_s)}"
+    if last_line and last_line.strip():
+        said += f" · last line: {Redactor().text(last_line.strip())[:160]}"
+    if phase_key == "device":
+        reset = f"tt device reset {' '.join(map(str, held))}" if held else "tt device reset <chip>"
+        return [
+            said,
+            (
+                "A chip that does not open usually needs a reset: "
+                f"`tt model stop {model_name}`, then `{reset}`, then serve it again."
+            ),
+        ]
+    return [
+        said,
+        (
+            "A cold boot can go quiet while it compiles or converts weights. If it stays "
+            f"stuck: `tt model logs {model_name} --follow`, `tt model stop {model_name}`."
+        ),
+    ]
 
 
 def _release(proc: subprocess.Popen) -> None:

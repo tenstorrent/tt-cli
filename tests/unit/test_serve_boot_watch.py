@@ -1215,3 +1215,58 @@ def test_a_backend_diagnosis_is_given_in_tt_commands_too(tmp_path):
     assert err.why == "tt model ps lists them"
     assert err.next_step == "tt model stop ns/other"
 
+
+# -- a boot that goes quiet (Nate #7) ------------------------------------------------------
+def test_a_device_that_will_not_open_gets_a_hint_with_its_last_line():
+    hint = boot.stall_hint(
+        "ns/m", "device", "| info | Device | Opening user mode device driver", 185.0, held=(2,)
+    )
+    assert hint[0].startswith("no new output for 3m 5s · last line: ")
+    assert hint[0].endswith("Opening user mode device driver")
+    assert "`tt model stop ns/m`, then `tt device reset 2`" in hint[1]
+
+
+def test_a_quiet_step_that_is_not_the_device_says_how_to_look_and_stop():
+    hint = boot.stall_hint("ns/m", "weights", "Loading layers 10/64", 600.0)
+    assert hint[0] == "no new output for 10m 0s · last line: Loading layers 10/64"
+    assert "tt model logs ns/m --follow" in hint[1]
+    assert "tt model stop ns/m" in hint[1]
+    assert "reset" not in hint[1]
+
+
+def test_the_stall_hint_never_shows_a_token():
+    hint = boot.stall_hint("ns/m", "device", "HF_TOKEN=hf_" + "a" * 34, 200.0)
+    assert "hf_aaaa" not in hint[0]
+
+
+def test_a_boot_that_goes_quiet_says_so_once_with_the_reset_for_its_chip(harness, monkeypatch):
+    """Replayed: the log stops at the device open and nothing follows. The
+    endpoint stays the judge of ready; the hint is printed once and the step
+    stays active (still timed), with the chip the container holds."""
+    monkeypatch.setattr(boot, "STALL_S", 0.3)
+    monkeypatch.setenv(boot.READY_TIMEOUT_ENV, "2")
+    output = OutputManager()
+    output.status_console = Console(file=io.StringIO(), width=200)
+    body = (
+        "INFO [__init__.py:212] Platform plugin tt is activated\n"
+        "2026-12-17 18:52:00 | info | Device | Opening user mode device driver\n"
+    )
+    with pytest.raises(TTError):  # the bound runs out: not ready, as before
+        harness(
+            container_body=body, probe_answers=(False,) * 500, linger=10.0, logs_linger=10.0,
+            capture=_inspected(devices="3"), output=output, monkeypatch=monkeypatch,
+        )
+    shown = output.status_console.file.getvalue()
+    assert shown.count("no new output for") == 1
+    assert "last line: 2026-12-17 18:52:00 | info | Device | Opening user mode device" in shown
+    assert "`tt device reset 3`" in shown
+    assert "✓ opening the Tenstorrent device" not in shown  # not settled by the aside
+
+
+def test_a_boot_that_keeps_talking_gets_no_stall_hint(harness, monkeypatch):
+    monkeypatch.setattr(boot, "STALL_S", 30.0)
+    output = OutputManager()
+    output.status_console = Console(file=io.StringIO(), width=200)
+    result = harness(logs_linger=5.0, output=output, monkeypatch=monkeypatch)
+    assert result.ready
+    assert "no new output" not in output.status_console.file.getvalue()
