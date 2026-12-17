@@ -670,7 +670,8 @@ def _watch(
                 and now >= next_probe
             ):
                 next_probe = now + _PROBE_INTERVAL_S
-                if _answering(runner, runtime, prepare, port, state["labels"]):
+                media = "media" in (prepare.engines() or engines)
+                if _answering(runner, runtime, prepare, port, state["labels"], media=media):
                     # Not returned yet unless the backend is done: it may poll
                     # the same endpoint and be about to exit on its own, and
                     # cutting its pipe mid-write would break a serve that has
@@ -698,7 +699,8 @@ def _watch(
 
 
 def _answering(
-    runner: Runner, runtime: str, prepare: Preparation, port: int, labels: dict
+    runner: Runner, runtime: str, prepare: Preparation, port: int, labels: dict,
+    *, media: bool = False,
 ) -> bool:
     """Whether this serve's server is ready, by the test its kind calls for, and
     is this container's rather than a neighbour's on the same port."""
@@ -712,8 +714,12 @@ def _answering(
             check, timeout_s=_PROBE_TIMEOUT_S
         )
     base_url = endpoint_for(prepare, port)
+    answers = discovery.probe(base_url, timeout_s=_PROBE_TIMEOUT_S)
+    if not answers and media:
+        # Older media-server images serve no /v1/models.
+        answers = _media_ready(base_url)
     return bool(
-        discovery.probe(base_url, timeout_s=_PROBE_TIMEOUT_S)
+        answers
         and _healthy(base_url)
         and _serves_on(runner, runtime, container, prepare.endpoint_port or port)
     )
@@ -745,6 +751,15 @@ def _labels(runner: Runner, runtime: str, container: str) -> dict:
     except ValueError:
         labels = None
     return labels if isinstance(labels, dict) else {}
+
+
+def _media_ready(base_url: str) -> bool:
+    url = base_url.removesuffix("/v1") + "/tt-liveness"
+    try:
+        with urllib.request.urlopen(url, timeout=_PROBE_TIMEOUT_S) as reply:
+            return bool(json.loads(reply.read()).get("model_ready"))
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def _healthy(base_url: str) -> bool:

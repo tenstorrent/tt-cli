@@ -176,6 +176,18 @@ def test_model_list_hw_filter_skips_detection(runner):
     assert [m["name"] for m in payload["models"]] == ["Qwen3-32B"]
 
 
+def test_model_list_takes_a_board_the_catalog_lists_nothing_for(runner, monkeypatch):
+    """The catalog leaves a board out until a pair is validated on it, yet the
+    release spec still names it: asking for it lists nothing rather than failing."""
+    monkeypatch.setattr("tenstorrent.modelhub.bundles.search_community", lambda **kw: [])
+    result = runner.invoke(app, ["model", "list", "--hw", "quad_galaxy", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["device"] == "quad_galaxy"
+    assert payload["models"] == []
+    assert runner.invoke(app, ["model", "list", "--hw", "quad_galaxyy"]).exit_code == ExitCode.USAGE
+
+
 def test_model_list_json_and_cache_merge(runner, monkeypatch):
     _set_cache(monkeypatch, {"openai/whisper-large-v3": 2_200_000_000})
     result = runner.invoke(app, ["model", "list", "--all", "--json"])
