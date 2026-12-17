@@ -410,3 +410,34 @@ def test_ensure_reinstalls_a_running_stale_tool_unless_asked_to_keep_it(
     running_from_venv(stale_uv_tool("tt-model"))
     registry.ensure("tt-model")
     assert registry._fake_installer.calls == [("tt-model", False)]
+
+
+# -- offline, a tool uv cannot fetch --------------------------------------------------------
+@pytest.mark.fakes_only
+def test_an_offline_upgrade_uv_cannot_fetch_says_the_installed_version_stays(
+    isolated_dirs, uv_bin, stale_uv_tool, monkeypatch
+):
+    """#177 review: every offline uv failure read "<tool> is not installed here", also
+    for an upgrade, where an older version is installed and still works."""
+    paths = get_paths()
+    registry = ToolRegistry(paths, ConfigStore(paths), runner=Runner(sudo_command=""))
+    stale_uv_tool("tt-model")  # recorded at 0000000…, the pin has moved on
+    monkeypatch.setenv("FAKE_UV_FAIL", "1")
+    with pytest.raises(TTError) as exc:
+        registry.ensure("tt-model", offline=True)
+    pin = registry.spec("tt-model").golden_version[:7]
+    assert exc.value.what == (
+        f"tt-model {pin} is not in the local cache, and --offline forbids downloading it; "
+        "the installed 0000000 is unchanged."
+    )
+    assert exc.value.exit_code == ExitCode.OFFLINE
+    assert exc.value.reason == "tool.offline_update_not_cached"
+    assert "without --offline" in exc.value.next_step
+    assert registry.state.get("tt-model").version == "0" * 40
+    assert (paths.tool_bin_dir / "tt-model").exists()
+
+    # Not installed at all: a first install, said as one.
+    with pytest.raises(TTError) as exc:
+        registry.ensure("tt-robotics", offline=True)
+    assert exc.value.what == "tt-robotics is not installed here, and --offline forbids downloading it."
+    assert exc.value.reason == "tool.offline_not_cached"

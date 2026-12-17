@@ -245,11 +245,47 @@ def test_first_use_installs_tt_robotics_at_its_pin_then_runs_it(
     assert "first use" not in result.output
 
 
+def test_offline_without_tt_robotics_is_tts_short_offline_error(
+    runner, handoff, uv_bin, model_manager_bin, monkeypatch
+):
+    """#177: `tt --offline robotics --version` before the first install showed uv's
+    raw box ("Remote Git fetches are not allowed…"), its log line twice, exit 5."""
+    monkeypatch.setenv("FAKE_UV_FAIL", "1")
+    result = runner.invoke(app, ["--offline", "robotics", "--version"])
+    assert result.exit_code == ExitCode.OFFLINE, result.output
+    assert "TT-Robotics is not installed yet, and installing it needs the network once" in result.output
+    assert "Run tt robotics --version once without --offline" in result.output
+    assert "forced failure" not in result.output  # uv's words stay in the log
+    assert result.output.count("Full output") == 1
+    assert not handoff
+
+
 def test_offline_asks_uv_to_install_offline(runner, handoff, uv_bin, model_manager_bin):
     result = runner.invoke(app, ["--offline", "robotics", "list"])
     assert result.exit_code == 0, result.output
     (install,) = _uv_calls(uv_bin)
     assert "--offline" in install
+
+
+def test_offline_with_tt_model_at_another_pin_says_the_installed_one_is_unchanged(
+    runner, handoff, robotics_bin, uv_bin, stale_uv_tool, monkeypatch
+):
+    """#177 review: offline after tt-model's pin moved, `tt robotics serve` said
+    "tt-model is not installed here", though the installed one was there, untouched."""
+    monkeypatch.delenv("TT_TOOL_BIN_TT_MODEL")  # tt's own tt-model, recorded at 0000000
+    stale_uv_tool("tt-model")
+    monkeypatch.setenv("FAKE_UV_FAIL", "1")
+    result = runner.invoke(app, ["--offline", "robotics", "serve", "pi0"])
+    assert result.exit_code == ExitCode.OFFLINE, result.output
+    pin = LocalManifestSource(get_paths()).load().spec("tt-model").golden_version[:7]
+    text = " ".join(result.output.replace("│", " ").split())  # the card's text, unwrapped
+    assert (
+        f"tt-model {pin} is not in the local cache, and --offline forbids downloading it; "
+        "the installed 0000000 is unchanged."
+    ) in text
+    assert "Run the command once without --offline to update it." in text
+    assert "not installed" not in text
+    assert not handoff
 
 
 def _wait_for(condition, what: str, timeout: float = 30) -> None:

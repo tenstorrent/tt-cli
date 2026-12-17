@@ -15,6 +15,7 @@ from tenstorrent.config.paths import get_paths
 from tenstorrent.commands.update import FirmwareSemVer, is_any_fw_semver_higher
 from tenstorrent.errors import ExitCode, TTError
 from tenstorrent.models.device import DeviceSnapshot, SystemSnapshot
+from tenstorrent.tools.manifest import LocalManifestSource
 from tenstorrent.tools.state import ToolState
 
 # The fake suite's golden.json (TT_GOLDEN_PATH, see conftest) — read rather than
@@ -711,3 +712,23 @@ def test_update_does_not_replace_a_tool_that_is_running(
 
     result = runner.invoke(app, ["update"])
     assert "tt-robotics was not updated: it is in use" in result.output
+
+
+@pytest.mark.fakes_only
+def test_update_offline_says_an_upgrade_it_cannot_fetch_leaves_the_installed_one(
+    runner, fake_uv, stale_uv_tool, monkeypatch
+):
+    """#177 review: `tt --offline update` with TT-Robotics installed and its pin moved
+    said "tt-robotics is not installed here", while the installed one still worked."""
+    stale_uv_tool("tt-robotics")
+    monkeypatch.setenv("FAKE_UV_FAIL", "1")  # nothing in uv's cache to install from
+    result = runner.invoke(app, ["--offline", "update"])
+    assert result.exit_code == ExitCode.TOOL_FAILED, result.output
+    pin = LocalManifestSource(get_paths()).load().spec("tt-robotics").golden_version[:7]
+    text = " ".join(result.output.split())
+    assert (
+        f"tt-robotics was not updated: tt-robotics {pin} is not in the local cache, and "
+        "--offline forbids downloading it; the installed 0000000 is unchanged."
+    ) in text
+    assert "tt-robotics is not installed here" not in text
+    assert ToolState(get_paths()).get("tt-robotics").version == "0" * 40

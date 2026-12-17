@@ -87,6 +87,22 @@ def test_uv_tool_installer_failure_is_tool_failed(paths, fake_uv, monkeypatch):
     assert exc.value.exit_code == ExitCode.TOOL_FAILED
 
 
+def test_uv_tool_installer_offline_failure_is_a_short_offline_error(paths, fake_uv, monkeypatch):
+    """#177: offline with nothing cached, uv's own box ("Remote Git fetches are not
+    allowed…") was the whole message, exit 5. It is tt's usual offline error now."""
+    monkeypatch.setenv("FAKE_UV_FAIL", "1")
+    installer = UvToolInstaller(paths, Runner(sudo_command=""))
+    with pytest.raises(TTError) as exc:
+        installer.install(GIT_SPEC, offline=True)
+    err = exc.value
+    assert err.exit_code == ExitCode.OFFLINE
+    assert err.what == "tt-model is not installed here, and --offline forbids downloading it."
+    assert "without --offline" in err.next_step
+    assert err.reason == "tool.offline_not_cached"
+    assert err.details["tool"] == "tt-model"
+    assert "forced failure" not in f"{err.what} {err.why} {err.next_step}"
+
+
 def _script_spec(blob: bytes, sha_ok: bool = True) -> ToolSpec:
     digest = hashlib.sha256(blob).hexdigest() if sha_ok else "0" * 64
     return ToolSpec(

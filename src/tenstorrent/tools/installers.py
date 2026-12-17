@@ -158,15 +158,30 @@ class UvToolInstaller:
         # nothing on screen. uv's own "Resolved N packages" gives an exact
         # denominator, so the row can show a real bar.
         progress = UvPipProgress(f"Installing {_pinned(spec)}")
-        run_streamed(
-            self.runner,
-            self._ui,
-            argv,
-            label=progress.label,
-            parser=progress,
-            env_extra={k: v for k, v in env.items() if k.startswith("UV_")},
-            tool=f"uv (installing {spec.name})",
-        )
+        try:
+            run_streamed(
+                self.runner,
+                self._ui,
+                argv,
+                label=progress.label,
+                parser=progress,
+                env_extra={k: v for k, v in env.items() if k.startswith("UV_")},
+                tool=f"uv (installing {spec.name})",
+            )
+        except TTError as err:
+            if not offline:
+                raise
+            # uv's own box ("Remote Git fetches are not allowed…") says what failed,
+            # not what to do. Offline, the cause is almost always that nothing local
+            # can stand in for the download; the log keeps uv's words.
+            raise TTError(
+                f"{spec.name} is not installed here, and --offline forbids downloading it.",
+                why="uv could not install it from its local cache.",
+                next_step="Run the command once without --offline; it works offline after that.",
+                exit_code=ExitCode.OFFLINE,
+                reason="tool.offline_not_cached",
+                details={"tool": spec.name, **{k: v for k, v in err.details.items() if k == "log_path"}},
+            ) from err
         bin_path = self.paths.tool_bin_dir / spec.bin_name
         if not bin_path.exists():
             raise TTError(

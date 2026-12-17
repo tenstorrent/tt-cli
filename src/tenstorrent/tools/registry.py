@@ -14,6 +14,7 @@ Missing everywhere → TTError(TOOL_MISSING) pointing at `tt update`.
 from __future__ import annotations
 
 import os
+import re
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +44,11 @@ from .state import ToolState, exclusive_lock
 
 def env_var_for(tool_name: str) -> str:
     return "TT_TOOL_BIN_" + tool_name.upper().replace("-", "_")
+
+
+def short_version(version: str) -> str:
+    """A git pin as its 7-character commit, anything else as it is."""
+    return version[:7] if re.fullmatch(r"[0-9a-f]{40}", version) else version
 
 
 def installer_venv_bin(bin_name: str) -> Path:
@@ -327,7 +333,23 @@ class ToolRegistry:
                         f"Using the {spec.name} {done.version} another tt command just installed."
                     )
                     return InstallResult(spec.name, done.version, done.path)
-            result = installer.install(spec, offline=offline)
+            try:
+                result = installer.install(spec, offline=offline)
+            except TTError as err:
+                # The installer cannot tell an upgrade from a first install. In an
+                # upgrade, the version installed is still there and still works.
+                if err.reason != "tool.offline_not_cached" or not (done and done.path.exists()):
+                    raise
+                raise TTError(
+                    f"{spec.name} {short_version(spec.golden_version)} is not in the local "
+                    "cache, and --offline forbids downloading it; the installed "
+                    f"{short_version(done.version)} is unchanged.",
+                    why="uv could not install the new version without the network.",
+                    next_step="Run the command once without --offline to update it.",
+                    exit_code=ExitCode.OFFLINE,
+                    reason="tool.offline_update_not_cached",
+                    details={**err.details, "installed": done.version},
+                ) from err
             self.state.record(spec.name, version=result.version, path=result.path)
             return result
 

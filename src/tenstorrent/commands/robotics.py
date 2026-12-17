@@ -197,7 +197,20 @@ def robotics(ctx: typer.Context) -> None:
     # running process: another tt installing it (at its own pin, mid-upgrade) is waited
     # for and its install run; one that runs (the web app, a training run) when this tt
     # pins another version is kept, and the new pin installs after it stops.
-    binary = appctx.registry.ensure(
-        TOOL, offline=appctx.offline, reuse_concurrent=True, keep_in_use=True
-    )
+    try:
+        binary = appctx.registry.ensure(
+            TOOL, offline=appctx.offline, reuse_concurrent=True, keep_in_use=True
+        )
+    except TTError as err:
+        if err.reason != "tool.offline_not_cached" or err.details.get("tool") != TOOL:
+            raise
+        raise TTError(
+            "TT-Robotics is not installed yet, and installing it needs the network once.",
+            why="--offline is set, and no copy of it is cached on this machine.",
+            next_step=f"Run {shlex.join(['tt', 'robotics', *ctx.args])} once without "
+            "--offline (about 2 GB); later runs work offline.",
+            exit_code=ExitCode.OFFLINE,
+            reason="robotics.offline_not_installed",
+            details=err.details,
+        ) from err
     appctx.runner.exec_tty([str(binary), *args], env={**_env(appctx, args), **flag_env})
