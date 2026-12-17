@@ -1,0 +1,328 @@
+[
+  {
+    "name": "cohost-qwen38-27b-dflash",
+    "default": true,
+    "path": "recipe.toml",
+    "description": "Recommended. Qwen3.8-27B (reads page images), the embedder and the reranker as one bundle on all four chips: by far the fastest research in our tests (median 77 s a question) and among the most right answers. 262K context, 8 conversations at once. The first start takes about 20 min",
+    "bundles": [
+      "raahemnabeel/cohost-qwen38-27b-dflash-qwen3vl"
+    ],
+    "models": [
+      {
+        "name": "ornith",
+        "roles": [
+          "llm",
+          "decide"
+        ],
+        "model": "Qwen/Qwen3.8-27B",
+        "url": "http://localhost:8000/v1",
+        "bundle": "raahemnabeel/cohost-qwen38-27b-dflash-qwen3vl",
+        "chips": "0-3",
+        "cohosted_with": null
+      },
+      {
+        "name": "qwen3vl_embed",
+        "roles": [
+          "embed"
+        ],
+        "model": "Qwen/Qwen3-VL-Embedding-8B",
+        "url": "http://localhost:8005/v1",
+        "bundle": "raahemnabeel/qwen3-vl-embedding-8b",
+        "chips": "0-3",
+        "cohosted_with": "ornith"
+      },
+      {
+        "name": "reranker",
+        "roles": [
+          "rerank"
+        ],
+        "model": "Qwen/Qwen3-VL-Reranker-8B",
+        "url": "http://localhost:8004/v1",
+        "bundle": "raahemnabeel/qwen3-vl-reranker-8b",
+        "chips": "0-3",
+        "cohosted_with": "ornith"
+      }
+    ],
+    "ui": true
+  },
+  {
+    "name": "cohost-inkling-2-mini",
+    "default": false,
+    "path": "recipes/cohost-inkling-2-mini.toml",
+    "description": "Long documents: Inkling-2-Mini (reads page images), the embedder and the reranker as one bundle on all four chips, with a 1M-token context per conversation (the default: 262K). Best for one research job at a time: generation slows to a crawl while search runs, and a 1M-token prompt holds up search for about 10 minutes. Answers about as well as the default",
+    "bundles": [
+      "raahemnabeel/cohost-inkling-2-mini-qwen3vl"
+    ],
+    "models": [
+      {
+        "name": "ornith",
+        "roles": [
+          "llm",
+          "decide"
+        ],
+        "model": "thinkingmachines/Inkling-2-Mini",
+        "url": "http://localhost:8000/v1",
+        "bundle": "raahemnabeel/cohost-inkling-2-mini-qwen3vl",
+        "chips": "0-3",
+        "cohosted_with": null
+      },
+      {
+        "name": "qwen3vl_embed",
+        "roles": [
+          "embed"
+        ],
+        "model": "Qwen/Qwen3-VL-Embedding-8B",
+        "url": "http://localhost:8005/v1",
+        "bundle": "raahemnabeel/qwen3-vl-embedding-8b",
+        "chips": "0-3",
+        "cohosted_with": "ornith"
+      },
+      {
+        "name": "reranker",
+        "roles": [
+          "rerank"
+        ],
+        "model": "Qwen/Qwen3-VL-Reranker-8B",
+        "url": "http://localhost:8004/v1",
+        "bundle": "raahemnabeel/qwen3-vl-reranker-8b",
+        "chips": "0-3",
+        "cohosted_with": "ornith"
+      }
+    ],
+    "ui": true
+  },
+  {
+    "name": "cohost-ornith-35b",
+    "default": false,
+    "path": "recipes/cohost-ornith-35b.toml",
+    "description": "Ornith 1.5 35B, the embedder and the reranker as one bundle on all four chips: the stack the README's final benchmark numbers ran on; use it to reproduce them",
+    "bundles": [
+      "raahemnabeel/cohost-ornith-35b-qwen3vl"
+    ],
+    "models": [
+      {
+        "name": "ornith",
+        "roles": [
+          "llm",
+          "decide"
+        ],
+        "model": "ornith-ai/Ornith-1.5-35B-A3B",
+        "url": "http://localhost:8000/v1",
+        "bundle": "raahemnabeel/cohost-ornith-35b-qwen3vl",
+        "chips": "0-3",
+        "cohosted_with": null
+      },
+      {
+        "name": "qwen3vl_embed",
+        "roles": [
+          "embed"
+        ],
+        "model": "Qwen/Qwen3-VL-Embedding-8B",
+        "url": "http://localhost:8005/v1",
+        "bundle": "raahemnabeel/qwen3-vl-embedding-8b",
+        "chips": "0-3",
+        "cohosted_with": "ornith"
+      },
+      {
+        "name": "reranker",
+        "roles": [
+          "rerank"
+        ],
+        "model": "Qwen/Qwen3-VL-Reranker-8B",
+        "url": "http://localhost:8004/v1",
+        "bundle": "raahemnabeel/qwen3-vl-reranker-8b",
+        "chips": "0-3",
+        "cohosted_with": "ornith"
+      }
+    ],
+    "ui": true
+  },
+  {
+    "name": "cohost-qwen4-35b-regen",
+    "default": false,
+    "path": "recipes/cohost-qwen4-35b-regen.toml",
+    "description": "Qwen4-35B-A3B (1M context, reads page images), the embedder and the reranker as one bundle on all four chips. The best reports in our tests (RACE 0.474, default 0.406) for one or two research jobs at a time; fewer short answers right (21 of 36, default 26) and about 8x the time per job with 8 at once",
+    "bundles": [
+      "raahemnabeel/cohost-qwen4-35b-regen-qwen3vl"
+    ],
+    "models": [
+      {
+        "name": "ornith",
+        "roles": [
+          "llm",
+          "decide"
+        ],
+        "model": "Qwen/Qwen4-35B-A3B",
+        "url": "http://localhost:8000/v1",
+        "bundle": "raahemnabeel/cohost-qwen4-35b-regen-qwen3vl",
+        "chips": "0-3",
+        "cohosted_with": null
+      },
+      {
+        "name": "qwen3vl_embed",
+        "roles": [
+          "embed"
+        ],
+        "model": "Qwen/Qwen3-VL-Embedding-8B",
+        "url": "http://localhost:8005/v1",
+        "bundle": "raahemnabeel/qwen3-vl-embedding-8b",
+        "chips": "0-3",
+        "cohosted_with": "ornith"
+      },
+      {
+        "name": "reranker",
+        "roles": [
+          "rerank"
+        ],
+        "model": "Qwen/Qwen3-VL-Reranker-8B",
+        "url": "http://localhost:8004/v1",
+        "bundle": "raahemnabeel/qwen3-vl-reranker-8b",
+        "chips": "0-3",
+        "cohosted_with": "ornith"
+      }
+    ],
+    "ui": true
+  },
+  {
+    "name": "inkling-2-mini-split",
+    "default": false,
+    "path": "recipes/inkling-2-mini-split.toml",
+    "description": "Inkling-2-Mini (reads page images) on chips 0-1, embedder on 2, reranker on 3, served with tt alone. The most short answers right in our tests (27 of 36, default 26) and 491K context, but each question takes about 10x as long as on the default",
+    "bundles": [
+      "raahemnabeel/inkling-2-mini",
+      "raahemnabeel/qwen3-vl-embedding-8b",
+      "raahemnabeel/qwen3-vl-reranker-8b"
+    ],
+    "models": [
+      {
+        "name": "ornith",
+        "roles": [
+          "llm",
+          "decide"
+        ],
+        "model": "thinkingmachines/Inkling-2-Mini",
+        "url": "http://localhost:8000/v1",
+        "bundle": "raahemnabeel/inkling-2-mini",
+        "chips": "0-1",
+        "cohosted_with": null
+      },
+      {
+        "name": "qwen3vl_embed",
+        "roles": [
+          "embed"
+        ],
+        "model": "Qwen/Qwen3-VL-Embedding-8B",
+        "url": "http://localhost:8005/v1",
+        "bundle": "raahemnabeel/qwen3-vl-embedding-8b",
+        "chips": "2",
+        "cohosted_with": null
+      },
+      {
+        "name": "reranker",
+        "roles": [
+          "rerank"
+        ],
+        "model": "Qwen/Qwen3-VL-Reranker-8B",
+        "url": "http://localhost:8004/v1",
+        "bundle": "raahemnabeel/qwen3-vl-reranker-8b",
+        "chips": "3",
+        "cohosted_with": null
+      }
+    ],
+    "ui": true
+  },
+  {
+    "name": "ornith-35b",
+    "default": false,
+    "path": "recipes/ornith-35b.toml",
+    "description": "Ornith 1.5 35B (reads page images) on chips 0-1, embedder on 2, reranker on 3. For when search must never slow the LLM or many people use it at once (32 conversations); a few fewer right answers and weaker reports than the default in our tests, and slower per question",
+    "bundles": [
+      "raahemnabeel/ornith-1.5-35b-a3b",
+      "raahemnabeel/qwen3-vl-embedding-8b",
+      "raahemnabeel/qwen3-vl-reranker-8b"
+    ],
+    "models": [
+      {
+        "name": "ornith",
+        "roles": [
+          "llm",
+          "decide"
+        ],
+        "model": "ornith-ai/Ornith-1.5-35B-A3B",
+        "url": "http://localhost:8000/v1",
+        "bundle": "raahemnabeel/ornith-1.5-35b-a3b",
+        "chips": "0-1",
+        "cohosted_with": null
+      },
+      {
+        "name": "qwen3vl_embed",
+        "roles": [
+          "embed"
+        ],
+        "model": "Qwen/Qwen3-VL-Embedding-8B",
+        "url": "http://localhost:8005/v1",
+        "bundle": "raahemnabeel/qwen3-vl-embedding-8b",
+        "chips": "2",
+        "cohosted_with": null
+      },
+      {
+        "name": "reranker",
+        "roles": [
+          "rerank"
+        ],
+        "model": "Qwen/Qwen3-VL-Reranker-8B",
+        "url": "http://localhost:8004/v1",
+        "bundle": "raahemnabeel/qwen3-vl-reranker-8b",
+        "chips": "3",
+        "cohosted_with": null
+      }
+    ],
+    "ui": true
+  },
+  {
+    "name": "web-search-tavily",
+    "default": false,
+    "path": "recipes/web-search-tavily.toml",
+    "description": "The default with Tavily instead of SearXNG for web search: no rate-limit lockouts. Needs TAVILY_API_KEY in .env (free tier about 1,000 searches a month; a deep research question uses dozens)",
+    "bundles": [
+      "raahemnabeel/cohost-qwen38-27b-dflash-qwen3vl"
+    ],
+    "models": [
+      {
+        "name": "ornith",
+        "roles": [
+          "llm",
+          "decide"
+        ],
+        "model": "Qwen/Qwen3.8-27B",
+        "url": "http://localhost:8000/v1",
+        "bundle": "raahemnabeel/cohost-qwen38-27b-dflash-qwen3vl",
+        "chips": "0-3",
+        "cohosted_with": null
+      },
+      {
+        "name": "qwen3vl_embed",
+        "roles": [
+          "embed"
+        ],
+        "model": "Qwen/Qwen3-VL-Embedding-8B",
+        "url": "http://localhost:8005/v1",
+        "bundle": "raahemnabeel/qwen3-vl-embedding-8b",
+        "chips": "0-3",
+        "cohosted_with": "ornith"
+      },
+      {
+        "name": "reranker",
+        "roles": [
+          "rerank"
+        ],
+        "model": "Qwen/Qwen3-VL-Reranker-8B",
+        "url": "http://localhost:8004/v1",
+        "bundle": "raahemnabeel/qwen3-vl-reranker-8b",
+        "chips": "0-3",
+        "cohosted_with": "ornith"
+      }
+    ],
+    "ui": true
+  }
+]
