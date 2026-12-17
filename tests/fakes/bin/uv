@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Fake `uv` for tests: records argv, emulates `uv tool install` by dropping an
-executable into UV_TOOL_BIN_DIR. Never touches the network."""
+"""Fake `uv` for tests: records argv, emulates `uv tool install` the way uv lays a
+tool out (an entry point in the tool's venv under UV_TOOL_DIR, linked from
+UV_TOOL_BIN_DIR) and `uv tool uninstall`. Never touches the network."""
 
 import json
 import os
+import shutil
 import stat
 import sys
 import time
@@ -41,10 +43,32 @@ def main() -> int:
             time.sleep(0.05)
         os.makedirs(bin_dir, exist_ok=True)
         path = os.path.join(bin_dir, name)
-        with open(path, "w") as fh:
+        tool_dir = os.environ.get("UV_TOOL_DIR")
+        # Like uv: the executable lives in the tool's own venv and the bin dir links
+        # to it (so a running tool's processes are under UV_TOOL_DIR/<name>).
+        target = os.path.join(tool_dir, name, "bin", name) if tool_dir else path
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "w") as fh:
             fh.write("#!/bin/sh\necho fake %s\n" % name)
-        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        os.chmod(target, os.stat(target).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        if target != path:
+            if os.path.lexists(path):
+                os.remove(path)
+            os.symlink(target, path)
         print(f"Installed 1 executable: {name}", file=sys.stderr)
+        return 0
+    if args[:2] == ["tool", "uninstall"]:
+        name = next((a for a in args[2:] if not a.startswith("-")), None)
+        tool_dir, bin_dir = os.environ.get("UV_TOOL_DIR"), os.environ.get("UV_TOOL_BIN_DIR")
+        venv = os.path.join(tool_dir or "", name or "")
+        if not (name and tool_dir and bin_dir and os.path.isdir(venv)):
+            print(f"error: `{name}` is not installed", file=sys.stderr)
+            return 2
+        shutil.rmtree(venv)
+        link = os.path.join(bin_dir, name)
+        if os.path.lexists(link):
+            os.remove(link)
+        print(f"Uninstalled 1 executable: {name}", file=sys.stderr)
         return 0
     if args[:1] == ["venv"]:
         target = next((a for a in args[1:] if not a.startswith("-")), None)

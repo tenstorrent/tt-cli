@@ -32,7 +32,7 @@ from ..tools.manifest import (
     golden_cache_write,
     parse_golden,
 )
-from ..tools.registry import ToolRegistry
+from ..tools.registry import ToolRegistry, describe_processes
 from ..tools.runner import Runner
 
 INSTALLER_TOOL = "tt-installer"
@@ -487,6 +487,17 @@ class InstallerBackend:
                 if ui.show_detail():
                     ui.note(f"{item.name} {item.current} is up to date", marker="✓")
                 self._after_install(item.name, offline=offline)
+                continue
+            # An upgrade replaces the tool's venv: never under a process running from it
+            # (the TT-Robotics web app, a training run), whose files would vanish.
+            users = self.registry.processes_using(item.name) if item.action == "upgrade" else []
+            if users:
+                who = describe_processes(users)
+                failed.append({"tool": item.name, "error": f"in use ({who})"})
+                self.output.warn(
+                    f"{item.name} was not updated: it is in use ({who}). "
+                    "Run `tt update` again once that stops."
+                )
                 continue
             spec = self.registry.spec(item.name)
             # The error is carried out of the block rather than handled inside it:

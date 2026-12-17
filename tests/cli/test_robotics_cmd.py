@@ -211,6 +211,35 @@ def test_a_call_that_waited_for_another_install_runs_it_instead_of_installing_ag
     assert "fake tt-robotics" in out["second"].read_text()  # it ran what the first installed
 
 
+def test_a_pin_change_does_not_reinstall_tt_robotics_under_a_running_one(
+    runner, handoff, uv_bin, model_manager_bin, stale_uv_tool, running_from_venv
+):
+    """Nate #14: with the web app or a training run going, a `tt` with a new
+    TT-Robotics pin ran `uv tool install --force` over the venv they run from. The
+    call now runs the installed TT-Robotics and says why; the pin installs on the
+    first call after the running one stops."""
+    venv = stale_uv_tool("tt-robotics")  # installed at an older pin
+    installed = get_paths().tool_bin_dir / "tt-robotics"
+    app_process = running_from_venv(venv)  # e.g. `tt robotics ui`
+
+    result = runner.invoke(app, ["robotics", "status"])
+    assert result.exit_code == 0, result.output
+    assert not _uv_calls(uv_bin)
+    assert handoff["argv"] == [str(installed), "status"]
+    assert f"tt-robotics is in use (pid {app_process.pid}" in result.output
+    assert "the update waits until it stops" in result.output
+    assert "first use" not in result.output  # nothing is being installed
+
+    app_process.kill()
+    app_process.wait()
+    handoff.clear()
+    result = runner.invoke(app, ["robotics", "status"])
+    assert result.exit_code == 0, result.output
+    (install,) = _uv_calls(uv_bin)
+    assert install[2].endswith(f"@{_spec().golden_version}")
+    assert handoff["argv"] == [str(installed), "status"]
+
+
 def test_a_failed_install_ends_in_a_failure_card_and_runs_nothing(
     runner, handoff, uv_bin, model_manager_bin, monkeypatch
 ):

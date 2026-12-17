@@ -14,7 +14,9 @@ What tt adds:
 
 * the install: TT-Robotics is a lazy uv tool, installed at its pin on first use
   under the registry's per-tool lock, so two first uses install it once, and said
-  in one line first, so the wait before the first help is not a silent pause;
+  in one line first, so the wait before the first help is not a silent pause. When
+  tt's pin moves while a TT-Robotics runs (the web app, a training run), the call
+  runs the installed one, rather than reinstall it under that process;
 * tt's own pieces, in the environment (`_env`): the `tt` that is running, tt's
   Hugging Face cache, `TT_ROBOTICS_FRONTEND=tt` so TT-Robotics' hints name `tt
   robotics` commands, and, for a verb that starts or stops models (`_starts_models`),
@@ -142,7 +144,10 @@ def _will_install(appctx: AppContext) -> bool:
     if os.environ.get(env_var_for(TOOL)) or appctx.config.get(f"tools.override.{TOOL}"):
         return False
     done = registry.state.get(TOOL)
-    return not (done and done.path.exists() and done.version == registry.spec(TOOL).golden_version)
+    if not (done and done.path.exists()):
+        return True
+    # A stale TT-Robotics that is running is kept (ensure's keep_in_use), not replaced.
+    return done.version != registry.spec(TOOL).golden_version and not registry.processes_using(TOOL)
 
 
 @handle_tt_errors
@@ -151,7 +156,11 @@ def robotics(ctx: typer.Context) -> None:
     appctx = get_app_context(ctx)
     if _will_install(appctx):
         appctx.output.ui.note(FIRST_USE)
-    # Another tt may be installing TT-Robotics (at its own pin, mid-upgrade): run what it
-    # installs rather than force a second install over the venv it is about to run.
-    binary = appctx.registry.ensure(TOOL, offline=appctx.offline, reuse_concurrent=True)
+    # Any TT-Robotics can take the call, so neither of two cases replaces one under a
+    # running process: another tt installing it (at its own pin, mid-upgrade) is waited
+    # for and its install run; one that runs (the web app, a training run) when this tt
+    # pins another version is kept, and the new pin installs after it stops.
+    binary = appctx.registry.ensure(
+        TOOL, offline=appctx.offline, reuse_concurrent=True, keep_in_use=True
+    )
     appctx.runner.exec_tty([str(binary), *ctx.args], env=_env(appctx, ctx.args))

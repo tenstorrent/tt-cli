@@ -349,3 +349,64 @@ def test_the_fake_suite_never_resolves_the_real_installer(registry, request):
 def test_installer_bin_still_gets_the_fake_installer(registry, installer_bin):
     path = registry.resolve("tt-installer")
     assert path.name == "install.sh" and path.exists()
+
+
+# -- a tool in use --------------------------------------------------------------------------
+def test_processes_under_reads_each_process_executable_path(tmp_path):
+    venv = tmp_path / "tools" / "tt-robotics"
+    proc = tmp_path / "proc"
+    for pid, argv in {
+        "4242": [f"{venv}/bin/python", "/data/bin/tt-robotics", "ui", "--port", "8710"],
+        "4243": [f"{venv}/bin/python", "-c", "from multiprocessing.spawn import spawn_main"],
+        # A Python of its own running a script from the venv (the simulator's player).
+        "4244": ["/home/u/.tt-robotics/venv/bin/python", "-I", f"{venv}/lib/player.py", "{}"],
+        "4245": ["vim", f"{venv}/lib/site.py"],  # a file in the venv is not a process of it
+        "4247": ["/usr/bin/python3", "/opt/other/tool", "status"],
+    }.items():
+        (proc / pid).mkdir(parents=True)
+        (proc / pid / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+    (proc / "self").mkdir()
+    (proc / "4246").mkdir()  # gone, or not ours to read
+    found = registry_module.processes_under(venv, proc=proc)
+    assert found == [
+        registry_module.ToolProcess(4242, "tt-robotics ui --port 8710"),
+        registry_module.ToolProcess(4243, "python -c from multiprocessing.spawn import spawn_main"),
+        registry_module.ToolProcess(4244, "player.py {}"),
+    ]
+    assert registry_module.describe_processes(found) == "pid 4242: tt-robotics ui --port 8710, and 2 more"
+
+
+def test_processes_using_finds_a_process_running_from_the_tools_venv(
+    registry, stale_uv_tool, running_from_venv
+):
+    venv = stale_uv_tool("tt-model")
+    assert registry.processes_using("tt-model") == []
+    proc = running_from_venv(venv)
+    assert [p.pid for p in registry.processes_using("tt-model")] == [proc.pid]
+    assert registry.processes_using("tt-smi") == []  # not installed
+
+
+def test_ensure_keeps_a_stale_tool_that_is_running_when_asked(
+    registry, stale_uv_tool, running_from_venv
+):
+    """Nate #14: after a pin change, `tt robotics` reinstalled TT-Robotics with
+    `uv tool install --force` under the web app or a training run using it."""
+    venv = stale_uv_tool("tt-model")
+    proc = running_from_venv(venv)
+    link = registry.paths.tool_bin_dir / "tt-model"
+    assert registry.ensure("tt-model", keep_in_use=True) == link
+    assert registry._fake_installer.calls == []  # not replaced under the running one
+    assert registry.state.get("tt-model").version == "0" * 40
+
+    proc.kill()
+    proc.wait()
+    registry.ensure("tt-model", keep_in_use=True)  # nothing runs it any more: the pin installs
+    assert registry._fake_installer.calls == [("tt-model", False)]
+
+
+def test_ensure_reinstalls_a_running_stale_tool_unless_asked_to_keep_it(
+    registry, stale_uv_tool, running_from_venv
+):
+    running_from_venv(stale_uv_tool("tt-model"))
+    registry.ensure("tt-model")
+    assert registry._fake_installer.calls == [("tt-model", False)]

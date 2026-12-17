@@ -53,6 +53,9 @@ Tools delegated to by tt-cli (tt-smi, tt-flash, tt-model) are pinned into isolat
 per-tool venvs under `~/.local/share/tenstorrent/` so they can never conflict with each
 other or with your Python environment. With `--offline`, tool pins converge from local
 caches and the system stack is skipped (tt-installer inherently needs the network).
+A new pin never replaces a tool's venv while a process runs from it (the TT-Robotics
+web app, a training run): `tt update` reports that tool as not updated, and `tt robotics`
+keeps running the installed TT-Robotics until it stops.
 
 ## Keeping tt up to date
 

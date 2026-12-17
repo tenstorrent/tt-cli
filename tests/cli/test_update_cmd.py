@@ -687,3 +687,27 @@ def test_plan_summary_reads_as_a_gist():
     )
     assert _plan_summary(Plan(["up-to-date"])) == "1 up to date"
     assert _plan_summary(Plan([])) == "nothing to do"
+
+
+@pytest.mark.fakes_only
+def test_update_does_not_replace_a_tool_that_is_running(
+    runner, fake_uv, fake_installer, stale_uv_tool, running_from_venv
+):
+    """Nate #14: an upgrade is `uv tool install --force`, which deletes the venv a
+    running process (the TT-Robotics web app, a training run) loads its files from.
+    `tt update` leaves that tool alone, says why, and exits non-zero as for any tool
+    it could not update; everything else still converges."""
+    app_process = running_from_venv(stale_uv_tool("tt-robotics"))
+    result = runner.invoke(app, ["update", "--json"])
+    assert result.exit_code == ExitCode.TOOL_FAILED, result.output
+    payload = _json(result)["result"]
+    assert payload["failed"] == [
+        {"tool": "tt-robotics", "error": f"in use (pid {app_process.pid}: python 120)"}
+    ]
+    assert "tt-model" in payload["updated"]
+    assert payload["installer_ran"] is True
+    installs = [json.loads(line) for line in fake_uv.read_text().splitlines()]
+    assert not [argv for argv in installs if "tt-robotics" in " ".join(argv)]
+
+    result = runner.invoke(app, ["update"])
+    assert "tt-robotics was not updated: it is in use" in result.output

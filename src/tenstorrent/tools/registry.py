@@ -52,6 +52,64 @@ def installer_venv_bin(bin_name: str) -> Path:
 
 
 @dataclass(frozen=True)
+class ToolProcess:
+    """A running process of a managed tool: its pid and a short form of its command."""
+
+    pid: int
+    command: str
+
+
+def processes_under(root: Path, *, proc: Path = Path("/proc")) -> list[ToolProcess]:
+    """The processes that run code from under `root`, this one aside.
+
+    A uv tool's entry point runs on its venv's interpreter (the shebang names it, so
+    the kernel makes that path argv[0]), and so does every Python child it starts
+    with sys.executable: a web server, a training worker. A child on another
+    interpreter can still run a script from the venv (TT-Robotics' simulator player
+    runs on tt_rsl_rl's Python), so a Python whose arguments name a path under it
+    counts too; a file merely open in an editor does not. Reads /proc, so it finds
+    nothing where there is none (tt runs on Linux) and skips what it cannot read."""
+    prefixes = tuple({f"{root}{os.sep}", f"{os.path.realpath(root)}{os.sep}"})
+    found: list[ToolProcess] = []
+    try:
+        entries = os.listdir(proc)
+    except OSError:
+        return found
+    for entry in entries:
+        if not entry.isdigit() or int(entry) == os.getpid():
+            continue
+        try:
+            raw = (proc / entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        argv = [part.decode(errors="replace") for part in raw.split(b"\0") if part]
+        if not argv:
+            continue
+        python = Path(argv[0]).name.startswith("python")
+        if argv[0].startswith(prefixes) or (
+            python and any(arg.startswith(prefixes) for arg in argv[1:])
+        ):
+            found.append(ToolProcess(int(entry), _short_command(argv)))
+    return sorted(found, key=lambda p: p.pid)
+
+
+def _short_command(argv: list[str]) -> str:
+    """`tt-robotics ui` for `/…/bin/python /…/bin/tt-robotics ui`: the script's name
+    rather than the interpreter's (after `-I` and the like), and no leading path."""
+    script = next((i for i, arg in enumerate(argv[1:3], 1) if os.sep in arg), None)
+    words = argv[script:] if script is not None else argv
+    text = " ".join([Path(words[0]).name, *words[1:]])
+    return text if len(text) <= 60 else text[:59] + "…"
+
+
+def describe_processes(processes: list[ToolProcess]) -> str:
+    """`pid 4242: tt-robotics ui`, and how many more there are."""
+    first = processes[0]
+    more = f", and {len(processes) - 1} more" if len(processes) > 1 else ""
+    return f"pid {first.pid}: {first.command}{more}"
+
+
+@dataclass(frozen=True)
 class ToolStatus:
     name: str
     kind: str
@@ -138,7 +196,12 @@ class ToolRegistry:
         return found[0]
 
     def ensure(
-        self, name: str, *, offline: bool = False, reuse_concurrent: bool = False
+        self,
+        name: str,
+        *,
+        offline: bool = False,
+        reuse_concurrent: bool = False,
+        keep_in_use: bool = False,
     ) -> Path:
         """Resolve, installing at the golden pin if missing or stale.
 
@@ -149,7 +212,12 @@ class ToolRegistry:
         (golden.json not fetched yet) never triggers a reinstall. The installer-venv
         fallback is a resolve-time convenience only: `tt update` still installs the
         pinned copy, which then wins at step 3. Two tt that find a tool stale at once
-        install it once: see install(), also for `reuse_concurrent`."""
+        install it once: see install(), also for `reuse_concurrent`.
+
+        `keep_in_use`, for a tool any version of which can serve the call at hand:
+        while a process runs out of the stale version's venv (processes_using), that
+        version is returned as it is, with a note, rather than reinstalled under the
+        running process; the pin takes over on the first call after it stops."""
         spec = self.spec(name)
         found = self._resolve_or_none(name)
         if found is not None:
@@ -161,6 +229,14 @@ class ToolRegistry:
                     spec, offline=offline, reuse_concurrent=reuse_concurrent
                 ).path
             if self._behind(spec) is None:
+                return path
+            users = self.processes_using(name) if keep_in_use else []
+            if users:
+                self._ui.note(
+                    f"{name} is in use ({describe_processes(users)}): running the "
+                    "installed version rather than replacing it under that process; "
+                    "the update waits until it stops."
+                )
                 return path
         result = self.install(spec, offline=offline, reuse_concurrent=reuse_concurrent)
         return result.path
@@ -187,6 +263,20 @@ class ToolRegistry:
         ):
             return None
         return installed.version, spec.golden_version
+
+    def processes_using(self, name: str) -> list[ToolProcess]:
+        """The processes running out of the venv tt installed uv tool `name` into.
+
+        Reinstalling (`uv tool install --force`) or removing a uv tool deletes that
+        venv, files a running process still loads from included. Empty for a tool tt
+        did not install there (not installed, an env/config override, another kind)."""
+        installed = self.state.get(name)
+        if installed is None or self.spec(name).kind != "uv-tool":
+            return []
+        venv = Path(os.path.realpath(installed.path)).parent.parent
+        if venv.parent != Path(os.path.realpath(self.paths.tools_dir)):
+            return []
+        return processes_under(venv)
 
     def install(
         self, spec: ToolSpec, *, offline: bool = False, reuse_concurrent: bool = False
