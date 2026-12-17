@@ -6,8 +6,9 @@
 Shape borrowed from gh and Node's update-notifier: the command that notices the state
 file is stale spawns a detached `tt self check-update` and moves on; the *next*
 interactive command prints a one-line notice. The version source is PyPI's JSON API,
-filtered the way pip filters its own self-check — final releases only, nothing yanked,
-nothing this interpreter cannot install (`requires_python`).
+filtered the way pip filters its own self-check — final releases only (pre-releases
+too on the beta channel), nothing yanked, nothing this interpreter cannot install
+(`requires_python`).
 
 Two contracts, one module. The *passive* path (`after_command`, run after every leaf)
 never opens a socket in-process: it reads the state file and at most spawns the
@@ -35,6 +36,7 @@ from typing import Any, Callable, Iterator
 import tomlkit
 
 from .. import __version__
+from ..channel import Channel, current_channel
 from ..config.paths import Paths
 from ..config.store import ConfigStore
 from ..telemetry.env import env_flag, is_ci
@@ -78,12 +80,18 @@ def _python_version() -> str:
     return ".".join(str(part) for part in sys.version_info[:3])
 
 
-def latest_release(doc: dict[str, Any], *, python_version: str | None = None) -> str | None:
-    """Newest final release this interpreter can install, or None.
+def latest_release(
+    doc: dict[str, Any],
+    *,
+    python_version: str | None = None,
+    prereleases: bool = False,
+) -> str | None:
+    """Newest release this interpreter can install, or None.
 
     Reads PyPI's project JSON (`releases` → version → list of files). A release counts
-    if it is not a pre/dev release, has at least one file that is not yanked, and that
-    file's `requires_python` admits the running interpreter."""
+    if it is not a dev release, is final unless `prereleases`, has at least one file
+    that is not yanked, and that file's `requires_python` admits the running
+    interpreter."""
     from packaging.specifiers import InvalidSpecifier, SpecifierSet
     from packaging.version import InvalidVersion, Version
 
@@ -94,7 +102,7 @@ def latest_release(doc: dict[str, Any], *, python_version: str | None = None) ->
             version = Version(raw)
         except InvalidVersion:
             continue
-        if version.is_prerelease or version.is_devrelease:
+        if version.is_devrelease or (version.is_prerelease and not prereleases):
             continue
         if not isinstance(files, list) or not files:
             continue
@@ -127,6 +135,16 @@ def is_newer(candidate: str | None, current: str | None) -> bool:
         return False
 
 
+def needs_install(latest: str | None, current: str, channel: Channel) -> bool:
+    """Whether `latest` should replace `current`: a newer release, or the stable
+    release that takes a pre-release back to the stable channel."""
+    from packaging.version import Version
+
+    if is_newer(latest, current):
+        return True
+    return channel is Channel.STABLE and Version(current).is_prerelease and latest not in (None, current)
+
+
 # -- source ------------------------------------------------------------------------
 def source_location() -> str:
     return os.environ.get(SOURCE_ENV) or DEFAULT_SOURCE
@@ -155,8 +173,8 @@ def fetch_document(source: str | None = None, *, timeout: float = FETCH_TIMEOUT_
 # -- state file --------------------------------------------------------------------
 class UpdateState:
     """`$TT_DATA_DIR/self-update.toml`: when we last looked, what we found, and which
-    tt version was running then — a cached `latest` is only meaningful next to the
-    version it was compared against, so an upgrade invalidates it by construction."""
+    tt version and channel it was for — a cached `latest` is only meaningful next to
+    both, so an upgrade or a channel switch invalidates it by construction."""
 
     def __init__(self, paths: Paths) -> None:
         self._file = paths.self_update_file
@@ -215,16 +233,29 @@ class UpdateState:
         self._file.parent.mkdir(parents=True, exist_ok=True)
         self._file.write_text(tomlkit.dumps(doc))
 
-    def is_stale(self, now: float | None = None) -> bool:
-        checked_at = self.load().get("checked_at")
-        if not isinstance(checked_at, (int, float)):
+    @staticmethod
+    def _channel_of(data: dict) -> str:
+        return str(data.get("channel", Channel.STABLE.value))
+
+    def is_stale(self, now: float | None = None, *, channel: Channel = Channel.STABLE) -> bool:
+        data = self.load()
+        checked_at = data.get("checked_at")
+        if not isinstance(checked_at, (int, float)) or self._channel_of(data) != channel.value:
             return True
         return (now if now is not None else time.time()) - checked_at >= CHECK_INTERVAL_S
 
-    def record(self, *, latest: str | None, current: str, now: float | None = None) -> None:
+    def record(
+        self,
+        *,
+        latest: str | None,
+        current: str,
+        channel: Channel = Channel.STABLE,
+        now: float | None = None,
+    ) -> None:
         data = self.load()
         data["checked_at"] = now if now is not None else time.time()
         data["current"] = current
+        data["channel"] = channel.value
         if latest is None:
             data.pop("latest", None)
         else:
@@ -249,10 +280,18 @@ class UpdateState:
         data["notified_at"] = now if now is not None else time.time()
         self.save(data)
 
-    def pending(self, current: str) -> str | None:
-        """A newer version recorded against *this* running version, else None."""
+    def cached_latest(self, current: str, *, channel: Channel = Channel.STABLE) -> str | None:
+        """The last recorded `latest` for this running version and channel, newer or not."""
         data = self.load()
-        if data.get("current") != current:
+        if data.get("current") != current or self._channel_of(data) != channel.value:
+            return None
+        latest = data.get("latest")
+        return str(latest) if latest else None
+
+    def pending(self, current: str, *, channel: Channel = Channel.STABLE) -> str | None:
+        """A newer version recorded against *this* running version and channel, else None."""
+        data = self.load()
+        if data.get("current") != current or self._channel_of(data) != channel.value:
             return None
         latest = data.get("latest")
         return str(latest) if is_newer(str(latest) if latest else None, current) else None
@@ -265,6 +304,7 @@ class CheckResult:
     source: str
     error: str | None = None
     busy: bool = False  # another check held the lock; nothing was fetched or recorded
+    channel: Channel = Channel.STABLE
 
     @property
     def newer(self) -> bool:
@@ -275,6 +315,7 @@ def run_check(
     paths: Paths,
     *,
     current: str | None = None,
+    channel: Channel = Channel.STABLE,
     timeout: float = FETCH_TIMEOUT_S,
     skip_if_busy: bool = False,
 ) -> CheckResult:
@@ -291,12 +332,16 @@ def run_check(
     with state.lock() as acquired:
         if not acquired:
             if skip_if_busy:
-                return CheckResult(current, None, source, error="another check is running", busy=True)
-            return _run_check_blocking(state, source, current, timeout)
-        return _fetch_and_record(state, source, current, timeout)
+                return CheckResult(
+                    current, None, source, error="another check is running", busy=True, channel=channel
+                )
+            return _run_check_blocking(state, source, current, channel, timeout)
+        return _fetch_and_record(state, source, current, channel, timeout)
 
 
-def _run_check_blocking(state: UpdateState, source: str, current: str, timeout: float) -> CheckResult:
+def _run_check_blocking(
+    state: UpdateState, source: str, current: str, channel: Channel, timeout: float
+) -> CheckResult:
     """Wait for the background check to release the lock, then look up ourselves (its
     result may be for a different source or already consumed; a lookup is cheap)."""
     try:
@@ -305,28 +350,31 @@ def _run_check_blocking(state: UpdateState, source: str, current: str, timeout: 
         with open(state._lock_path, "a+") as handle:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
             try:
-                return _fetch_and_record(state, source, current, timeout)
+                return _fetch_and_record(state, source, current, channel, timeout)
             finally:
                 with contextlib.suppress(OSError):
                     fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
     except ImportError:  # pragma: no cover - non-POSIX
-        return _fetch_and_record(state, source, current, timeout)
+        return _fetch_and_record(state, source, current, channel, timeout)
 
 
-def _fetch_and_record(state: UpdateState, source: str, current: str, timeout: float) -> CheckResult:
+def _fetch_and_record(
+    state: UpdateState, source: str, current: str, channel: Channel, timeout: float
+) -> CheckResult:
     try:
-        latest = latest_release(fetch_document(source, timeout=timeout))
+        document = fetch_document(source, timeout=timeout)
+        latest = latest_release(document, prereleases=channel is Channel.BETA)
     except Exception as exc:
         try:
-            state.record(latest=None, current=current)
+            state.record(latest=None, current=current, channel=channel)
         except Exception:
             pass
-        return CheckResult(current, None, source, error=f"{type(exc).__name__}: {exc}")
+        return CheckResult(current, None, source, error=f"{type(exc).__name__}: {exc}", channel=channel)
     try:
-        state.record(latest=latest, current=current)
+        state.record(latest=latest, current=current, channel=channel)
     except Exception as exc:
-        return CheckResult(current, latest, source, error=f"could not save state: {exc}")
-    return CheckResult(current, latest, source)
+        return CheckResult(current, latest, source, error=f"could not save state: {exc}", channel=channel)
+    return CheckResult(current, latest, source, channel=channel)
 
 
 # -- detached refresh ----------------------------------------------------------------
@@ -385,8 +433,9 @@ def after_command(appctx: Any, click_ctx: Any) -> None:
             return
         state = UpdateState(appctx.paths)
         current = __version__
-        pending = state.pending(current)
-        stale = state.is_stale()
+        channel = current_channel(appctx.config)
+        pending = state.pending(current, channel=channel)
+        stale = state.is_stale(channel=channel)
         if not pending and not stale:
             return
         # Layout detection costs a metadata scan, so it only runs on the two paths

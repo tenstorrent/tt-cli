@@ -56,11 +56,117 @@ def hf_home_dir(config: ConfigStore) -> Path:
     return Path.home() / ".cache" / "huggingface"
 
 
+# Where `tt model login` keeps the Hugging Face token when tt's secrets store is set
+# up: one key for every tool tt runs, outside any application's prefix.
+HF_TOKEN_SECRET = "huggingface/token"
+
+
+def hf_secrets_manager(config: ConfigStore | None):
+    """tt's secrets store when tt holds its keys, else None. Checking the key files
+    costs no network call, so a machine without a store pays nothing per lookup."""
+    paths = getattr(config, "paths", None)
+    if paths is None:
+        return None
+    from ..secrets import SecretsManager
+    from ..tools.runner import Runner
+
+    manager = SecretsManager(paths, config, Runner(sudo_command="", log_dir=paths.logs_dir))
+    return manager if manager.has_keys() else None
+
+
+def stored_hf_token(config: ConfigStore | None) -> str | None:
+    """The token `tt model login` put in tt's secrets store, or None. A store that is
+    stopped or unreachable reads as no token: the lookup must never fail a pull."""
+    manager = hf_secrets_manager(config)
+    if manager is None:
+        return None
+    try:
+        value = manager.get(HF_TOKEN_SECRET)
+    except Exception:  # noqa: BLE001 - any store trouble means "not from here"
+        return None
+    return (value or "").strip() or None
+
+
+def hf_whoami(token: str) -> str:
+    """The Hub account a token belongs to. A token the Hub refuses is a TTError, so
+    nothing stores a token that can't be used."""
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import HfHubHTTPError
+
+    try:
+        info = HfApi(token=token).whoami()
+    except HfHubHTTPError as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status in (401, 403):
+            raise TTError(
+                "Hugging Face refused that token.",
+                why="The Hub doesn't recognise it: it may be mistyped, revoked or expired.",
+                next_step="Create a read token at https://huggingface.co/settings/tokens and "
+                "log in again.",
+                exit_code=ExitCode.USAGE,
+                reason="model.login.token_invalid",
+            ) from None
+        raise TTError(
+            "Could not check the token with the Hugging Face Hub.",
+            why=f"The Hub answered HTTP {status}." if status else None,
+            next_step="Check the connection and try again.",
+            exit_code=ExitCode.ERROR,
+            reason="model.login.unreachable",
+        ) from None
+    except OSError as exc:
+        raise TTError(
+            "Could not reach the Hugging Face Hub to check the token.",
+            why=type(exc).__name__,
+            next_step="Check the connection and try again.",
+            exit_code=ExitCode.ERROR,
+            reason="model.login.unreachable",
+        ) from None
+    return str((info or {}).get("name") or "")
+
+
+def store_hf_token(config: ConfigStore, token: str) -> str:
+    """Check the token with the Hub and keep it in tt's secrets store, where every
+    tt pull and serve finds it (hf_token). Returns the Hub account name. Needs a
+    store tt holds the keys for (hf_secrets_manager); TTError otherwise."""
+    token = token.strip()
+    if not token:
+        raise TTError(
+            "No token was given.",
+            next_step="Pass the token, or run `tt model login` at a terminal to be prompted.",
+            exit_code=ExitCode.USAGE,
+            reason="model.login.token_empty",
+        )
+    manager = hf_secrets_manager(config)
+    if manager is None:
+        raise TTError(
+            "tt's secrets store isn't set up, so tt has nowhere safe to keep the token.",
+            next_step="Run `tt secrets init` first, or log in with `hf auth login`, which "
+            "keeps the token in a plain file.",
+            exit_code=ExitCode.CONFIG,
+            reason="model.login.no_store",
+        )
+    name = hf_whoami(token)
+    manager.put(HF_TOKEN_SECRET, token)
+    return name
+
+
+def remove_hf_token(config: ConfigStore) -> bool:
+    """Delete the token `tt model login` kept in tt's secrets store. False when there
+    was none. A token in Hugging Face's own file is `hf auth logout`'s to remove."""
+    manager = hf_secrets_manager(config)
+    if manager is None or not manager.exists(HF_TOKEN_SECRET):
+        return False
+    manager.delete(HF_TOKEN_SECRET)
+    return True
+
+
 def hf_token(config: ConfigStore | None) -> tuple[str, str] | None:
     """(token, source) for the Hugging Face token a serving tool should inherit,
-    or None. Sources, first wins: the shell's HF_TOKEN ("env"), then the login
-    store written by `hf auth login` / `huggingface-cli login` ("hf-login":
-    HF_TOKEN_PATH, else <hf_home>/token). The value itself is never printed.
+    or None. Sources, first wins: the shell's HF_TOKEN ("env"), then tt's secrets
+    store, where `tt model login` keeps it ("tt-secrets", HF_TOKEN_SECRET), then
+    the login store written by `hf auth login` / `huggingface-cli login`
+    ("hf-login": HF_TOKEN_PATH, else <hf_home>/token). The value itself is never
+    printed.
 
     tt-inference-server reads only the environment variable and getpass-prompts
     for it when it is unset — a prompt that goes to /dev/tty, which a watched
@@ -69,6 +175,9 @@ def hf_token(config: ConfigStore | None) -> tuple[str, str] | None:
     env_token = os.environ.get("HF_TOKEN", "").strip()
     if env_token:
         return env_token, "env"
+    secret = stored_hf_token(config)
+    if secret:
+        return secret, "tt-secrets"
     candidates = []
     token_path = os.environ.get("HF_TOKEN_PATH", "").strip()
     if token_path:
@@ -295,6 +404,9 @@ def download_weights(
         # inference server's own `hf download --exclude original/**` — for
         # Llama-class repos this halves the download.
         ignore_patterns=["original/*"],
+        # huggingface_hub finds HF_TOKEN and its own login file by itself, but not
+        # tt's secrets store.
+        token=(hf_token(config) or (None,))[0],
     )
     try:
         # pulled weights are served from the same cache, so they must be mountable

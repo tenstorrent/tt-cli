@@ -23,6 +23,31 @@ For these, tt pulls the image and starts the container itself, after asking you 
 
 To switch a web UI to another model, launch it again once the new model is served (add `--model NAME` if several are). tt recreates the container for that model on the same port and keeps your chats, whether it was running or stopped with `tt launch stop`.
 
+## TT Studio plugins: run one on its own
+
+A [TT Studio](https://github.com/tenstorrent/studio2) plugin is a folder with a `manifest.json` and a `Dockerfile`. From plugin SDK 1.7, the same plugin also runs without Studio:
+
+```bash
+tt launch plugin path/to/plugin
+```
+
+tt builds the folder's image with Docker's classic builder, as Studio does, and runs it with the settings Studio uses for every plugin. It builds on every launch and replaces an existing container, so edits to the folder take effect; the builder's cache keeps an unchanged build quick, and the volumes are kept:
+- a read-only root
+- no capabilities
+- a named volume for each `storage` entry
+- the manifest's memory and CPU
+
+The plugin runs in standalone mode, and its text and vision calls go to the model tt found. An image or speech capability shows as not set up until you give it a server with `--cap`. It's published on `127.0.0.1` only, because a standalone plugin has no login of its own. tt prints the app's URL and the plugin's settings page, `/_tt/configure`, where you set its options.
+
+- `--cap CAPABILITY=URL` (repeatable) gives one capability its own server, e.g. `--cap image-generation=http://127.0.0.1:8001/v1`. The discovered model serves the rest.
+- `--image TAG` runs an image that's already built, instead of building the folder.
+- `--host-network` is for a host whose firewall drops traffic from containers to the model's port, as ufw does by default. The plugin shares the host's network, binds `127.0.0.1` only, and reaches the model over loopback. The plugin's own internal ports are then the host's, so two plugins that use the same port can't run side by side.
+- `tt launch stop plugin:<id>` stops it. `tt launch disconnect plugin:<id>` removes the container and keeps its volumes.
+- A plugin on an older SDK is refused, with the version it needs.
+- **Hardware.** A manifest's `requires.hardware` lists the boards the plugin runs on, in tt's names (`p150x4`, `n300`). tt checks it against this box before it builds anything, and refuses the plugin when the box isn't listed. When tt can't tell the board, it warns and goes on. The names must match exactly what tt reports for a box, which the refusal names: a QuietBox 2, for example, is `p300x2`, so a manifest that lists only `p150x4` refuses it.
+- **Secrets come from `tt secrets`.** For each secret the manifest declares, tt reads `tt-studio/plugins/<id>/<NAME>` from its store. That's the path TT Studio uses, so one value serves both. tt writes the secret as a read-only file into a private folder in your runtime directory and mounts it at `/run/secrets`. Values never appear on a command line or in the environment. The plan lists which secrets are set. For a missing one it prints the command to store it: `tt secrets put tt-studio/plugins/<id>/<NAME>`, then launch again. The plugin's settings page shows the same command, and keeps no copy. `tt launch disconnect` removes the folder.
+- **Sharing on the local network: `--lan`.** The plugin's UI is also served to the LAN, on port 8091 (or the next free one; `--lan-port` picks it), to anyone who opens the link tt prints once the plugin is ready. Visitors use the app as you but can't reach its settings page, `/_tt` or anything outside the UI, and each launch makes a new link and turns the old one off. It's plain HTTP, so share only on a network you trust. Your own address stays on `127.0.0.1`. `tt launch stop plugin:<id>` stops sharing. Needs plugin SDK 1.8.2; the rules every host follows are in studio2's `docs/plugin-ui-sharing.md`.
+
 ## Terminal coding agents: you install them, tt configures them
 
 tt never installs these. Install the agent yourself, then `tt launch` writes the smallest config needed to reach your model and hands the terminal over to the agent.
