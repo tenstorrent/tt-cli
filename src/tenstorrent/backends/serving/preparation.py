@@ -44,6 +44,9 @@ class Preparation:
         #: Neither backend reports bytes through a pipe, so this is what lets
         #: the watcher measure the download itself (see progress/weights.py).
         self.weights_repo: str | None = None
+        #: the container the backend says already runs this model, when it
+        #: refused to start a second one (the watcher checks it with docker)
+        self.already_running: str | None = None
 
     def feed(self, line: str) -> list[Event]:
         raise NotImplementedError
@@ -143,6 +146,9 @@ class ModelManagerPreparation(Preparation):
         if event is not None:
             self._events = True
             return self._consume(event)
+        already = _ALREADY_RUNNING_RE.search(line)
+        if already:
+            self.already_running = already.group("name")
         if line.strip():
             self._tail.append(line.strip())
             del self._tail[:-40]
@@ -277,6 +283,11 @@ class ModelManagerPreparation(Preparation):
                 return self.container
         return None
 
+
+#: tt-model refusing a second serve of a model that is up (container_cli.py:
+#: serve_container), naming the container that runs it. Prose, so re-check on
+#: a tt-model pin bump; if it changes, the refusal is reported as a failure again.
+_ALREADY_RUNNING_RE = re.compile(r"(?P<name>[\w.-]+) is already running\. Stop it first")
 
 #: tt-model's `--verbose` rows (console.step / _render_result). `--verbose` is a
 #: global option, so it sits before the subcommand and is never swept into

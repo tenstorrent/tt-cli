@@ -27,6 +27,7 @@ A backend has to report two things:
 3. **Boot.** Container log lines drive the boot rows. The template is chosen from the model's engine: `VLLM_PHASES` for vLLM, `MEDIA_PHASES` for media and forge models.
 4. **Ready.** The endpoint decides readiness, not the log. A serve is ready when `/v1/models` answers, `/health` returns 200 (or 404), and the container is running and publishes the probed port. The last check stops another server on the same port from passing as this one.
 5. **Failure.** The serve fails if the backend exits non-zero, the container's log stream ends before ready, or the log reports a fatal device error. On a fatal device error tt stops the container, which would otherwise keep the device held. The wait is bounded by `TT_SERVE_READY_TIMEOUT` (default 3600 seconds), and on a timeout the container is left running.
+6. **Already up.** When the backend refuses because the model is already running (tt-model names the container), and docker confirms that container runs, the serve is not a failure: tt says the model is already serving (or still starting), on which chips and at which endpoint, and exits 0.
 
 Every line from both stages is written to `serve-<model>-<timestamp>.log` in tt's logs directory, and `--verbose` also prints them as they arrive.
 

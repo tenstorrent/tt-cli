@@ -1149,3 +1149,69 @@ def test_sigint_is_only_taken_over_from_an_inherited_ignore():
     finally:
         signal.signal(signal.SIGINT, before)
 
+
+# -- a model that is already serving (tt-cli#176) ------------------------------------------
+#: tt-model d121c50 refusing a second serve of a running model (container_cli.py), as it
+#: prints it: after its port walk, red, on stderr, exit 1.
+ALREADY_RUNNING = textwrap.dedent(
+    '''
+    import sys
+    print("  \\u2022 port 20000 is in use; serving on 20001 instead")
+    print("tt-model-m-default is already running. Stop it first:  tt-model stop ns/m",
+          file=sys.stderr)
+    sys.exit(1)
+    '''
+)
+
+
+@pytest.mark.parametrize("answering, starting", [(True, False), (False, True)])
+def test_a_model_that_is_already_serving_is_reported_where_it_runs(
+    harness, monkeypatch, answering, starting
+):
+    harness.script.write_text(ALREADY_RUNNING)
+    result = harness(
+        probe_answers=(answering,) * 5, capture=_inspected(devices="0"),
+        prepare=ModelManagerPreparation("ns/m"), monkeypatch=monkeypatch,
+    )
+    assert result.ready and result.already
+    assert result.starting is starting
+    assert result.container == "tt-model-m-default"
+    assert result.endpoint == "http://127.0.0.1:20000/v1"
+    assert result.chips == (0,)
+
+
+def test_a_refusal_naming_a_container_that_is_gone_stays_a_failure(harness, monkeypatch):
+    """tt-model's word is checked: what it names must be running. And its own
+    commands are spelled the way a tt user types them."""
+    harness.script.write_text(ALREADY_RUNNING)
+    with pytest.raises(TTError) as excinfo:
+        harness(
+            probe_answers=(True,) * 5, capture=_gone,
+            prepare=ModelManagerPreparation("ns/m"), monkeypatch=monkeypatch,
+        )
+    assert excinfo.value.exit_code is ExitCode.TOOL_FAILED
+    assert "tt model stop ns/m" in excinfo.value.why
+    assert "tt-model stop" not in excinfo.value.why
+
+
+def test_tt_model_commands_in_its_messages_are_given_as_tt_commands():
+    said = (
+        "image tt-model/x:1 is not loaded; tt-model pull ns/m, or tt-model serve "
+        "ns/m --local-only; tt-model-m-default is up: tt-model logs ns/m -f"
+    )
+    assert boot._tt_spelling(said) == (
+        "image tt-model/x:1 is not loaded; tt model pull ns/m, or tt serve "
+        "ns/m --local-only; tt-model-m-default is up: tt model logs ns/m -f"
+    )
+
+
+def test_a_backend_diagnosis_is_given_in_tt_commands_too(tmp_path):
+    err = boot._boot_error(
+        "ns/m", ModelManagerPreparation("ns/m"), raw_log=tmp_path / "serve.log",
+        exited=True, deadline_s=0,
+        diagnosis={"cause": "no free chips", "detail": "tt-model ps lists them",
+                   "actions": ["tt-model stop ns/other"]},
+    )
+    assert err.why == "tt model ps lists them"
+    assert err.next_step == "tt model stop ns/other"
+

@@ -421,6 +421,67 @@ def test_serve_offline_makes_tt_model_use_the_local_bundle(
 
 
 @pytest.fixture
+def already_serving(fake_model_manager, monkeypatch):
+    """tt-model refuses: the bundle's container is up, on chip 1, publishing 20000.
+    docker's answers about it are stubbed where tt asks them (boot.py)."""
+    from tenstorrent.backends.serving import boot
+
+    monkeypatch.setenv("FAKE_TT_MODEL_ALREADY_RUNNING", "tt-model-bundle-default")
+    monkeypatch.setattr(boot, "_inspect_ports", lambda runner, runtime, name: (True, {20000}))
+    monkeypatch.setattr(boot, "_held_chips", lambda runner, runtime, name: (True, (1,)))
+    monkeypatch.setattr(boot, "_labels", lambda runner, runtime, name: {})
+    monkeypatch.setattr(boot, "_answering", lambda *args, **kwargs: True)
+    return fake_model_manager
+
+
+@pytest.mark.fakes_only
+def test_serving_a_bundle_that_is_already_serving_says_where_and_exits_0(
+    runner, already_serving, isolated_dirs
+):
+    """A second `tt serve` of a running bundle is not a failure (tt-cli#176): it
+    says where the first one is, and names no tt-model command."""
+    result = runner.invoke(app, ["serve", "ns/bundle"])
+    assert result.exit_code == 0, result.output
+    text = " ".join(result.output.split())
+    assert "ns/bundle is already serving" in text
+    assert "chip 1" in text
+    assert "http://127.0.0.1:20000/v1" in text
+    assert "Nothing new was started" in text
+    assert "tt model stop ns/bundle" in text
+    assert "tt-model stop" not in text
+    assert "TOOL_FAILED" not in text
+
+
+@pytest.mark.fakes_only
+def test_already_serving_in_json_names_the_container_and_chips(
+    runner, already_serving, isolated_dirs
+):
+    result = runner.invoke(app, ["serve", "ns/bundle", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["already_serving"] is True
+    assert payload["ready"] is True
+    assert payload["container"] == "tt-model-bundle-default"
+    assert payload["chips"] == [1]
+    assert payload["endpoint"] == "http://127.0.0.1:20000/v1"
+
+
+@pytest.mark.fakes_only
+def test_a_refusal_for_a_container_that_is_not_running_is_still_an_error(
+    runner, fake_model_manager, monkeypatch, isolated_dirs
+):
+    from tenstorrent.backends.serving import boot
+
+    monkeypatch.setenv("FAKE_TT_MODEL_ALREADY_RUNNING", "tt-model-bundle-default")
+    monkeypatch.setattr(boot, "_inspect_ports", lambda runner, runtime, name: (False, set()))
+    result = runner.invoke(app, ["serve", "ns/bundle"])
+    assert result.exit_code == ExitCode.TOOL_FAILED
+    text = " ".join(result.output.split())
+    assert "Stop it first: tt model stop" in text  # the panel may wrap the name
+    assert "tt-model stop" not in text
+
+
+@pytest.fixture
 def local_manifest(tmp_path):
     """A locally built package: its manifest on disk, not on the Hub or in the catalog."""
     path = tmp_path / "cohost-vision" / "tt_kernel_manifest.json"

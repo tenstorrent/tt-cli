@@ -93,6 +93,13 @@ class BootResult:
     check: readiness.ReadyCheck | None = None
     #: a co-host group's members, as its status endpoint reports them
     members: dict[str, readiness.CohostMember] = field(default_factory=dict)
+    #: this serve started nothing: the backend found the model already up, and
+    #: `container` is the one serving it
+    already: bool = False
+    #: with `already`: that container has not answered yet
+    starting: bool = False
+    #: the chips `container` holds, when docker can say
+    chips: tuple[int, ...] = ()
 
 
 class StoppedWatching(KeyboardInterrupt):
@@ -169,9 +176,15 @@ def report_watched(
         "endpoint": result.endpoint,
         "container": result.container,
         "log": str(result.raw_log),
-        "ready_seconds": round(result.elapsed, 1),
+        "ready_seconds": None if result.already else round(result.elapsed, 1),
         "timings": ui.timings.to_dict(),
     }
+    if result.already:
+        payload |= {
+            "already_serving": True,
+            "ready": not result.starting,
+            "chips": list(result.chips),
+        }
     check = result.check
     if check is not None and check.how == readiness.COHOST:
         payload |= {
@@ -227,7 +240,8 @@ def _ready_card(data: dict):
     """The end-of-serve card: where the server is, and what to do with it next.
     A co-host group lists its members and status endpoint (and `tt launch` when
     a member speaks the OpenAI API), and a server without the OpenAI API its
-    health URL, instead of the OpenAI client rows."""
+    health URL, instead of the OpenAI client rows. A model that was already
+    serving gets the same rows under its own title, with the chips it holds."""
     name = data["model"]
     ready_by = data.get("ready_by")
     if ready_by == readiness.COHOST:
@@ -246,13 +260,29 @@ def _ready_card(data: dict):
             ("models", f"curl {data['endpoint']}/models"),
             ("chat", "tt launch"),
         ]
+    logs_stop = [
+        f"[muted]Logs · tt model logs {name} --follow[/muted]",
+        f"[muted]Stop · tt model stop {name}[/muted]",
+    ]
+    if data.get("already_serving"):
+        held = data.get("chips") or []
+        if held:
+            rows.insert(0, ("chip" if len(held) == 1 else "chips", ", ".join(map(str, held))))
+        state = "serving" if data.get("ready") else "starting"
+        return ready_panel(
+            f"{name} is already {state}",
+            rows,
+            footer_lines=[
+                f"[muted]Nothing new was started · {data['container']}[/muted]",
+                *logs_stop,
+            ],
+        )
     return ready_panel(
         f"{name} ready",
         rows,
         footer_lines=[
             f"[muted]Ready in {fmt_duration(data['ready_seconds'])} · via {data['backend']}[/muted]",
-            f"[muted]Logs · tt model logs {name} --follow[/muted]",
-            f"[muted]Stop · tt model stop {name}[/muted]",
+            *logs_stop,
         ],
     )
 
@@ -460,6 +490,8 @@ def watch_serve(
             proc=proc, port=port, runner=runner, runtime=runtime, deadline=deadline,
             weights=WeightsProgress(weights_cache, token=hf_token) if weights_cache else None,
         )
+        if outcome == "failed" and _adopt_already_running(runner, runtime, prepare):
+            outcome = "already"
         base_url = endpoint_for(prepare, port)
         container = trackers.get("container")
         if outcome == "ready":
@@ -467,6 +499,10 @@ def watch_serve(
             # The one row the endpoint proves rather than a log: /v1/models
             # answered, which is what makes `tt launch` work straight after.
             view.instant(READY_ROW)
+        elif outcome == "already":
+            # The backend refused because this very model is up already: that
+            # answers "serve it", so it is reported where it runs, not failed.
+            view.note(f"already running as {prepare.container}")
         elif outcome == "no-container":
             # The backend named no container. Either it started none, or it
             # says so in a way we no longer recognise — so there is nothing to
@@ -496,10 +532,41 @@ def watch_serve(
         # has none.
         chat = next((m.port for m in members.values() if m.chat), None)
         base_url = f"http://127.0.0.1:{chat}/v1" if chat else None
+    if outcome == "already":
+        container_name = str(prepare.container)
+        answering = _answering(
+            runner, runtime, prepare, port, _labels(runner, runtime, container_name),
+            media="media" in (prepare.engines() or engines),
+        )
+        return BootResult(
+            True, base_url, prepare.container, raw_log, time.monotonic() - started,
+            check=check, members=members, already=True, starting=not answering,
+            chips=_held_chips(runner, runtime, container_name)[1],
+        )
     return BootResult(
         True, base_url, prepare.container, raw_log, time.monotonic() - started,
         check=check, members=members,
     )
+
+
+def _adopt_already_running(runner: Runner, runtime: str, prepare: Preparation) -> bool:
+    """Whether the backend refused only because this model is already up, in a
+    container that is still running; that container becomes this serve's.
+
+    tt-model refuses a second serve of a running model (same bundle, profile and
+    instance) before it does anything else, and names the container. Its word
+    is checked with docker: a name that is not running is the failure it reads
+    as.
+    """
+    name = getattr(prepare, "already_running", None)
+    if not name:
+        return False
+    running, ports = _inspect_ports(runner, runtime, name)
+    if not running:
+        return False
+    prepare.container = name
+    prepare.endpoint_port = min(ports, default=None)
+    return True
 
 
 def _held_chips(
@@ -1033,9 +1100,11 @@ def _boot_error(
         # The backend worked out why itself; it knows things we do not.
         return TTError(
             f"{model_name} could not start: "
-            f"{_text(diagnosis.get('cause')) or 'the boot failed'}.",
-            why=_text(diagnosis.get("detail")) or _text(diagnosis.get("evidence")) or None,
-            next_step="  ".join(str(a) for a in diagnosis.get("actions") or ()) or None,
+            f"{_tt_spelling(_text(diagnosis.get('cause'))) or 'the boot failed'}.",
+            why=_tt_spelling(_text(diagnosis.get("detail")) or _text(diagnosis.get("evidence")))
+            or None,
+            next_step="  ".join(_tt_spelling(str(a)) for a in diagnosis.get("actions") or ())
+            or None,
             exit_code=ExitCode.TOOL_FAILED,
             details={"log_path": str(raw_log)},
         )
@@ -1083,7 +1152,7 @@ def _boot_error(
             f"{model_name} stopped before the server was ready.",
             # The log first: `cause` only ever says "exited with status 1", while
             # the line the tool printed on its way out names the actual reason.
-            why=_last_meaningful(evidence) or (cause.what if cause else None),
+            why=_tt_spelling(_last_meaningful(evidence) or (cause.what if cause else "")) or None,
             next_step="The saved output has the full traceback."
             if verbose
             else "Re-run with `tt --verbose serve` to watch the server's own output "
@@ -1104,6 +1173,22 @@ def _boot_error(
 
 
 _NOISE_PREFIXES = ("^", 'File "', "return ", "self.", "raise ")
+#: tt-model's commands that tt has, as a tt user types them. tt quotes
+#: tt-model's own words in its errors, and `tt-model stop …` there names a
+#: program the user never ran and may not have on PATH (tt runs its own pin).
+#: `\s` after the name, so a container name (`tt-model-xvla-…`) is left alone.
+_TT_MODEL_COMMAND_RE = re.compile(
+    r"\btt-model\s+(serve|stop|logs|pull|rm|ps|info|profiles|check|login|search)\b"
+)
+
+
+def _tt_spelling(text: str) -> str:
+    """`tt-model stop X` as `tt model stop X`, `tt-model serve X` as `tt serve X`."""
+    return _TT_MODEL_COMMAND_RE.sub(
+        lambda m: "tt serve" if m.group(1) == "serve" else f"tt model {m.group(1)}", text
+    )
+
+
 def _last_meaningful(evidence: Sequence[str]) -> str | None:
     """The last line that reads like a cause, skipping traceback scaffolding."""
     for line in reversed([ln.strip() for ln in evidence if ln.strip()]):
