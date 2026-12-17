@@ -150,6 +150,47 @@ def store_hf_token(config: ConfigStore, token: str) -> str:
     return name
 
 
+def login_hf_token(config: ConfigStore, token: str) -> tuple[str, str]:
+    """Check the token with the Hub and keep it: in tt's secrets store when that works,
+    else in Hugging Face's own login file, as `hf auth login` would. Returns
+    (account, where) with where "tt-secrets" or "hf-login" (hf_token's source names).
+
+    The fallback covers a store that isn't set up and one that is down, sealed or
+    unreachable, so a broken store never leaves a valid token unusable. A token the
+    Hub refuses is not kept anywhere."""
+    token = token.strip()
+    if not token:
+        raise TTError(
+            "No token was given.",
+            next_step="Pass the token, or run `tt model login` at a terminal to be prompted.",
+            exit_code=ExitCode.USAGE,
+            reason="model.login.token_empty",
+        )
+    name = hf_whoami(token)
+    manager = hf_secrets_manager(config)
+    if manager is not None:
+        try:
+            manager.put(HF_TOKEN_SECRET, token)
+            return name, "tt-secrets"
+        except Exception:  # noqa: BLE001 - any store trouble: keep it where HF would
+            pass
+    _write_hf_login_file(config, token)
+    return name, "hf-login"
+
+
+def _write_hf_login_file(config: ConfigStore, token: str) -> None:
+    """Write the token where hf_token's "hf-login" source reads it (HF_TOKEN_PATH, else
+    <hf_home>/token), owner-only, replacing the file in one step."""
+    configured = os.environ.get("HF_TOKEN_PATH", "").strip()
+    path = Path(configured).expanduser() if configured else hf_home_dir(config) / "token"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(token)
+    os.replace(tmp, path)
+
+
 def remove_hf_token(config: ConfigStore) -> bool:
     """Delete the token `tt model login` kept in tt's secrets store. False when there
     was none. A token in Hugging Face's own file is `hf auth logout`'s to remove."""
