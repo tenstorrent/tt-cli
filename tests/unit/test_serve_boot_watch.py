@@ -1164,20 +1164,94 @@ ALREADY_RUNNING = textwrap.dedent(
 )
 
 
-@pytest.mark.parametrize("answering, starting", [(True, False), (False, True)])
-def test_a_model_that_is_already_serving_is_reported_where_it_runs(
-    harness, monkeypatch, answering, starting
-):
+def test_a_model_that_is_already_serving_is_reported_where_it_runs(harness, monkeypatch):
+    """It answers: nothing is started and nothing replayed, it is ready now."""
     harness.script.write_text(ALREADY_RUNNING)
+    output = OutputManager()
+    output.status_console = Console(file=io.StringIO(), width=200)
     result = harness(
-        probe_answers=(answering,) * 5, capture=_inspected(devices="0"),
+        probe_answers=(True,) * 5, capture=_inspected(devices="0"), output=output,
         prepare=ModelManagerPreparation("ns/m"), monkeypatch=monkeypatch,
     )
     assert result.ready and result.already
-    assert result.starting is starting
     assert result.container == "tt-model-m-default"
     assert result.endpoint == "http://127.0.0.1:20000/v1"
     assert result.chips == (0,)
+    shown = output.status_console.file.getvalue()
+    assert "already running as tt-model-m-default" in shown
+    assert "following its boot" not in shown
+    assert "✓ endpoint answering" in shown
+
+
+def test_a_model_that_is_already_starting_is_followed_until_it_answers(harness, monkeypatch):
+    """Still booting (a serve before it was Ctrl-C'd at the device open): tt
+    follows that container's boot as if it had started it, and returns only
+    once the probe passes — exit 0 means `tt launch` works, here as anywhere."""
+    harness.script.write_text(ALREADY_RUNNING)
+    judged = []
+    answering = boot._answering
+
+    def spy(*args, **kwargs):
+        judged.append(answering(*args, **kwargs))
+        return judged[-1]
+
+    monkeypatch.setattr(boot, "_answering", spy)
+    output = OutputManager()
+    output.status_console = Console(file=io.StringIO(), width=200)
+    result = harness(
+        probe_answers=(False, False, False, True), logs_linger=5.0, output=output,
+        capture=_inspected(devices="2"), prepare=ModelManagerPreparation("ns/m"),
+        monkeypatch=monkeypatch,
+    )
+    assert result.ready and result.already
+    assert result.container == "tt-model-m-default"
+    assert result.chips == (2,)
+    assert judged[-1] is True and judged.count(True) == 1 and len(judged) >= 2
+    shown = output.status_console.file.getvalue()
+    assert "already running as tt-model-m-default · following its boot" in shown
+    assert "✓ Tenstorrent device opened" in shown  # its log drove the rows
+    assert shown.rstrip().endswith("✓ endpoint answering")
+
+
+def test_a_model_that_never_answers_is_not_reported_ready(harness, monkeypatch):
+    """Already up and stuck at the device open: the same bound as a fresh boot,
+    and its end is the same error — never exit 0 for a server that is not there."""
+    harness.script.write_text(ALREADY_RUNNING)
+    monkeypatch.setenv(boot.READY_TIMEOUT_ENV, "2")
+    with pytest.raises(TTError) as excinfo:
+        harness(
+            container_body="2026-12-17 18:52:00 | info | Device | Opening user mode device driver\n",
+            probe_answers=(False,) * 500, logs_linger=10.0, capture=_inspected(devices="2"),
+            prepare=ModelManagerPreparation("ns/m"), monkeypatch=monkeypatch,
+        )
+    err = excinfo.value
+    assert err.exit_code is ExitCode.TOOL_FAILED
+    assert "did not report ready" in err.what
+    assert "already running" not in (err.why or "")  # its own log, not the refusal
+
+
+def test_ctrl_c_while_following_a_model_that_was_already_starting(harness, monkeypatch):
+    harness.script.write_text(ALREADY_RUNNING)
+    with pytest.raises(boot.StoppedWatching) as excinfo:
+        harness(
+            probe_answers=(False,) * 50, logs_linger=1.0, logs_exit=130,
+            capture=_inspected(devices="2"), prepare=ModelManagerPreparation("ns/m"),
+            monkeypatch=monkeypatch,
+        )
+    stopped = excinfo.value
+    assert (stopped.container, stopped.running, stopped.chips) == ("tt-model-m-default", True, (2,))
+
+
+def test_a_model_that_was_already_starting_and_died_fails_the_serve(harness, monkeypatch):
+    harness.script.write_text(ALREADY_RUNNING)
+    with pytest.raises(TTError) as excinfo:
+        harness(
+            container_body="RuntimeError: device init failed hard\n",
+            probe_answers=(False,) * 50, logs_exit=0, capture=_inspected(devices="2"),
+            prepare=ModelManagerPreparation("ns/m"), monkeypatch=monkeypatch,
+        )
+    assert excinfo.value.exit_code is ExitCode.TOOL_FAILED
+    assert "RuntimeError: device init failed hard" in (excinfo.value.why or "")
 
 
 def test_a_refusal_naming_a_container_that_is_gone_stays_a_failure(harness, monkeypatch):

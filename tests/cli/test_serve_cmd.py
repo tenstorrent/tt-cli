@@ -460,10 +460,32 @@ def test_already_serving_in_json_names_the_container_and_chips(
     assert result.exit_code == 0, result.output
     payload = json.loads(result.stdout)
     assert payload["already_serving"] is True
-    assert payload["ready"] is True
     assert payload["container"] == "tt-model-bundle-default"
     assert payload["chips"] == [1]
     assert payload["endpoint"] == "http://127.0.0.1:20000/v1"
+
+
+@pytest.mark.fakes_only
+@pytest.mark.parametrize("json_flag", [[], ["--json"]])
+def test_a_bundle_that_is_already_up_but_not_answering_is_never_reported_ready(
+    runner, already_serving, monkeypatch, isolated_dirs, json_flag
+):
+    """Up but not answering (stuck at the device open, say): tt follows it like
+    a fresh boot, so exit 0 still means the endpoint answers. Here the fake
+    docker has no such container to follow, so the serve fails: what matters is
+    that it is not a ready card, nor `"already_serving": true` on stdout.
+    (Following it to ready is in tests/unit/test_serve_boot_watch.py.)"""
+    from tenstorrent.backends.serving import boot
+
+    monkeypatch.setattr(boot, "_answering", lambda *args, **kwargs: False)
+    result = runner.invoke(app, ["serve", "ns/bundle", *json_flag])
+    assert result.exit_code == ExitCode.TOOL_FAILED, result.output
+    text = " ".join(result.output.split())
+    if not json_flag:
+        assert "following its boot" in text
+    assert "is already serving" not in text
+    assert "already_serving" not in result.stdout
+    assert "tt-model stop" not in text
 
 
 @pytest.mark.fakes_only

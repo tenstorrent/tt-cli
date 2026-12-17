@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
 import json
 import os
 import re
@@ -98,11 +99,9 @@ class BootResult:
     #: a co-host group's members, as its status endpoint reports them
     members: dict[str, readiness.CohostMember] = field(default_factory=dict)
     #: this serve started nothing: the backend found the model already up, and
-    #: `container` is the one serving it
+    #: `container` is the one serving it (followed to ready if it was starting)
     already: bool = False
-    #: with `already`: that container has not answered yet
-    starting: bool = False
-    #: the chips `container` holds, when docker can say
+    #: with `already`: the chips `container` holds, when docker can say
     chips: tuple[int, ...] = ()
 
 
@@ -184,11 +183,7 @@ def report_watched(
         "timings": ui.timings.to_dict(),
     }
     if result.already:
-        payload |= {
-            "already_serving": True,
-            "ready": not result.starting,
-            "chips": list(result.chips),
-        }
+        payload |= {"already_serving": True, "chips": list(result.chips)}
     check = result.check
     if check is not None and check.how == readiness.COHOST:
         payload |= {
@@ -272,9 +267,8 @@ def _ready_card(data: dict):
         held = data.get("chips") or []
         if held:
             rows.insert(0, ("chip" if len(held) == 1 else "chips", ", ".join(map(str, held))))
-        state = "serving" if data.get("ready") else "starting"
         return ready_panel(
-            f"{name} is already {state}",
+            f"{name} is already serving",
             rows,
             footer_lines=[
                 f"[muted]Nothing new was started · {data['container']}[/muted]",
@@ -501,15 +495,28 @@ def watch_serve(
 
         view.plan([*prepare.planned, *_boot_steps(engines)])
         view.begin(prepare.label, placeholder=True)
-        proc = runner.popen_piped(argv, env=env, cwd=cwd, tool=tool)
-        outcome = _watch(
-            view, prepare, trackers, engines, keep,
-            proc=proc, port=port, runner=runner, runtime=runtime, deadline=deadline,
+        watch = functools.partial(
+            _watch, view, prepare, trackers, engines, keep,
+            port=port, runner=runner, runtime=runtime, deadline=deadline,
             weights=WeightsProgress(weights_cache, token=hf_token) if weights_cache else None,
             model_name=model_name,
         )
-        if outcome == "failed" and _adopt_already_running(runner, runtime, prepare):
-            outcome = "already"
+        outcome = watch(proc=runner.popen_piped(argv, env=env, cwd=cwd, tool=tool))
+        already = outcome == "failed" and _adopt_already_running(runner, runtime, prepare)
+        if already:
+            # The backend refused because this very model is up already: that
+            # answers "serve it", but only once it answers. One still starting
+            # is followed as if this serve had started it — its log, the same
+            # probe, Ctrl-C and bound — so `tt serve` still returns only when
+            # `tt launch` straight afterwards works.
+            media = "media" in (prepare.engines() or engines)
+            labels = _labels(runner, runtime, str(prepare.container))
+            if _answering(runner, runtime, prepare, port, labels, media=media):
+                view.note(f"already running as {prepare.container}")
+                outcome = "ready"
+            else:
+                view.note(f"already running as {prepare.container} · following its boot")
+                outcome = watch(proc=None)
         base_url = endpoint_for(prepare, port)
         container = trackers.get("container")
         if outcome == "ready":
@@ -517,10 +524,6 @@ def watch_serve(
             # The one row the endpoint proves rather than a log: /v1/models
             # answered, which is what makes `tt launch` work straight after.
             view.instant(READY_ROW)
-        elif outcome == "already":
-            # The backend refused because this very model is up already: that
-            # answers "serve it", so it is reported where it runs, not failed.
-            view.note(f"already running as {prepare.container}")
         elif outcome == "no-container":
             # The backend named no container. Either it started none, or it
             # says so in a way we no longer recognise — so there is nothing to
@@ -533,14 +536,22 @@ def watch_serve(
             )
         else:
             view.fail()
+            if already:
+                # The container's own log, never the refusal that led to it.
+                evidence_from, diagnosis = container or PhaseTracker(()), None
+            else:
+                evidence_from = (
+                    container if container is not None and container.evidence() else prepare
+                )
+                diagnosis = getattr(prepare, "diagnosis", None)
             raise _boot_error(
                 model_name,
-                container if container is not None and container.evidence() else prepare,
+                evidence_from,
                 raw_log=raw_log,
                 exited=outcome != "timeout",
                 deadline_s=int(deadline - started),
                 verbose=output.verbose,
-                diagnosis=getattr(prepare, "diagnosis", None),
+                diagnosis=diagnosis,
             )
 
     check, members = _ready_detail(runner, runtime, str(prepare.container))
@@ -550,20 +561,10 @@ def watch_serve(
         # has none.
         chat = next((m.port for m in members.values() if m.chat), None)
         base_url = f"http://127.0.0.1:{chat}/v1" if chat else None
-    if outcome == "already":
-        container_name = str(prepare.container)
-        answering = _answering(
-            runner, runtime, prepare, port, _labels(runner, runtime, container_name),
-            media="media" in (prepare.engines() or engines),
-        )
-        return BootResult(
-            True, base_url, prepare.container, raw_log, time.monotonic() - started,
-            check=check, members=members, already=True, starting=not answering,
-            chips=_held_chips(runner, runtime, container_name)[1],
-        )
     return BootResult(
         True, base_url, prepare.container, raw_log, time.monotonic() - started,
-        check=check, members=members,
+        check=check, members=members, already=already,
+        chips=_held_chips(runner, runtime, str(prepare.container))[1] if already else (),
     )
 
 
@@ -613,7 +614,7 @@ def _watch(
     engines: Sequence[str],
     keep: Callable[[str], None],
     *,
-    proc: subprocess.Popen,
+    proc: subprocess.Popen | None,
     port: int,
     runner: Runner,
     runtime: str,
@@ -628,9 +629,14 @@ def _watch(
     authority on ready — the logs only decide which row is active — and the
     container going away is the authority on failure. Ctrl-C raises
     StoppedWatching, saying what it leaves running.
+
+    With no `proc`, there is no backend: `prepare.container` is one that was
+    already up, and only its boot is followed.
     """
     selector = selectors.DefaultSelector()
-    selector.register(proc.stdout, selectors.EVENT_READ)
+    backend_out = proc.stdout if proc is not None else None
+    if backend_out is not None:
+        selector.register(backend_out, selectors.EVENT_READ)
     backend = LineSplitter()
     tail = LineSplitter()
     state: dict[str, object] = {
@@ -675,6 +681,9 @@ def _watch(
             tool=runtime, check=False,
         )
         if exists.returncode != 0:
+            # Not created yet — unless there is no backend to create it: a
+            # container that was up and has since been removed is gone.
+            state["gone"] = proc is None
             return
         state["labels"] = _labels(runner, runtime, str(prepare.container))
         if prepare.endpoint_port is None:
@@ -828,7 +837,7 @@ def _watch(
         for _ in range(_MAX_CHUNKS_PER_PASS):
             ready = [
                 key for key, _ in selector.select(timeout=0)
-                if key.fileobj is not proc.stdout
+                if key.fileobj is not backend_out
             ]
             if not ready:
                 break
@@ -841,18 +850,24 @@ def _watch(
                 _apply(view, container.feed(line))
         return outcome
 
-    drained = False
+    # No backend: nothing to drain, and nothing that can fail but the container.
+    drained = proc is None
     ready_at: float | None = None
     next_probe = 0.0
     try:
         while True:
             # One select for both: the backend's pipe and the container's log.
             # It is also what paces the loop once neither has anything to say.
-            for key, _ in selector.select(timeout=_TAIL_POLL_S):
-                if key.fileobj is proc.stdout:
-                    chunk = proc.stdout.read1(_CHUNK)
+            if selector.get_map():
+                events = selector.select(timeout=_TAIL_POLL_S)
+            else:  # neither yet (no backend, log not followed): just pace
+                sleep(_TAIL_POLL_S)
+                events = []
+            for key, _ in events:
+                if key.fileobj is backend_out:
+                    chunk = backend_out.read1(_CHUNK)
                     if not chunk:
-                        selector.unregister(proc.stdout)
+                        selector.unregister(backend_out)
                         continue
                     pump_backend(chunk)
                 else:
@@ -864,14 +879,14 @@ def _watch(
             if ready_at is None:
                 notice_a_stall()
 
-            if proc.poll() is not None and not drained:
+            if not drained and proc.poll() is not None:
                 drain()
                 drained = True
 
             now = time.monotonic()
             # A backend that gave up is a failure, whatever the port says: with
             # another model already serving there, the probe would answer for it.
-            if drained and proc.returncode != 0 and ready_at is None:
+            if proc is not None and drained and proc.returncode != 0 and ready_at is None:
                 return finish("failed")
 
             if (
@@ -906,7 +921,8 @@ def _watch(
         if logs is not None:
             _release(logs)
             logs.terminate()
-        _release(proc)
+        if proc is not None:
+            _release(proc)
 
 
 def _answering(
