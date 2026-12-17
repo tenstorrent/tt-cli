@@ -120,6 +120,114 @@ def test_the_exit_code_and_stdout_are_tt_robotics_own(tmp_path, robotics_bin, uv
     assert not _uv_calls(uv_bin)  # both tools were already there: nothing installed
 
 
+# -- completion -------------------------------------------------------------------------
+FAKE_TT_ROBOTICS_CLI = """
+import typer
+
+app = typer.Typer(add_completion=False)
+dataset = typer.Typer(help="Robot datasets.")
+app.add_typer(dataset, name="dataset")
+
+
+@app.command("serve", help="Serve a model on this box's chips.")
+def serve(model: str = typer.Argument(None), stack: str = typer.Option(None, "--stack"),
+          dry_run: bool = typer.Option(False, "--dry-run")):
+    pass
+
+
+@app.command("status", help="Every model this box serves.")
+def status(json_out: bool = typer.Option(False, "--json")):
+    pass
+
+
+@dataset.command("validate", help="Check a dataset against a policy's spec.")
+def validate(path: str):
+    pass
+"""
+
+
+@pytest.mark.parametrize(
+    ("words", "expected"),
+    [
+        ([""], ["serve", "status", "dataset"]),  # commands, then groups, as Typer lists them
+        (["se"], ["serve"]),
+        (["serve", "--"], ["--stack", "--dry-run", "--help"]),
+        (["dataset", ""], ["validate"]),
+        (["status", "--j"], ["--json"]),
+    ],
+)
+def test_the_completion_script_reads_tt_robotics_command_tree(tmp_path, words, expected):
+    """What tt runs with TT-Robotics' Python, here against a stand-in tt_robotics.cli
+    on the same Typer: one `type<TAB>value<TAB>help` line per candidate."""
+    package = tmp_path / "tt_robotics" / "cli"
+    package.mkdir(parents=True)
+    (package.parent / "__init__.py").write_text("")
+    (package / "__init__.py").write_text(FAKE_TT_ROBOTICS_CLI)
+    proc = subprocess.run(
+        [sys.executable, "-c", robotics_cmd.COMPLETE, *words],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(tmp_path)},
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    rows = [line.split("\t") for line in proc.stdout.splitlines()]
+    assert [value for _, value, _ in rows] == expected
+    if words == ["se"]:
+        assert rows == [["plain", "serve", "Serve a model on this box's chips."]]
+
+
+@pytest.fixture
+def robotics_venv(tmp_path, monkeypatch):
+    """A TT-Robotics install whose Python is a stand-in: it answers the completion
+    script with one row naming the words it was given."""
+    bin_dir = tmp_path / "venv" / "bin"
+    bin_dir.mkdir(parents=True)
+    entry = bin_dir / "tt-robotics"
+    entry.write_text("#!/bin/sh\n")
+    entry.chmod(0o755)
+    python = bin_dir / "python"
+    python.write_text(
+        "#!/bin/sh\n"
+        '[ "$1 $2" = "-I -c" ] || exit 2\n'
+        "shift 3\n"
+        'printf "plain\\tserve\\tServe a model\\nfile\\tgot:%s\\t\\n" "$*"\n'
+    )
+    python.chmod(0o755)
+    monkeypatch.setenv("TT_TOOL_BIN_TT_ROBOTICS", str(entry))
+    return python
+
+
+def test_tab_after_tt_robotics_completes_tt_robotics_own_words(runner, robotics_venv):
+    """Nate #16: pressing Tab after `tt robotics` offered nothing."""
+    items = robotics_cmd.complete(["dataset", "validate"], "/da")
+    assert [(i.type, i.value, i.help) for i in items] == [
+        ("plain", "serve", "Serve a model"),
+        ("file", "got:dataset validate /da", None),
+    ]
+
+
+def test_tab_completion_goes_through_tts_own_completion(tmp_path, robotics_venv):
+    tt = robotics_cmd._tt_binary()
+    proc = subprocess.run(
+        [tt],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "_TT_COMPLETE": "complete_bash", "COMP_WORDS": "tt --json robotics serve x", "COMP_CWORD": "4"},
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines() == ["serve", "got:serve x"]
+
+
+def test_tab_completion_never_installs_tt_robotics(runner, uv_bin, monkeypatch):
+    monkeypatch.delenv("TT_TOOL_BIN_TT_ROBOTICS", raising=False)
+    assert robotics_cmd.complete([], "se") == []
+    assert not _uv_calls(uv_bin)
+
+
 # -- tt's global flags ------------------------------------------------------------------
 @pytest.mark.parametrize(
     ("args", "forwarded"),

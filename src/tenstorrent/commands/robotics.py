@@ -24,6 +24,8 @@ What tt adds:
   not be the pinned one) and the Hugging Face token. Help, the version and the verbs
   that only read need neither: they never install tt-model, never fail for want of
   it, and never see the token;
+* tab completion after `tt robotics` (`Verbatim.shell_complete`): TT-Robotics'
+  own, from its command tree, read with its Python; never an install;
 * tt's global flags, which come before `robotics` and so never reach TT-Robotics'
   parser (`_forward_flags`): `--json` is added to its arguments (each verb that
   prints a result takes it), `--offline` and `--no-color` reach it and every tt it
@@ -33,9 +35,11 @@ What tt adds:
 
 from __future__ import annotations
 
+import importlib
 import os
 import shlex
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -71,6 +75,41 @@ READ_ONLY_VERBS = frozenset(
 )
 
 
+# Run by TT-Robotics' own Python (`-I -c COMPLETE WORD… INCOMPLETE`): completes the
+# words after `tt robotics` from TT-Robotics' command tree with the click its Typer
+# uses, one `type<TAB>value<TAB>help` line per candidate. Exits 1 on anything
+# unexpected (an older or newer layout), which reads as "nothing to offer".
+COMPLETE = r"""
+import sys
+try:
+    from typer.main import get_command
+    try:
+        from typer._click import shell_completion as sc
+    except ImportError:
+        from click import shell_completion as sc
+    from tt_robotics.cli import app
+
+    class Complete(sc.ShellComplete):
+        name = "tt"
+        source_template = ""
+
+        def source_vars(self):
+            return {}
+
+        def get_completion_args(self):
+            return [], ""
+
+        def format_completion(self, item):
+            return ""
+
+    args, incomplete = sys.argv[1:-1], sys.argv[-1]
+    for item in Complete(get_command(app), {}, "tt-robotics", "_").get_completions(args, incomplete):
+        print(item.type, item.value, " ".join(str(item.help or "").split()), sep="\t")
+except Exception:
+    sys.exit(1)
+"""
+
+
 class Verbatim(TyperCommand):
     """A command that parses nothing: every token after its name is TT-Robotics'.
 
@@ -81,6 +120,51 @@ class Verbatim(TyperCommand):
     def parse_args(self, ctx, args):
         ctx.args = list(args)
         return []
+
+    def shell_complete(self, ctx, incomplete):
+        """Tab completion after `tt robotics`: TT-Robotics' own verbs and options."""
+        return complete(list(ctx.args), incomplete)
+
+
+def complete(args: list[str], incomplete: str) -> list:
+    """TT-Robotics' completions for `tt robotics ARGS… INCOMPLETE`, as click
+    CompletionItems, from the TT-Robotics tt resolves (an override included). A tab
+    press never installs anything: nothing is offered until TT-Robotics is installed,
+    nor when its Python cannot read its command tree within a few seconds."""
+    from .._compat import click
+    from ..config.paths import get_paths
+    from ..config.store import ConfigStore
+    from ..tools.registry import ToolRegistry
+
+    try:
+        item_class = importlib.import_module(f"{click.__name__}.shell_completion").CompletionItem
+        paths = get_paths()
+        binary = ToolRegistry(paths, ConfigStore(paths)).resolve(TOOL)
+    except (ImportError, AttributeError, TTError):
+        return []
+    python = Path(os.path.realpath(binary)).parent / "python"
+    if not python.is_file():
+        return []
+    try:
+        proc = subprocess.run(
+            [str(python), "-I", "-c", COMPLETE, *args, incomplete],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if proc.returncode != 0:
+        return []
+    items = []
+    for line in proc.stdout.splitlines():
+        kind, _, rest = line.partition("\t")
+        value, _, help_ = rest.partition("\t")
+        if value:
+            items.append(item_class(value, type=kind or "plain", help=help_ or None))
+    return items
 
 
 def _tt_binary() -> str | None:
