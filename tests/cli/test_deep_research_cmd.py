@@ -16,6 +16,7 @@ from tenstorrent.errors import ExitCode
 def approve_prompts(monkeypatch):
     """Answer yes at the confirmation. Tests for the prompt itself patch these back."""
     monkeypatch.setattr("tenstorrent.commands.deep_research._stdin_isatty", lambda: True)
+    monkeypatch.setattr("tenstorrent.commands.deep_research._stdout_isatty", lambda: True)
     monkeypatch.setattr("tenstorrent.commands.deep_research.confirm", lambda _: True)
 
 
@@ -248,6 +249,22 @@ def test_deep_research_recipes_starts_nothing_on_enter(runner, deep_research, mo
     result = runner.invoke(app, ["deep-research", "recipes"])
     assert result.exit_code == 0, result.output
     assert "deep-research recipes" in result.output  # the table it picked from
+    assert deep_research.calls() == []
+
+
+@pytest.mark.fakes_only
+def test_deep_research_recipes_redirected_prints_the_table_and_asks_nothing(
+    runner, deep_research, monkeypatch
+):
+    deep_research()
+    deep_research.answering = False
+    monkeypatch.setattr("tenstorrent.commands.deep_research._stdout_isatty", lambda: False)
+    monkeypatch.setattr(
+        "tenstorrent.commands.deep_research.prompt", lambda *a, **k: pytest.fail("prompted")
+    )
+    result = runner.invoke(app, ["deep-research", "recipes"])
+    assert result.exit_code == 0, result.output
+    assert "cohost-ornith-35b" in result.stdout
     assert deep_research.calls() == []
 
 

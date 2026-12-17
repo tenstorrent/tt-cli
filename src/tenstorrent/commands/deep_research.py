@@ -43,6 +43,10 @@ def _stdin_isatty() -> bool:
     return sys.stdin.isatty()
 
 
+def _stdout_isatty() -> bool:
+    return sys.stdout.isatty()
+
+
 def _context(ctx: typer.Context, **flags):
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(**flags)
@@ -166,7 +170,7 @@ def recipes(
     executable = _ensure(appctx)
     listed = APP.recipes(executable, appctx.runner)
     rows = APP.listed(listed)
-    if not _interactive(appctx):
+    if not (_interactive(appctx) and _stdout_isatty()):  # the table is data when redirected
         appctx.output.emit(rows, renderer=_recipes_renderer)
         return
     bundles = running_bundles(appctx)
