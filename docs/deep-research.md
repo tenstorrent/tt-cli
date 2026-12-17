@@ -19,6 +19,8 @@ tt deep-research stop --keep-models           # stop the app, leave its models s
 |---|---|---|
 | git; Docker with Compose. Nothing else: tt installs the app | the models of its recipe (`tt deep-research recipes`). With the board free, `ttdr up` serves them itself | its app containers (Compose project `ttdr`) with the UI at <http://localhost:3000> (the next free port if another program holds it) |
 
+The UI and the model servers have no login and listen on every network interface, so anyone who can reach the machine can use them. On a shared network, block their ports with a firewall and reach the UI through the `ssh -L` command `ttdr up` prints.
+
 Its recipes say which models it serves and on which chips: `tt deep-research recipes` lists them, with what each is for. tt uses the recipe whose tt-model bundles are running; with nothing running it asks which recipe to start, or starts the one `--recipe <name>` names (`default` with `--yes` or without a terminal), and `ttdr up` serves its models (tt asks first). Enter takes the default: Qwen3.8-27B, the embedder and the reranker as one cohost bundle on all four chips. Its first start downloads the bundle and takes about 20 minutes to load; later starts are quicker. `ttdr up` serves every bundle with `tt serve`. It never serves over models it didn't start: if other bundles hold the chips, or another model answers on a cohost recipe's port (`ttdr up` moves a bundle of its own to the next free port), it says what to stop (`tt model stop ...`) and which recipe fits what is running instead.
 
 | `start` option | What it does |
