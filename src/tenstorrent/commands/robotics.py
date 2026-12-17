@@ -23,12 +23,18 @@ What tt adds:
   the tt-model tt pins (TT-Robotics serves stacks with it, and the one on PATH may
   not be the pinned one) and the Hugging Face token. Help, the version and the verbs
   that only read need neither: they never install tt-model, never fail for want of
-  it, and never see the token.
+  it, and never see the token;
+* tt's global flags, which come before `robotics` and so never reach TT-Robotics'
+  parser (`_forward_flags`): `--json` is added to its arguments (each verb that
+  prints a result takes it), `--offline` and `--no-color` reach it and every tt it
+  runs as TT_OFFLINE / HF_HUB_OFFLINE and NO_COLOR, `-v` and `--no-pager` concern
+  only tt's own install output, and `-q` is refused: TT-Robotics has no quiet mode.
 """
 
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -38,6 +44,7 @@ from typer.core import TyperCommand
 
 from ..cli import handle_tt_errors
 from ..context import AppContext, get_app_context
+from ..errors import ExitCode, TTError
 from ..modelhub.hub import hf_home_dir, hf_token
 from ..tools.registry import env_var_for
 
@@ -137,6 +144,35 @@ def _env(appctx: AppContext, args: list[str]) -> dict[str, str]:
     return env
 
 
+def _forward_flags(appctx: AppContext, args: list[str]) -> tuple[list[str], dict[str, str]]:
+    """tt's global flags, for the TT-Robotics call: (its arguments, environment to add).
+
+    `tt --json robotics status` is `tt-robotics status --json`: the flag goes before
+    a `--` (after one it would be a verb's argument) unless it is there already, and
+    a verb without --json says so itself. --offline reaches it and the tt commands
+    it runs (TT_OFFLINE) and Hugging Face downloads (HF_HUB_OFFLINE); --no-color
+    reaches its output as NO_COLOR, which Rich honours. -q cannot reach anything:
+    refused, with where to go instead, rather than ignored."""
+    out = appctx.output
+    if out.quiet:
+        raise TTError(
+            "TT-Robotics has no quiet mode, so tt's -q would not quiet it.",
+            next_step=f"Run it without -q: {shlex.join(['tt', 'robotics', *args])}. "
+            "For output a script reads, add --json after the command.",
+            exit_code=ExitCode.USAGE,
+            reason="robotics.quiet_unsupported",
+        )
+    head = _before_dashdash(args)
+    if out.json_mode and "--json" not in head:
+        args = [*head, "--json", *args[len(head) :]]
+    env: dict[str, str] = {}
+    if appctx.offline:
+        env.update(TT_OFFLINE="1", HF_HUB_OFFLINE="1")
+    if out.no_color:
+        env["NO_COLOR"] = "1"
+    return args, env
+
+
 def _will_install(appctx: AppContext) -> bool:
     """What registry.ensure(TOOL) is about to decide: install, unless an env or config
     override names a binary or TT-Robotics is already installed at its pin."""
@@ -154,6 +190,7 @@ def _will_install(appctx: AppContext) -> bool:
 def robotics(ctx: typer.Context) -> None:
     """Robot policies on Tenstorrent: serve, check, bench, train, simulate (TT-Robotics)."""
     appctx = get_app_context(ctx)
+    args, flag_env = _forward_flags(appctx, ctx.args)
     if _will_install(appctx):
         appctx.output.ui.note(FIRST_USE)
     # Any TT-Robotics can take the call, so neither of two cases replaces one under a
@@ -163,4 +200,4 @@ def robotics(ctx: typer.Context) -> None:
     binary = appctx.registry.ensure(
         TOOL, offline=appctx.offline, reuse_concurrent=True, keep_in_use=True
     )
-    appctx.runner.exec_tty([str(binary), *ctx.args], env=_env(appctx, ctx.args))
+    appctx.runner.exec_tty([str(binary), *args], env={**_env(appctx, args), **flag_env})

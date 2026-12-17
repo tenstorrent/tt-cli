@@ -120,6 +120,97 @@ def test_the_exit_code_and_stdout_are_tt_robotics_own(tmp_path, robotics_bin, uv
     assert not _uv_calls(uv_bin)  # both tools were already there: nothing installed
 
 
+# -- tt's global flags ------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("args", "forwarded"),
+    [
+        (["status"], ["status", "--json"]),
+        ([], ["--json"]),  # the first screen, as JSON
+        (["list", "--json"], ["list", "--json"]),  # once, not twice
+        (["demo", "run", "--", "-v"], ["demo", "run", "--json", "--", "-v"]),
+        (["dataset", "validate", "/data/run1"], ["dataset", "validate", "/data/run1", "--json"]),
+    ],
+    ids=["verb", "first-screen", "already-there", "before-double-dash", "group-verb"],
+)
+def test_tts_json_reaches_tt_robotics(runner, robotics_bin, handoff, args, forwarded):
+    """#177: `tt --json robotics status` printed the human table."""
+    result = runner.invoke(app, ["--json", "robotics", *args])
+    assert result.exit_code == 0, result.output
+    assert handoff["argv"] == [str(robotics_bin), *forwarded]
+
+
+def test_tts_offline_reaches_tt_robotics_and_the_tt_it_runs(runner, robotics_bin, handoff):
+    """`tt --offline robotics list` listed from the network: TT-Robotics' own calls to
+    tt and to the Hugging Face Hub now run offline too."""
+    result = runner.invoke(app, ["--offline", "robotics", "list"])
+    assert result.exit_code == 0, result.output
+    assert handoff["argv"] == [str(robotics_bin), "list"]  # no verb but serve takes --offline
+    assert handoff["env"]["TT_OFFLINE"] == "1"
+    assert handoff["env"]["HF_HUB_OFFLINE"] == "1"
+
+
+def test_tts_no_color_reaches_tt_robotics(runner, robotics_bin, handoff, monkeypatch):
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    result = runner.invoke(app, ["--no-color", "robotics", "status"])
+    assert result.exit_code == 0, result.output
+    assert handoff["env"]["NO_COLOR"] == "1"
+
+
+@pytest.mark.parametrize("flag", ["--verbose", "-v", "--no-pager"])
+def test_flags_about_tts_own_output_change_nothing_tt_robotics_gets(
+    runner, robotics_bin, handoff, flag, monkeypatch
+):
+    for name in ("TT_OFFLINE", "HF_HUB_OFFLINE", "NO_COLOR"):
+        monkeypatch.delenv(name, raising=False)
+    result = runner.invoke(app, [flag, "robotics", "status"])
+    assert result.exit_code == 0, result.output
+    assert handoff["argv"] == [str(robotics_bin), "status"]
+    assert not {"TT_OFFLINE", "HF_HUB_OFFLINE", "NO_COLOR"} & set(handoff["env"])
+
+
+@pytest.mark.parametrize("flag", ["--quiet", "-q"])
+def test_tts_quiet_is_refused_with_where_to_go(runner, robotics_bin, handoff, uv_bin, flag):
+    """TT-Robotics has no quiet mode: -q used to be dropped and the table printed."""
+    result = runner.invoke(app, [flag, "robotics", "status"])
+    assert result.exit_code == ExitCode.USAGE, result.output
+    assert "TT-Robotics has no quiet mode" in result.output
+    assert "tt robotics status" in result.output
+    assert "--json" in result.output
+    assert not handoff
+    assert not _uv_calls(uv_bin)  # refused before anything was installed
+
+
+@pytest.mark.parametrize(("value", "offline"), [("1", True), ("true", True), ("0", False)])
+def test_tt_offline_in_the_environment_is_tts_offline_flag(
+    runner, handoff, uv_bin, model_manager_bin, monkeypatch, value, offline
+):
+    """TT_OFFLINE is how `tt --offline robotics …` reaches the tt commands
+    TT-Robotics runs, so every tt has to read it as --offline."""
+    monkeypatch.setenv("TT_OFFLINE", value)
+    result = runner.invoke(app, ["robotics", "list"])
+    assert result.exit_code == 0, result.output
+    (install,) = _uv_calls(uv_bin)
+    assert ("--offline" in install) is offline
+
+
+def test_global_flags_through_the_real_entry_point(tmp_path, robotics_bin, uv_bin):
+    log = tmp_path / "tt-robotics.jsonl"
+    env = {**os.environ, "FAKE_TT_ROBOTICS_LOG": str(log)}
+    env.pop("TT_OFFLINE", None)
+    proc = subprocess.run(
+        [sys.executable, "-m", "tenstorrent", "--json", "--offline", "robotics", "status"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    (call,) = [json.loads(line) for line in log.read_text().splitlines()]
+    assert call["argv"] == ["status", "--json"]
+    assert call["env"]["TT_OFFLINE"] == "1"
+
+
 # -- the install ------------------------------------------------------------------------
 def test_tt_robotics_is_a_lazy_uv_tool_pinned_to_a_release_commit():
     spec = _spec()

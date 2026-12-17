@@ -3,7 +3,7 @@
 then exits.
 
 Never opens a device, serves a model or touches the network. FAKE_TT_ROBOTICS_LOG
-collects one JSON line per invocation: the argv and the TT_ROBOTICS_* / HF_* values
+collects one JSON line per invocation: the argv and the environment values (SEEN)
 it inherited, which is what the tests assert on (tt's whole job here is the
 install, the arguments and the environment). FAKE_TT_ROBOTICS_EXIT forces an exit
 code, so a test can see it come back out of `tt robotics` unchanged.
@@ -13,7 +13,16 @@ import json
 import os
 import sys
 
-SEEN = ("TT_ROBOTICS_TT_MODEL", "TT_ROBOTICS_TT", "TT_ROBOTICS_FRONTEND", "HF_HOME", "HF_TOKEN")
+SEEN = (
+    "TT_ROBOTICS_TT_MODEL",
+    "TT_ROBOTICS_TT",
+    "TT_ROBOTICS_FRONTEND",
+    "HF_HOME",
+    "HF_TOKEN",
+    "TT_OFFLINE",
+    "HF_HUB_OFFLINE",
+    "NO_COLOR",
+)
 
 
 def main() -> int:

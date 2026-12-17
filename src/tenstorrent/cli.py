@@ -191,7 +191,11 @@ def root(
         bool,
         typer.Option(
             "--offline",
-            help="Never touch the network; fail with guidance instead.",
+            # TT_OFFLINE is also how `tt robotics --offline` reaches the tt commands
+            # TT-Robotics runs (commands/robotics.py).
+            envvar="TT_OFFLINE",
+            show_envvar=False,
+            help="Never touch the network; fail with guidance instead. TT_OFFLINE=1 does the same.",
             rich_help_panel=PANEL_GLOBAL,
         ),
     ] = False,
