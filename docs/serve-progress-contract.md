@@ -33,7 +33,7 @@ Every line from both stages is written to `serve-<model>-<timestamp>.log` in tt'
 
 Ctrl-C stops watching but leaves the container running: tt says where it is still starting (its chips) with the `tt model ps`, `tt model logs` and `tt model stop` commands, and exits 130. A caller that runs `tt serve` with SIGINT ignored (as `tt robotics serve` does, so that Ctrl-C is tt's alone) gets the same, because tt takes SIGINT back for the watch. The same Ctrl-C also ends tt's `docker logs --follow`; a log stream that ends that way (exit 130, or killed by SIGINT) is the watch stopping, not the container dying.
 
-When the container writes nothing for three minutes, tt says so once, under the active row: the last line it wrote, and the likely cause. A device that does not open names `tt model stop <model>` and `tt device reset <chip>`; any other step names `tt model logs <model> --follow` and `tt model stop <model>`. The wait itself is unchanged.
+When the container writes nothing for 90 seconds while the Tenstorrent device opens (a step that takes seconds on a reset board), or for three minutes at any other step, tt says so once, under the active row: the last line it wrote, and the likely cause. A device that does not open names `tt model stop <model>` and `tt device reset <chip>`; any other step names `tt model logs <model> --follow` and `tt model stop <model>`. It is a hint, not a timeout: the wait is still bounded by `TT_SERVE_READY_TIMEOUT` alone, because a large mesh can open more slowly and the endpoint stays the judge of ready.
 
 ## tt-inference-server
 

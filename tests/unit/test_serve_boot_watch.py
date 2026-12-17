@@ -1329,11 +1329,21 @@ def test_the_stall_hint_never_shows_a_token():
     assert "hf_aaaa" not in hint[0]
 
 
+def test_the_device_open_is_called_out_sooner_than_any_other_step():
+    """Nate #7's "a minute or two": a reset board opens in seconds, so a quiet
+    device open is called out at 90 s; a step that can compile for minutes keeps 3 min."""
+    assert 60 <= boot.stall_after("device") <= 120
+    assert boot.stall_after("device") < boot.stall_after("weights") == boot.STALL_S
+    assert boot.stall_after(None) == boot.STALL_S
+
+
 def test_a_boot_that_goes_quiet_says_so_once_with_the_reset_for_its_chip(harness, monkeypatch):
     """Replayed: the log stops at the device open and nothing follows. The
     endpoint stays the judge of ready; the hint is printed once and the step
-    stays active (still timed), with the chip the container holds."""
-    monkeypatch.setattr(boot, "STALL_S", 0.3)
+    stays active (still timed), with the chip the container holds. It is the
+    device's own threshold that applies there."""
+    monkeypatch.setattr(boot, "DEVICE_STALL_S", 0.3)
+    monkeypatch.setattr(boot, "STALL_S", 1000.0)
     monkeypatch.setenv(boot.READY_TIMEOUT_ENV, "2")
     output = OutputManager()
     output.status_console = Console(file=io.StringIO(), width=200)
@@ -1351,6 +1361,26 @@ def test_a_boot_that_goes_quiet_says_so_once_with_the_reset_for_its_chip(harness
     assert "last line: 2026-12-17 18:52:00 | info | Device | Opening user mode device" in shown
     assert "`tt device reset 3`" in shown
     assert "✓ opening the Tenstorrent device" not in shown  # not settled by the aside
+
+
+def test_a_quiet_step_after_the_device_waits_for_the_longer_threshold(harness, monkeypatch):
+    """Quiet while loading weights: the device's shorter threshold does not apply."""
+    monkeypatch.setattr(boot, "DEVICE_STALL_S", 0.3)
+    monkeypatch.setattr(boot, "STALL_S", 1000.0)
+    monkeypatch.setenv(boot.READY_TIMEOUT_ENV, "2")
+    output = OutputManager()
+    output.status_console = Console(file=io.StringIO(), width=200)
+    body = (
+        "2026-12-17 18:52:00 | info | Device | Opening user mode device driver\n"
+        "INFO worker.py:786] multidevice with 1 devices and grid (1, 1) is created\n"
+        "INFO model_config:591 - Checkpoint directory: /cache_root/weights/m\n"
+    )
+    with pytest.raises(TTError):
+        harness(
+            container_body=body, probe_answers=(False,) * 500, linger=10.0, logs_linger=10.0,
+            capture=_inspected(devices="3"), output=output, monkeypatch=monkeypatch,
+        )
+    assert "no new output" not in output.status_console.file.getvalue()
 
 
 def test_a_boot_that_keeps_talking_gets_no_stall_hint(harness, monkeypatch):

@@ -76,6 +76,10 @@ READY_ROW = "endpoint answering"
 #: that will not open, or a loader spinning one core, looks exactly like a slow
 #: step otherwise, and the endpoint stays the only judge of ready either way.
 STALL_S = 180.0
+#: Sooner while the device opens: that takes seconds on a board that was reset,
+#: and a chip left without one hangs right there. A hint, not a timeout — a
+#: large mesh can open slower, and the wait stays TT_SERVE_READY_TIMEOUT.
+DEVICE_STALL_S = 90.0
 #: How a `docker logs --follow` that a Ctrl-C reached ends: 130 from a docker
 #: CLI that handles SIGINT itself (29.x does), -SIGINT from one killed by it.
 _INTERRUPTED_EXITS = (128 + signal.SIGINT, -signal.SIGINT)
@@ -444,12 +448,11 @@ def watch_detached_serve(
                     _apply(view, engine.finish() if serving else prepare.finish())
                     view.instant(READY_ROW)
                     return BootResult(True, base_url, None, raw_log, now - started)
-            if not stalled and now - heard >= STALL_S:
+            phase = engine.current if serving else None
+            key = phase.key if phase else None
+            if not stalled and now - heard >= stall_after(key):
                 stalled = True
-                phase = engine.current if serving else None
-                for line in stall_hint(
-                    model_name, phase.key if phase else None, last, now - heard
-                ):
+                for line in stall_hint(model_name, key, last, now - heard):
                     view.aside(line)
             if now >= deadline:
                 raise fail(exited=False)
@@ -796,19 +799,18 @@ def _watch(
 
     def notice_a_stall() -> None:
         """Say so, once per quiet stretch, when the container has written
-        nothing for STALL_S: its last line, and what usually causes that."""
+        nothing for longer than its step allows (stall_after): its last line,
+        and what usually causes that."""
         tracker = trackers.get("container")
         if state["logs"] is None or tracker is None or state["stalled"]:
             return
         quiet = time.monotonic() - float(state["heard"])
-        if quiet < STALL_S:
+        key = tracker.current.key if tracker.current else None
+        if quiet < stall_after(key):
             return
         state["stalled"] = True
-        phase = tracker.current
         held = _held_chips(runner, runtime, str(prepare.container))[1]
-        for line in stall_hint(
-            model_name, phase.key if phase else None, state["last"], quiet, held=held
-        ):
+        for line in stall_hint(model_name, key, state["last"], quiet, held=held):
             view.aside(line)
 
     def drain() -> None:
@@ -1076,6 +1078,11 @@ def _stopped_watching(runner: Runner, runtime: str, container: str | None) -> St
         return StoppedWatching()
     running, held = _held_chips(runner, runtime, container)
     return StoppedWatching(container, running=running, chips=held)
+
+
+def stall_after(phase_key: str | None) -> float:
+    """How long the boot may be quiet at this step before tt says so."""
+    return DEVICE_STALL_S if phase_key == "device" else STALL_S
 
 
 def stall_hint(
