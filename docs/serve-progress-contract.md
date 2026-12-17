@@ -28,7 +28,9 @@ A backend has to report two things:
 4. **Ready.** The endpoint decides readiness, not the log. A serve is ready when `/v1/models` answers, `/health` returns 200 (or 404), and the container is running and publishes the probed port. The last check stops another server on the same port from passing as this one.
 5. **Failure.** The serve fails if the backend exits non-zero, the container's log stream ends before ready, or the log reports a fatal device error. On a fatal device error tt stops the container, which would otherwise keep the device held. The wait is bounded by `TT_SERVE_READY_TIMEOUT` (default 3600 seconds), and on a timeout the container is left running.
 
-Every line from both stages is written to `serve-<model>-<timestamp>.log` in tt's logs directory, and `--verbose` also prints them as they arrive. Ctrl-C stops watching but leaves the container running.
+Every line from both stages is written to `serve-<model>-<timestamp>.log` in tt's logs directory, and `--verbose` also prints them as they arrive.
+
+Ctrl-C stops watching but leaves the container running: tt says where it is still starting (its chips) with the `tt model ps`, `tt model logs` and `tt model stop` commands, and exits 130. A caller that runs `tt serve` with SIGINT ignored (as `tt robotics serve` does, so that Ctrl-C is tt's alone) gets the same, because tt takes SIGINT back for the watch. The same Ctrl-C also ends tt's `docker logs --follow`; a log stream that ends that way (exit 130, or killed by SIGINT) is the watch stopping, not the container dying.
 
 ## tt-inference-server
 

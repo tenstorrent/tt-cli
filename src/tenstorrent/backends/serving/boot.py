@@ -28,6 +28,7 @@ import selectors
 import signal
 import socket
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -42,9 +43,9 @@ from ...output import OutputManager
 from ...redaction import Redactor
 from ...tools.runlog import open_secure_file
 from ...tools.runner import LineSplitter, Runner
-from ...ui.cards import interrupted_panel, ready_panel
+from ...ui.cards import notice_panel, ready_panel
 from ...ui.format import fmt_bytes, fmt_duration
-from . import readiness
+from . import chips, readiness
 from .preparation import Preparation
 from .progress import Checklist, PhaseTracker, WeightsProgress, phases_for
 
@@ -70,6 +71,9 @@ _WEIGH_INTERVAL_S = 1.5
 #: while it is mid-write would break its pipe for no reason.
 _EXIT_GRACE_S = 20.0
 READY_ROW = "endpoint answering"
+#: How a `docker logs --follow` that a Ctrl-C reached ends: 130 from a docker
+#: CLI that handles SIGINT itself (29.x does), -SIGINT from one killed by it.
+_INTERRUPTED_EXITS = (128 + signal.SIGINT, -signal.SIGINT)
 
 # The watched boot's phase, for either backend.
 START_PHASE = "Start"
@@ -91,6 +95,47 @@ class BootResult:
     members: dict[str, readiness.CohostMember] = field(default_factory=dict)
 
 
+class StoppedWatching(KeyboardInterrupt):
+    """Ctrl-C during a watched boot, with what was left running.
+
+    A KeyboardInterrupt still, so anything that catches one keeps working; it
+    only carries what the card needs. `running` is None when tt never learned
+    of a container (the backend was still preparing).
+    """
+
+    def __init__(
+        self, container: str | None = None, *, running: bool | None = None,
+        chips: Sequence[int] = (),
+    ) -> None:
+        super().__init__()
+        self.container = container
+        self.running = running
+        self.chips = tuple(chips)
+
+
+@contextlib.contextmanager
+def _ctrl_c_stops_watching():
+    """Make "Ctrl-C stops watching" true when tt was started with SIGINT ignored.
+
+    A caller that wants Ctrl-C to be tt's alone ignores it around the call, as
+    `tt robotics serve` does. Python then never raises KeyboardInterrupt, so tt
+    kept watching while the same Ctrl-C ended its `docker logs` child, and read
+    the end of that stream as a container that had died. Only for the watch, in
+    the main thread, over an inherited SIG_IGN; any other handler is left alone.
+    """
+    if (
+        threading.current_thread() is not threading.main_thread()
+        or signal.getsignal(signal.SIGINT) is not signal.SIG_IGN
+    ):
+        yield
+        return
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+
 def report_watched(
     output: OutputManager,
     *,
@@ -102,17 +147,13 @@ def report_watched(
     """Run `watch` as `phase`, then draw the ready card after it collapses."""
     ui = output.ui
     try:
-        with ui.phase(phase) if phase else contextlib.nullcontext():
+        with _ctrl_c_stops_watching(), ui.phase(phase) if phase else contextlib.nullcontext():
             ui.note(f"Raw output: tt model logs {name} --follow")
             result = watch()
-    except KeyboardInterrupt:
-        # Ctrl-C stops the watching, not the container.
-        ui.note(f"Stopped watching — {name} is still starting.")
-        ui.card(
-            interrupted_panel(
-                f"tt model logs {name} --follow", cleanup=f"tt model stop {name}"
-            )
-        )
+    except KeyboardInterrupt as interrupt:
+        # Ctrl-C stops the watching, not the container: the documented way out,
+        # so a notice and 130, never an error.
+        ui.card(stopped_watching_panel(name, interrupt))
         return int(ExitCode.INTERRUPTED)
     if phase:
         ui.final_stepper()
@@ -149,6 +190,37 @@ def report_watched(
         payload |= {"ready_by": check.how, "health": check.url}
     output.emit(payload, renderer=_ready_card)
     return 0
+
+
+def stopped_watching_panel(name: str, interrupt: BaseException | None = None):
+    """What Ctrl-C during a boot left behind, and the commands that act on it."""
+    watch_it = [
+        "Status · tt model ps",
+        f"Logs · tt model logs {name} --follow",
+        f"Stop · tt model stop {name}",
+    ]
+    again = ["Status · tt model ps", f"Serve it again · tt serve {name}"]
+    running = getattr(interrupt, "running", None)
+    if running:
+        where = f" on {_chips_text(interrupt.chips)}" if interrupt.chips else ""
+        lines, actions = [f"{name} is still starting{where}."], watch_it
+    elif running is False:
+        lines, actions = [f"{name} is not running any more."], again
+    elif isinstance(interrupt, StoppedWatching) and interrupt.container is None:
+        # The backend was still preparing and got the same Ctrl-C, so saying
+        # the server keeps starting could be untrue.
+        lines, actions = [f"{name} had not started yet."], again
+    else:
+        lines, actions = [f"{name} may still be starting."], watch_it
+    return notice_panel(
+        "[warning]Stopped watching[/warning]",
+        [*lines, "", *(f"[muted]{line}[/muted]" for line in actions)],
+        border_style="warning",
+    )
+
+
+def _chips_text(held: Sequence[int]) -> str:
+    return ("chip " if len(held) == 1 else "chips ") + ", ".join(map(str, held))
 
 
 def _ready_card(data: dict):
@@ -430,6 +502,24 @@ def watch_serve(
     )
 
 
+def _held_chips(
+    runner: Runner, runtime: str, container: str
+) -> tuple[bool | None, tuple[int, ...]]:
+    """(running, the chips it holds) for one container, read as `tt model ps`
+    reads them; (None, ()) when docker cannot say."""
+    listed = runner.capture(
+        [runtime, "inspect", "--format", "{{json .}}", container], tool=runtime, check=False,
+    )
+    try:
+        info = json.loads(listed.stdout or "null") if listed.returncode == 0 else None
+    except ValueError:
+        info = None
+    if not isinstance(info, dict):
+        return None, ()
+    running = bool((info.get("State") or {}).get("Running"))
+    return running, tuple(sorted(chips.held_by(info, chips.all_ids()))) if running else ()
+
+
 # -- the watch loop ---------------------------------------------------------------------
 def _watch(
     view: Checklist,
@@ -450,7 +540,8 @@ def _watch(
 
     Returns "ready", "timeout", "no-container" or "failed". The endpoint is the
     authority on ready — the logs only decide which row is active — and the
-    container going away is the authority on failure.
+    container going away is the authority on failure. Ctrl-C raises
+    StoppedWatching, saying what it leaves running.
     """
     selector = selectors.DefaultSelector()
     selector.register(proc.stdout, selectors.EVENT_READ)
@@ -525,13 +616,19 @@ def _watch(
         for _ in range(_MAX_CHUNKS_PER_PASS):
             chunk = stream.read1(_CHUNK)
             if not chunk:
-                # `docker logs --follow` ends when the container does, and
-                # `docker run --rm` means a crashed boot is removed rather than
-                # left exited — so this, not an inspect, is how we learn.
-                state["gone"] = True
+                follower = state["logs"]
                 selector.unregister(stream)
                 stream.close()
                 state["logs"] = None
+                if _ended_by_ctrl_c(follower):
+                    # The Ctrl-C reached `docker logs` too, or only it when tt
+                    # runs with SIGINT ignored: the watching stopped, and the
+                    # container did not.
+                    raise KeyboardInterrupt
+                # Otherwise `docker logs --follow` ends when the container does,
+                # and `docker run --rm` means a crashed boot is removed rather
+                # than left exited — so this, not an inspect, is how we learn.
+                state["gone"] = True
                 return
             for line in tail.feed(chunk):
                 keep(line)
@@ -689,6 +786,8 @@ def _watch(
                 return finish("failed")
             if now >= deadline:
                 return finish("timeout")
+    except KeyboardInterrupt as interrupt:
+        raise _stopped_watching(runner, runtime, prepare.container) from interrupt
     finally:
         selector.close()
         logs = state["logs"]
@@ -829,6 +928,26 @@ def pick_free_port(preferred: int, *, attempts: int = 100) -> int | None:
         if port_is_free(candidate):
             return candidate
     return None
+
+
+def _ended_by_ctrl_c(follower: subprocess.Popen | None) -> bool:
+    """Whether a `docker logs --follow` that just ended was ended by SIGINT."""
+    if follower is None:
+        return False
+    try:
+        code = follower.wait(timeout=1.0)
+    except subprocess.TimeoutExpired:
+        return False
+    return code in _INTERRUPTED_EXITS
+
+
+def _stopped_watching(runner: Runner, runtime: str, container: str | None) -> StoppedWatching:
+    """The Ctrl-C, with what it left: the container tt was following, whether
+    it still runs and on which chips."""
+    if container is None:
+        return StoppedWatching()
+    running, held = _held_chips(runner, runtime, container)
+    return StoppedWatching(container, running=running, chips=held)
 
 
 def _release(proc: subprocess.Popen) -> None:
@@ -985,8 +1104,6 @@ def _boot_error(
 
 
 _NOISE_PREFIXES = ("^", 'File "', "return ", "self.", "raise ")
-
-
 def _last_meaningful(evidence: Sequence[str]) -> str | None:
     """The last line that reads like a cause, skipping traceback scaffolding."""
     for line in reversed([ln.strip() for ln in evidence if ln.strip()]):

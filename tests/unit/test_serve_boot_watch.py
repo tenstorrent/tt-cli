@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -25,6 +26,7 @@ from tenstorrent.errors import ExitCode, TTError
 from tenstorrent.output import OutputManager
 from tenstorrent.backends.serving.progress import Checklist, PhaseTracker, phases_for
 from tenstorrent.tools.runner import Runner
+from tenstorrent.ui.theme import THEME
 
 CONTAINER_LOG = """\
 INFO [__init__.py:212] Platform plugin tt is activated
@@ -70,6 +72,12 @@ FAKE_DOCKER_LOGS = textwrap.dedent(
     sys.stdout.flush()
     pathlib.Path(sys.argv[3]).touch()
     time.sleep(float(sys.argv[2]))
+    code = int(sys.argv[4])
+    if code < 0:  # die of that signal, as a docker CLI that does not handle it does
+        import os, signal
+        signal.signal(-code, signal.SIG_DFL)
+        os.kill(os.getpid(), -code)
+    sys.exit(code)
     '''
 )
 
@@ -96,7 +104,7 @@ def harness(tmp_path):
 
     def run(*, container_body=None, rc=0, probe_answers=(False, False, True), linger=0.0,
             logs_linger=0.0, prepare=None, output=None, monkeypatch=None,
-            capture=None):
+            capture=None, logs_exit=0):
         if container_body is not None:
             body.write_text(container_body)
         # A real endpoint answers after the boot, never before it; a probe that
@@ -125,7 +133,7 @@ def harness(tmp_path):
             if argv[:2] == ["docker", "logs"]:
                 followed.append(True)
                 argv = [sys.executable, str(logs_script), str(body), str(logs_linger),
-                        str(replayed)]
+                        str(replayed), str(logs_exit)]
             return subprocess.Popen(argv, **kwargs)
 
         runner = Runner(popen=popen, spawn=capture or _running_on(20000))
@@ -1001,3 +1009,143 @@ def test_liveness_does_not_stand_in_for_v1_models_outside_media(media_server, mo
     """An LLM server must answer /v1/models; a liveness route alone is not ready."""
     port, _ = media_server
     assert not _answering_media(port, monkeypatch, media=False)
+
+
+# -- Ctrl-C during the boot (tt-cli#178) --------------------------------------------------
+def _inspected(*, running=True, devices="2", port=20000):
+    """A docker whose container runs, publishes `port` and holds `devices`."""
+    published = _running_on(port)
+
+    def spawn(argv, **kwargs):
+        if argv[:2] == ["docker", "inspect"] and "{{json .}}" in argv:
+            record = {
+                "State": {"Running": running},
+                "Config": {"Labels": {"org.tenstorrent.tt-model.devices": devices}},
+                "HostConfig": {},
+            }
+            return subprocess.CompletedProcess(argv, 0, json.dumps(record), "")
+        if not running and argv[:2] == ["docker", "inspect"]:
+            return subprocess.CompletedProcess(argv, 0, "false {}", "")
+        return published(argv, **kwargs)
+
+    return spawn
+
+
+def test_a_ctrl_c_that_ended_docker_logs_stops_the_watch_not_the_serve(harness, monkeypatch):
+    """The Ctrl-C that reaches tt also reaches its `docker logs --follow`, and
+    when tt runs with SIGINT ignored (`tt robotics serve`) only that child sees
+    it. Its stream ending read as a dead container: TOOL_FAILED, exit 5, while
+    the container kept booting. docker exits 130 there; the watch stops."""
+    with pytest.raises(boot.StoppedWatching) as excinfo:
+        harness(
+            probe_answers=(False,) * 50, linger=5.0, logs_exit=130,
+            capture=_inspected(devices="2"), monkeypatch=monkeypatch,
+        )
+    stopped = excinfo.value
+    assert isinstance(stopped, KeyboardInterrupt)  # every caller that catches one still does
+    assert stopped.container == "tt-inference-server-abc123"
+    assert stopped.running is True
+    assert stopped.chips == (2,)
+
+
+def test_a_docker_logs_killed_by_sigint_also_counts_as_ctrl_c(harness, monkeypatch):
+    """An older docker CLI does not handle SIGINT and dies of it (-2)."""
+    with pytest.raises(boot.StoppedWatching):
+        harness(
+            probe_answers=(False,) * 50, linger=5.0, logs_exit=-signal.SIGINT,
+            capture=_inspected(), monkeypatch=monkeypatch,
+        )
+
+
+def test_a_container_whose_log_ends_by_itself_still_fails_the_serve(harness, monkeypatch):
+    """Only an interrupted follower is a Ctrl-C: one that ends cleanly is the
+    container exiting, and that stays a failure."""
+    with pytest.raises(TTError) as excinfo:
+        harness(
+            container_body="RuntimeError: something broke\n", probe_answers=(False,) * 50,
+            linger=5.0, logs_exit=0, capture=_inspected(), monkeypatch=monkeypatch,
+        )
+    assert excinfo.value.exit_code is ExitCode.TOOL_FAILED
+
+
+@pytest.mark.parametrize(
+    "interrupt, says, commands",
+    [
+        (boot.StoppedWatching("c", running=True, chips=(2,)),
+         "ns/m is still starting on chip 2.", ("tt model ps", "tt model logs ns/m --follow",
+                                              "tt model stop ns/m")),
+        (boot.StoppedWatching("c", running=True, chips=(0, 1)),
+         "ns/m is still starting on chips 0, 1.", ("tt model stop ns/m",)),
+        (boot.StoppedWatching("c", running=True), "ns/m is still starting.", ()),
+        (boot.StoppedWatching("c", running=False), "ns/m is not running any more.",
+         ("tt serve ns/m",)),
+        (boot.StoppedWatching(), "ns/m had not started yet.", ("tt serve ns/m",)),
+        (KeyboardInterrupt(), "ns/m may still be starting.", ("tt model stop ns/m",)),
+    ],
+)
+def test_ctrl_c_during_the_boot_is_a_notice_and_exit_130(interrupt, says, commands):
+    output = OutputManager()
+    output.status_console = Console(file=io.StringIO(), width=120, theme=THEME)
+
+    def watch():
+        raise interrupt
+
+    code = boot.report_watched(output, name="ns/m", backend="tt-model", watch=watch)
+    shown = " ".join(output.status_console.file.getvalue().split())
+    assert code == ExitCode.INTERRUPTED == 130
+    assert "Stopped watching" in shown
+    assert says in shown
+    for command in commands:
+        assert command in shown
+    assert "TOOL_FAILED" not in shown and "tt-model " not in shown
+
+
+def test_ctrl_c_is_tts_even_when_it_was_started_with_sigint_ignored():
+    """`tt robotics serve` ignores SIGINT around `tt serve` so that Ctrl-C is
+    tt's alone; Python then never raises KeyboardInterrupt on its own, and the
+    promised "Ctrl-C stops watching" did nothing at all."""
+    script = textwrap.dedent(
+        '''
+        import time
+        from tenstorrent.backends.serving import boot
+        from tenstorrent.output import OutputManager
+
+        def watch():
+            print("watching", flush=True)
+            time.sleep(20)
+
+        code = boot.report_watched(OutputManager(), name="ns/m", backend="tt-model", watch=watch)
+        print(f"exit {code}", flush=True)
+        '''
+    )
+    # As `tt robotics serve` starts tt: SIGINT ignored, which exec keeps.
+    ignoring = (
+        "import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_IGN); "
+        "os.execv(sys.executable, [sys.executable, '-c', sys.argv[1]])"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", ignoring, script], stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        assert proc.stdout.readline().strip() == "watching"
+        proc.send_signal(signal.SIGINT)
+        out, err = proc.communicate(timeout=15)
+    finally:
+        proc.kill()
+    assert "exit 130" in out
+    assert "Stopped watching" in err
+
+
+def test_sigint_is_only_taken_over_from_an_inherited_ignore():
+    before = signal.getsignal(signal.SIGINT)
+    try:
+        with boot._ctrl_c_stops_watching():
+            assert signal.getsignal(signal.SIGINT) is before  # a handler of its own: left alone
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        with boot._ctrl_c_stops_watching():
+            assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+        assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN  # and given back
+    finally:
+        signal.signal(signal.SIGINT, before)
+

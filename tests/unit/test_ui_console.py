@@ -143,6 +143,18 @@ def test_a_failing_phase_marks_the_stepper_and_propagates():
     assert out.ui.timings.to_dict()["phases"][0]["status"] == "failed"
 
 
+def test_an_interrupted_phase_is_marked_interrupted_not_failed():
+    """Ctrl-C is the user's way out (a watched serve documents it), so the
+    phase it ends reads as interrupted, as its checklist row already does."""
+    out = OutputManager()
+    out.ui.register_phases(["Checks", "Start"])
+    with pytest.raises(KeyboardInterrupt), out.ui.phase("Start"):
+        raise KeyboardInterrupt
+    assert out.ui._phases[1]["status"] == "interrupted"
+    assert out.ui.timings.to_dict()["phases"][0]["status"] == "interrupted"
+    assert "✗" not in out.ui.stepper_line().plain
+
+
 def test_show_detail_tracks_phase_membership():
     out = OutputManager()
     out.ui.register_phases(["Checks"])
