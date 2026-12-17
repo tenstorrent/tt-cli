@@ -51,6 +51,15 @@ def test_classify_splits_arch_from_hardware_tags():
     assert hardware == ["p150x4"]
 
 
+def test_classify_reads_a_cohost_groups_engine_from_its_tag():
+    """Tags exactly as the Hub reports them for jashansinghTT/cohost-speech-blackhole."""
+    kind, engine, arch, hardware = _classify(
+        ["blackhole", "cohost", "p150", "tt-model-cache", "tt-model-catalog",
+         "tt-model-container", "text-to-speech", "license:other", "region:us"]
+    )
+    assert (kind, engine, arch, hardware) == ("container", "cohost", ["blackhole"], ["p150"])
+
+
 def test_classify_sorts_multiple_hardware_tags():
     _, _, _, hardware = _classify(["p300x2", "p150x4"])
     assert hardware == ["p150x4", "p300x2"]
@@ -186,7 +195,7 @@ def test_hub_manifest_reads_the_fetched_file(tmp_path, monkeypatch):
     manifest_path = tmp_path / MANIFEST_NAME
     manifest_path.write_text(json.dumps(manifest))
 
-    def fake_download(repo_id, filename):
+    def fake_download(repo_id, filename, token=None):
         assert (repo_id, filename) == ("ns/untagged", MANIFEST_NAME)
         return str(manifest_path)
 
@@ -195,7 +204,7 @@ def test_hub_manifest_reads_the_fetched_file(tmp_path, monkeypatch):
 
 
 def test_hub_manifest_is_none_on_any_failure(monkeypatch):
-    def boom(repo_id, filename):
+    def boom(repo_id, filename, token=None):
         raise OSError("404")
 
     monkeypatch.setattr("huggingface_hub.hf_hub_download", boom)

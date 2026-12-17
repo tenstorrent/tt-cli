@@ -95,7 +95,9 @@ a container. For those you need:
 - **A Tenstorrent card.** Wormhole (n150, n300, T3K / 4×n300) and Blackhole (p100,
   p150, p150x4, p150x8, p300, p300x2) boards are the ones `tt serve` knows how to map
   to a `--device` argument. Grayskull (e150) is still in that mapping, but current
-  tt-kmd releases list only Wormhole and Blackhole as supported.
+  tt-kmd releases list only Wormhole and Blackhole as supported. The tt-inference-server
+  model catalog offers every Blackhole developer system. Wormhole cards, LoudBox (T3K) and Galaxy
+  systems are offered only for model/board pairs validated on hardware.
 - **The kernel-mode driver (tt-kmd)**, built via DKMS against your running kernel.
   tt-kmd supports Linux 5.4 and newer. `tt` reads the driver version from tt-smi's
   snapshot but never installs or checks it itself.
@@ -147,8 +149,9 @@ The global `--offline` flag makes every command that needs the network exit 8
 Serving a catalog model through tt-inference-server **requires** a Hugging Face token:
 the server fetches weights and tokenizers from the Hub and would otherwise prompt on a
 TTY you cannot see. `tt serve` checks up front and exits 9 without one. The token is
-resolved from `HF_TOKEN`, then the file at `HF_TOKEN_PATH`, then `<HF_HOME>/token`
-(written by `hf auth login`). Run `hf auth login` once, or `export HF_TOKEN=hf_…`.
+resolved from `HF_TOKEN`, then `tt secrets` (`huggingface/token`, written by `tt model login`
+when the store is set up), then the file at `HF_TOKEN_PATH`, then `<HF_HOME>/token`
+(written by `hf auth login`). Run `tt model login` once, or `export HF_TOKEN=hf_…`.
 
 The studio and tt-model paths pass a token through if one exists but do not require
 it. Gated models (most Llama and Qwen repos) also require you to accept the license

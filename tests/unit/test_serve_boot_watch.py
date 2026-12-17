@@ -4,6 +4,7 @@
 """The boot watch: a backend's preparation and the container's log, together."""
 
 import io
+import json
 import os
 import re
 import socket
@@ -703,6 +704,112 @@ def test_a_download_inside_the_container_shows_what_has_landed(harness, monkeypa
     assert "1.2 GB" in output.status_console.file.getvalue()
 
 
+# -- readiness by kind (readiness.py) ---------------------------------------------------
+def _labelled(labels, ports):
+    """A docker whose container is up, publishing `ports`, and carrying `labels`."""
+    bindings = {f"{p}/tcp": [{"HostIp": "0.0.0.0", "HostPort": str(p)}] for p in ports}
+
+    def spawn(argv, **kwargs):
+        out = ""
+        if argv[:2] == ["docker", "inspect"] and "{{.State.Running}}" in " ".join(argv):
+            out = "true " + json.dumps(bindings)
+        elif argv[:2] == ["docker", "inspect"] and "{{json .Config.Labels}}" in argv:
+            out = json.dumps(labels)
+        return subprocess.CompletedProcess(argv, 0, out, "")
+    return spawn
+
+
+COHOST = {"tt.model.kind": "cohost", "tt.model.openai_compatible": "true"}
+
+
+def _members(**ready):
+    ports = iter(range(21010, 21020))
+    return {"members": {name: {"kind": "app", "port": next(ports), "ready": r}
+                        for name, r in ready.items()}}
+
+
+def _tt_model_serve(harness, monkeypatch, *, labels, ports, **kw):
+    harness.script.write_text('print(\'{"event":"container","id":"tt-model-g-p150"}\')\n')
+    return harness(
+        capture=_labelled(labels, ports), prepare=ModelManagerPreparation("ns/g"),
+        monkeypatch=monkeypatch, **kw,
+    )
+
+
+def test_a_cohost_group_is_ready_when_its_status_reports_every_member(
+    harness, monkeypatch, answering
+):
+    """No /v1/models anywhere: the group's status endpoint is the authority."""
+    status = answering(_members(whisper=True, s2pro=True, music3=True))
+    result = _tt_model_serve(
+        harness, monkeypatch, labels=COHOST, ports=range(status - 3, status + 1),
+        logs_linger=5.0, probe_answers=(),
+    )
+    assert result.ready
+    assert result.endpoint is None  # every member is an app: no OpenAI endpoint
+    assert result.check.how == "cohost"
+    assert {name: m.port for name, m in result.members.items()} == {
+        "whisper": 21010, "s2pro": 21011, "music3": 21012,
+    }
+
+
+def test_a_cohost_groups_endpoint_is_its_vllm_member_not_its_lowest_port(
+    harness, monkeypatch, answering
+):
+    """The lowest port a group publishes is its first member's; an app there
+    serves no /v1, so the endpoint `tt launch` and --json report is the vLLM one."""
+    status = answering({"members": {
+        "asr": {"kind": "app", "port": 21010, "ready": True},
+        "chat": {"kind": "vllm", "port": 21011, "ready": True},
+    }})
+    result = _tt_model_serve(
+        harness, monkeypatch, labels=COHOST, ports=range(status - 2, status + 1),
+        logs_linger=5.0, probe_answers=(),
+    )
+    assert result.ready
+    assert result.endpoint == "http://127.0.0.1:21011/v1"
+
+
+def test_one_member_answering_v1_models_does_not_make_a_cohost_group_ready(
+    harness, monkeypatch, answering
+):
+    """Members that speak the OpenAI API answer /v1/models on their own; the
+    group is only ready once its status endpoint says every member is."""
+    monkeypatch.setenv(boot.READY_TIMEOUT_ENV, "2")
+    status = answering(_members(whisper=True, s2pro=False, music3=True))
+    with pytest.raises(TTError):
+        _tt_model_serve(
+            harness, monkeypatch, labels=COHOST, ports=range(status - 3, status + 1),
+            logs_linger=5.0, linger=5.0, probe_answers=(True,) * 50,
+        )
+
+
+def test_a_status_port_this_container_does_not_publish_is_not_its_answer(
+    harness, monkeypatch, answering
+):
+    """The status port is the highest one *this* container publishes; a ready
+    group listening elsewhere is someone else's."""
+    monkeypatch.setenv(boot.READY_TIMEOUT_ENV, "2")
+    status = answering(_members(a=True))
+    with pytest.raises(TTError):
+        _tt_model_serve(
+            harness, monkeypatch, labels=COHOST, ports=range(status - 3, status),
+            logs_linger=5.0, linger=5.0, probe_answers=(),
+        )
+
+
+def test_a_non_openai_server_is_ready_on_health_alone(harness, monkeypatch, answering):
+    port = answering({"status": "ok"})
+    result = _tt_model_serve(
+        harness, monkeypatch, labels={"tt.model.kind": "container",
+                                      "tt.model.openai_compatible": "false"},
+        ports=[port], logs_linger=5.0, probe_answers=(),
+    )
+    assert result.ready
+    assert result.check.url == f"http://127.0.0.1:{port}/health"
+    assert result.members == {}
+
+
 # -- bare-metal (v6 thin bundle) serves ------------------------------------------------
 FAKE_BARE_METAL_SERVE = textwrap.dedent(
     '''
@@ -839,3 +946,58 @@ def test_a_bare_metal_engine_asking_for_a_reset_gets_the_reset_card():
     err = boot._boot_error("acme/thin", Evidence(), raw_log=Path("serve.log"), exited=True, deadline_s=60)
     assert "needs a reset" in err.what
     assert "tt device reset" in err.next_step
+
+
+@pytest.fixture
+def media_server():
+    """A server with no /v1/models, as older media-server images are: it answers
+    /tt-liveness (model_ready as set) and /health only."""
+    import http.server
+    import threading
+
+    state = {"model_ready": True}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/tt-liveness":
+                body = json.dumps({"status": "alive", "model_ready": state["model_ready"]})
+            elif self.path == "/health":
+                body = "{}"
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_address[1], state
+    server.shutdown()
+
+
+def _answering_media(port, monkeypatch, *, media):
+    monkeypatch.setattr(boot, "_serves_on", lambda *a, **k: True)
+    prepare = SimpleNamespace(container="tt-media", endpoint_port=None)
+    return boot._answering(None, "docker", prepare, port, {}, media=media)
+
+
+def test_a_media_server_without_v1_models_is_ready_by_its_liveness(media_server, monkeypatch):
+    port, _ = media_server
+    assert _answering_media(port, monkeypatch, media=True)
+
+
+def test_a_media_server_still_loading_is_not_ready(media_server, monkeypatch):
+    port, state = media_server
+    state["model_ready"] = False
+    assert not _answering_media(port, monkeypatch, media=True)
+
+
+def test_liveness_does_not_stand_in_for_v1_models_outside_media(media_server, monkeypatch):
+    """An LLM server must answer /v1/models; a liveness route alone is not ready."""
+    port, _ = media_server
+    assert not _answering_media(port, monkeypatch, media=False)
