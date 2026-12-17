@@ -1268,26 +1268,42 @@ def test_a_refusal_naming_a_container_that_is_gone_stays_a_failure(harness, monk
     assert "tt-model stop" not in excinfo.value.why
 
 
-def test_tt_model_commands_in_its_messages_are_given_as_tt_commands():
-    said = (
-        "image tt-model/x:1 is not loaded; tt-model pull ns/m, or tt-model serve "
-        "ns/m --local-only; tt-model-m-default is up: tt-model logs ns/m -f"
-    )
+def test_the_refusal_names_tts_stop_command():
+    said = "tt-model-m-default is already running. Stop it first:  tt-model stop ns/m"
     assert boot._tt_spelling(said) == (
-        "image tt-model/x:1 is not loaded; tt model pull ns/m, or tt serve "
-        "ns/m --local-only; tt-model-m-default is up: tt model logs ns/m -f"
+        "tt-model-m-default is already running. Stop it first:  tt model stop ns/m"
     )
 
 
-def test_a_backend_diagnosis_is_given_in_tt_commands_too(tmp_path):
+@pytest.mark.parametrize(
+    "said",
+    [
+        # tt has `tt model pull` but not its --with-weights: respelled, tt rejects it
+        "tt-model pull ns/m --with-weights   # resumes the partial download",
+        # and `tt serve` has --offline, not --local-only (which would go to the engine)
+        "tt-model serve ns/m --local-only",
+        "tt-model ps lists them; tt-model logs ns/m -f",
+        # `tt model stop` has no --name: tt-model's own command is the one that works
+        "tt-model-m-x is already running. Stop it first:  tt-model stop ns/m --name x",
+    ],
+)
+def test_other_tt_model_commands_are_quoted_as_tt_model_wrote_them(said):
+    """Only the refusal's stop command is respelled (tt-cli#176). Every other
+    tt-model command carries tt-model's flags, which tt's commands do not take,
+    so respelling it would turn a working command into one tt rejects."""
+    assert boot._tt_spelling(said) == said
+
+
+def test_a_backend_diagnosis_is_quoted_as_the_backend_wrote_it(tmp_path):
     err = boot._boot_error(
         "ns/m", ModelManagerPreparation("ns/m"), raw_log=tmp_path / "serve.log",
         exited=True, deadline_s=0,
-        diagnosis={"cause": "no free chips", "detail": "tt-model ps lists them",
-                   "actions": ["tt-model stop ns/other"]},
+        diagnosis={"cause": "weights incomplete", "detail": "19 of 131 shards",
+                   "actions": ["tt-model pull ns/m --with-weights",
+                               "tt-model serve ns/m --no-weights"]},
     )
-    assert err.why == "tt model ps lists them"
-    assert err.next_step == "tt model stop ns/other"
+    assert err.why == "19 of 131 shards"
+    assert err.next_step == "tt-model pull ns/m --with-weights  tt-model serve ns/m --no-weights"
 
 
 # -- a boot that goes quiet (Nate #7) ------------------------------------------------------

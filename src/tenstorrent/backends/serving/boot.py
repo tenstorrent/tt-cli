@@ -1192,11 +1192,9 @@ def _boot_error(
         # The backend worked out why itself; it knows things we do not.
         return TTError(
             f"{model_name} could not start: "
-            f"{_tt_spelling(_text(diagnosis.get('cause'))) or 'the boot failed'}.",
-            why=_tt_spelling(_text(diagnosis.get("detail")) or _text(diagnosis.get("evidence")))
-            or None,
-            next_step="  ".join(_tt_spelling(str(a)) for a in diagnosis.get("actions") or ())
-            or None,
+            f"{_text(diagnosis.get('cause')) or 'the boot failed'}.",
+            why=_text(diagnosis.get("detail")) or _text(diagnosis.get("evidence")) or None,
+            next_step="  ".join(str(a) for a in diagnosis.get("actions") or ()) or None,
             exit_code=ExitCode.TOOL_FAILED,
             details={"log_path": str(raw_log)},
         )
@@ -1265,20 +1263,20 @@ def _boot_error(
 
 
 _NOISE_PREFIXES = ("^", 'File "', "return ", "self.", "raise ")
-#: tt-model's commands that tt has, as a tt user types them. tt quotes
-#: tt-model's own words in its errors, and `tt-model stop …` there names a
-#: program the user never ran and may not have on PATH (tt runs its own pin).
-#: `\s` after the name, so a container name (`tt-model-xvla-…`) is left alone.
-_TT_MODEL_COMMAND_RE = re.compile(
-    r"\btt-model\s+(serve|stop|logs|pull|rm|ps|info|profiles|check|login|search)\b"
+#: tt-model's refusal of a second serve (preparation._ALREADY_RUNNING_RE), when
+#: tt quotes it: its `tt-model stop <model>` names a program the user never ran
+#: and may not have on PATH (tt runs its own pin), and `tt model stop <model>`
+#: takes the same argument. Only that exact form: a refusal naming an instance
+#: (`--name`, which `tt model stop` lacks) and every other tt-model command keep
+#: tt-model's spelling, because their flags are not tt's.
+_REFUSAL_STOP_RE = re.compile(
+    r"(?P<lead>is already running\. Stop it first:\s+)tt-model stop (?P<model>\S+)\s*$"
 )
 
 
 def _tt_spelling(text: str) -> str:
-    """`tt-model stop X` as `tt model stop X`, `tt-model serve X` as `tt serve X`."""
-    return _TT_MODEL_COMMAND_RE.sub(
-        lambda m: "tt serve" if m.group(1) == "serve" else f"tt model {m.group(1)}", text
-    )
+    """tt-model's already-running refusal, with its stop command as tt's."""
+    return _REFUSAL_STOP_RE.sub(r"\g<lead>tt model stop \g<model>", text)
 
 
 def _last_meaningful(evidence: Sequence[str]) -> str | None:
