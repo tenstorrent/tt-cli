@@ -211,6 +211,79 @@ def test_hub_manifest_is_none_on_any_failure(monkeypatch):
     assert hub_manifest("ns/gone") is None
 
 
+@pytest.fixture
+def hub_stderr():
+    """What huggingface_hub would print: its log records and its tqdm bars,
+    with bars on as a terminal has them. Restores both afterwards."""
+    import io
+    import logging
+
+    from huggingface_hub.utils import (
+        are_progress_bars_disabled,
+        disable_progress_bars,
+        enable_progress_bars,
+    )
+
+    shown = io.StringIO()
+    handler = logging.StreamHandler(shown)
+    log = logging.getLogger("huggingface_hub")
+    level, bars_were_off = log.level, are_progress_bars_disabled()
+    log.addHandler(handler)
+    log.setLevel(logging.WARNING)  # huggingface_hub's own default
+    enable_progress_bars()
+    yield shown
+    log.removeHandler(handler)
+    log.setLevel(level)
+    (disable_progress_bars if bars_were_off else enable_progress_bars)()
+
+
+def test_hub_manifest_prints_no_bar_and_no_hub_warning(
+    tmp_path, monkeypatch, hub_stderr
+):
+    """`tt serve` fetches an unpulled bundle's manifest before its checklist. The
+    Hub's "unauthenticated requests" warning and the file's tqdm bar used to
+    print above the checklist (QuietBox 2 end-to-end run of TT-Robotics)."""
+    import logging
+
+    from huggingface_hub.utils import are_progress_bars_disabled
+    from huggingface_hub.utils import tqdm as hub_tqdm
+
+    manifest = {"deps": {"python": "3.12"}}
+    manifest_path = tmp_path / MANIFEST_NAME
+    manifest_path.write_text(json.dumps(manifest))
+
+    def cold_anonymous_download(repo_id, filename, token=None):
+        # What hf_hub_download does with no token and nothing cached.
+        logging.getLogger("huggingface_hub.utils._http").warning(
+            "You are sending unauthenticated requests to the HF Hub."
+        )
+        with hub_tqdm(total=18_500, desc=filename, file=hub_stderr) as bar:
+            bar.update(18_500)
+        return str(manifest_path)
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", cold_anonymous_download)
+    assert hub_manifest("ns/thin") == manifest
+    assert hub_stderr.getvalue() == ""
+
+    # Only for that fetch: a later download still gets its bar and its warnings.
+    assert not are_progress_bars_disabled()
+    assert logging.getLogger("huggingface_hub").level == logging.WARNING
+
+
+def test_hub_manifest_leaves_bars_off_that_were_off(tmp_path, monkeypatch, hub_stderr):
+    # `tt model pull --json` turns them off for good (hub._honor_output_mode).
+    from huggingface_hub.utils import are_progress_bars_disabled, disable_progress_bars
+
+    (tmp_path / MANIFEST_NAME).write_text("{}")
+    monkeypatch.setattr(
+        "huggingface_hub.hf_hub_download",
+        lambda repo_id, filename, token=None: str(tmp_path / MANIFEST_NAME),
+    )
+    disable_progress_bars()
+    assert hub_manifest("ns/thin") == {}
+    assert are_progress_bars_disabled()
+
+
 def test_hardware_from_hub_manifest_reads_the_hub_manifest(monkeypatch):
     monkeypatch.setattr(bundles, "hub_manifest", lambda repo_id: {"container": {"serve": {"hardware": "P150"}}})
     assert hardware_from_hub_manifest("ns/untagged") == ["p150"]
