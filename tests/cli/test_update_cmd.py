@@ -585,11 +585,12 @@ def test_update_accepts_a_release_at_the_floor(runner, fake_uv, fake_installer):
 
 
 # -- phase structure, timings, and reporting honesty ---------------------------
-def test_the_phase_list_is_fixed_at_three():
-    """A drifting denominator makes `k/N` worthless, so pin the roadmap."""
+def test_the_phase_list_is_fixed_at_four():
+    """A drifting denominator makes `k/N` worthless, so pin the roadmap. Studio is
+    always listed and skipped (with why) on a machine without TT Studio."""
     from tenstorrent.commands.update import PHASES
 
-    assert PHASES == ["Checks", "Tools", "System"]
+    assert PHASES == ["Checks", "Tools", "System", "Studio"]
 
 
 def test_json_carries_timings_for_every_phase(runner, fake_uv, fake_installer):
