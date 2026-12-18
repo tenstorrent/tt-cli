@@ -10,8 +10,10 @@ import dataclasses
 import typer
 from rich.table import Table
 
+from ..channel import Channel
 from ..cli import JsonFlag, NoColorFlag, QuietFlag, VerboseFlag, handle_tt_errors
 from ..context import get_app_context
+from ..errors import TTError
 
 self_app = typer.Typer(
     help="Manage the tt CLI itself: upgrade it, inspect its managed tools and telemetry.",
@@ -116,6 +118,48 @@ def send_telemetry(
     # the next drain retries it), and the status above already says what happened.
 
 
+# Not wrapped in @handle_tt_errors, like send-telemetry: recording an app's event must
+# not also record a tt_command event for the call that carried it.
+@self_app.command("record-event", hidden=True)
+def record_event(
+    ctx: typer.Context,
+    app_name: str = typer.Argument(..., metavar="APP", help="Application slug, e.g. studio."),
+    event: str = typer.Argument(..., help="Event slug; sent as <APP>_<EVENT>."),
+    app_version: str = typer.Option(None, "--app-version", help="The application's version."),
+    json_mode: JsonFlag = False,
+    quiet: QuietFlag = False,
+    verbose: VerboseFlag = False,
+    no_color: NoColorFlag = False,
+) -> None:
+    """Record one usage event for an application built on tt (see telemetry/app_events.py).
+
+    Properties are a JSON object on stdin (optional). Consent, kill switches and the
+    property rules are tt's; the result says whether it was recorded and what was dropped.
+    """
+    import json as _json
+    import sys
+
+    from ..telemetry.app_events import record_app_event
+
+    appctx = get_app_context(ctx)
+    appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
+    raw = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
+    try:
+        properties = _json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        raise typer.BadParameter("stdin must be a JSON object of properties") from None
+    try:
+        result = record_app_event(appctx.paths, appctx.config, app=app_name, event=event,
+                                  properties=properties, app_version=app_version)
+    except TTError as err:
+        appctx.output.emit({"error": err.to_dict()}, renderer=lambda d: f"error: {err.what}")
+        raise typer.Exit(int(err.exit_code)) from None
+    appctx.output.emit(
+        {"recorded": result.recorded, "status": result.status, "dropped": list(result.dropped)},
+        renderer=lambda d: f"telemetry: {d['status']}" + (f" (dropped {', '.join(d['dropped'])})" if d["dropped"] else ""),
+    )
+
+
 @self_app.command("update")
 @handle_tt_errors
 def self_update(
@@ -126,32 +170,50 @@ def self_update(
     yes: bool = typer.Option(
         False, "--yes", "-y", help="Upgrade without asking (required when not on a TTY)."
     ),
+    channel: Channel | None = typer.Option(
+        None,
+        "--channel",
+        case_sensitive=False,
+        help="Switch to this release channel and install its newest release; it is saved in config.",
+    ),
     json_mode: JsonFlag = False,
     quiet: QuietFlag = False,
     verbose: VerboseFlag = False,
     no_color: NoColorFlag = False,
 ) -> None:
-    """Upgrade tt itself to the newest release. Works where tt owns its environment (a
-    `uv tool` or pipx install, or a venv with nothing else in it); in a shared venv it
-    prints the exact command instead, so you can review what else would change."""
+    """Upgrade tt itself to the newest release on its channel. Works where tt owns its
+    environment (a `uv tool` or pipx install, or a venv with nothing else in it); in a
+    shared venv it prints the exact command instead, so you can review what else would
+    change."""
     from ..selfupdate.update import run_self_update
 
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
-    result = run_self_update(appctx, check_only=check, yes=yes)
+    result = run_self_update(appctx, check_only=check, yes=yes, channel=channel)
 
     def render(data: dict) -> str:
+        from ..selfupdate.check import is_newer
+
         status = data["status"]
+        switched = f" Now on the {data['channel']} channel." if data.get("channel_changed") else ""
         if status == "up-to-date":
-            return f"tt {data['current']} is the newest release."
+            where = "" if data["channel"] == Channel.STABLE.value else " on the beta channel"
+            return f"tt {data['current']} is the newest release{where}.{switched}"
         if status == "available":
+            if not is_newer(data["latest"], data["current"]):
+                return (
+                    f"Switching to the {data['channel']} channel installs tt {data['latest']} "
+                    f"(you have {data['current']}). To switch: {data['hint']}"
+                )
             return (
                 f"tt {data['latest']} is available (you have {data['current']}). "
                 f"To upgrade: {data['hint']}"
             )
         if status == "declined":
             return "Left as is."
-        return f"tt upgraded: {data['from']} → {data['to']}."
+        if status == "switched":
+            return f"tt switched to the {data['channel']} channel: {data['from']} → {data['to']}."
+        return f"tt upgraded: {data['from']} → {data['to']}.{switched}"
 
     appctx.output.emit(result, renderer=render)
 
@@ -168,19 +230,21 @@ def check_update(
 ) -> None:
     """Refresh the cached "newest tt release" lookup and print it. Normally launched
     detached by `tt` itself once a day; run it by hand to see what the check found."""
+    from ..channel import current_channel
     from ..selfupdate.check import run_check
 
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, verbose=verbose, no_color=no_color)
     # skip_if_busy: several commands finishing during one slow lookup may each have
     # spawned a check; the flock lets exactly one of them do the work.
-    result = run_check(appctx.paths, skip_if_busy=True)
+    result = run_check(appctx.paths, channel=current_channel(appctx.config), skip_if_busy=True)
     appctx.output.emit(
         {
             "current": result.current,
             "latest": result.latest,
             "newer": result.newer,
             "source": result.source,
+            "channel": result.channel.value,
             "error": result.error,
             "busy": result.busy,
         },

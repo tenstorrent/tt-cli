@@ -233,6 +233,7 @@ def _register_commands() -> None:
     from .commands.model import model_app
     from .commands.self_cmd import self_app
     from .commands.report import report_app
+    from .commands.secrets_cmd import secrets_app
     from .commands.serve import SERVE_CONTEXT_SETTINGS, serve
     from .commands.stubs import compile_, train
     from .commands.update import update
@@ -265,6 +266,7 @@ def _register_commands() -> None:
     app.command("train", hidden=True, rich_help_panel=PANEL_WORKLOADS)(train)
     app.command("compile", hidden=True, rich_help_panel=PANEL_WORKLOADS)(compile_)
     app.add_typer(config_app, name="config", rich_help_panel=PANEL_CONFIG)
+    app.add_typer(secrets_app, name="secrets", rich_help_panel=PANEL_CONFIG)
     app.add_typer(report_app, name="report", rich_help_panel=PANEL_TROUBLESHOOTING)
     app.add_typer(self_app, name="self", rich_help_panel=PANEL_SOFTWARE)
 
@@ -272,6 +274,38 @@ def _register_commands() -> None:
     from .commands.device import top
 
     app.command("smi", hidden=True)(top)
+
+    _mount_features(
+        {
+            "": app,
+            "config": config_app,
+            "device": device_app,
+            "launch": launch_app,
+            "model": model_app,
+            "report": report_app,
+            "self": self_app,
+        }
+    )
+
+
+def _mount_features(groups: dict) -> None:
+    from .features import FEATURES, mount
+
+    if FEATURES:
+        mount(groups, _startup_channel())
+
+
+def _startup_channel():
+    """The channel that decides which features are mounted; stable if config can't be read."""
+    from .channel import Channel, current_channel
+
+    try:
+        from .config.paths import get_paths
+        from .config.store import ConfigStore
+
+        return current_channel(ConfigStore(get_paths()))
+    except Exception:
+        return Channel.STABLE
 
 
 _register_commands()

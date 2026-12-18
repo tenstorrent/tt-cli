@@ -8,12 +8,13 @@ that touches a terminal. Backends drive them — see
 `boot.py` beside this package for tt-inference-server's two-stage boot.
 """
 
-from .phases import HOST_PHASES, MEDIA_PHASES, VLLM_PHASES, Phase, phases_for
+from .phases import COHOST_PHASES, HOST_PHASES, MEDIA_PHASES, VLLM_PHASES, Phase, phases_for
 from .tracker import Event, PhaseTracker
 from .view import Checklist
 from .weights import WeightsProgress
 
 __all__ = [
+    "COHOST_PHASES",
     "Checklist",
     "Event",
     "HOST_PHASES",
