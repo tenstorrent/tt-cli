@@ -21,7 +21,7 @@ from ..selfupdate.update import offer_before_update
 
 # A fixed roadmap: the count must never drift with flags, which is what makes
 # `k/3` worth trusting. --offline skips System; it does not remove it.
-PHASES = ["Checks", "Tools", "System"]
+PHASES = ["Checks", "Tools", "System", "Studio"]
 
 
 def _plan_summary(plan: UpdatePlan) -> str:
@@ -169,6 +169,8 @@ def _result_summary(payload: dict) -> str:
         parts.append(f"{len(result['skipped'])} optional (--include-lazy)")
     system = "converged" if result["installer_ran"] else "skipped (offline)"
     parts.append(f"system stack {system}")
+    if result.get("studio_ran"):
+        parts.append("TT Studio updated")
     summary = "Update complete: " + ", ".join(parts) + "."
     if result["failed"]:
         names = ", ".join(item["tool"] for item in result["failed"])
@@ -291,7 +293,29 @@ def update(
             installer_ran = backend.apply_system(
                 offline=offline, version=version, force=force
             )
-    result = dataclasses.replace(result, installer_ran=installer_ran)
+    # TT Studio's server, after the system stack it runs on. Only an installed Studio is
+    # touched, and only moved forward to the pinned release (backends/studio_server.py).
+    studio = next((i for i in plan.items if i.kind == "studio"), None)
+    if studio is None or studio.action != "upgrade":
+        why = {
+            None: "no TT Studio release is pinned",
+            "not installed": "TT Studio isn't installed on this machine",
+            "external": "TT Studio here was installed from source",
+            "up-to-date": f"TT Studio {studio.current if studio else ''} is current",
+        }[studio.action if studio else None]
+        ui.skip_phase("Studio", why)
+        studio_ran = False
+    elif offline:
+        ui.skip_phase("Studio", "updating TT Studio needs the network; re-run without --offline")
+        studio_ran = False
+    else:
+        with ui.phase("Studio") as phase:
+            try:
+                studio_ran = backend.apply_studio()
+            except TTError:
+                phase.fail()
+                raise
+    result = dataclasses.replace(result, installer_ran=installer_ran, studio_ran=studio_ran)
 
     ui.final_stepper()
     appctx.output.emit(
