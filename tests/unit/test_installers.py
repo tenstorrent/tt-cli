@@ -8,7 +8,7 @@ import pytest
 
 from tenstorrent.config.paths import get_paths
 from tenstorrent.errors import ExitCode, TTError
-from tenstorrent.tools.installers import ScriptInstaller, UvToolInstaller
+from tenstorrent.tools.installers import ScriptInstaller, UvToolInstaller, _pinned
 from tenstorrent.tools.manifest import ToolSpec
 from tenstorrent.tools.runner import Runner
 
@@ -140,3 +140,21 @@ def test_script_installer_uses_cached_copy(paths):
     installer.install(spec)  # second call: cache hit
     installer.install(spec, offline=True)  # offline works once cached
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("spec", "said"),
+    [
+        (ToolSpec("tt-studio", "uv-tool", "2.13.1", package="tt-studio"), "tt-studio 2.13.1"),
+        (ToolSpec("tt-smi", "uv-tool", "3.0.30"), "tt-smi 3.0.30"),
+        # An extra is not another distribution.
+        (ToolSpec("tt-bio", "uv-tool", "0.49.0", package="tt-bio[tenstorrent]"), "tt-bio 0.49.0"),
+        # The pin is jupyter-core's: there is no JupyterLab 5.9.1.
+        (
+            ToolSpec("jupyterlab", "uv-tool", "5.9.1", package="jupyter-core"),
+            "jupyterlab (jupyter-core 5.9.1)",
+        ),
+    ],
+)
+def test_the_install_row_names_the_distribution_the_pin_is_for(spec, said):
+    assert _pinned(spec) == said

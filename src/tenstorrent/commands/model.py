@@ -446,6 +446,9 @@ def list_models(
         ),
         page=True,
     )
+    if bio_only and rows and toolmodels.disk_unknown():
+        # On stderr, after the table: `--json` on stdout is unchanged.
+        appctx.output.status(toolmodels.DISK_UNKNOWN_NOTE)
 
 
 def _community_rows(

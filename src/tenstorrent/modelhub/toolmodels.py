@@ -92,6 +92,22 @@ def listing(appctx=None) -> dict:
     return doc
 
 
+def disk_unknown() -> bool:
+    """Whether the last listing came from the checked-in copy, which does not say
+    what is on disk. The weights column for these models is then only what the
+    Hugging Face cache scan found under the one repo each entry names, and most of
+    them keep weights elsewhere or in more than one repo."""
+    return any(row.get("cached") is None for row in _rows.values())
+
+
+# Said under `tt model list --bio` when that is so.
+DISK_UNKNOWN_NOTE = (
+    "The weights column is incomplete for these models until tt-bio's adapter is "
+    "installed, which the first `tt bio` command does: tt cannot yet see weights "
+    "kept outside the Hugging Face cache."
+)
+
+
 def owns(entry) -> bool:
     """Whether a catalogue entry is one of these. Reads `backends` rather than the
     name, so an entry that gained a second path would stop being tool-only here

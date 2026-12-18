@@ -85,6 +85,17 @@ def host_requirement() -> str:
     return f"tenstorrent=={__version__}"
 
 
+def _pinned(spec: ToolSpec) -> str:
+    """What is being installed, for the progress row: the tool and its pin. A tool
+    whose pin is another distribution's says so: `jupyterlab` is pinned as
+    jupyter-core 5.9.1, the package its command comes from, and "jupyterlab 5.9.1"
+    would name a JupyterLab release that does not exist."""
+    package = (spec.package or spec.name).partition("[")[0]
+    if package == spec.name:
+        return f"{spec.name} {spec.golden_version}"
+    return f"{spec.name} ({package} {spec.golden_version})"
+
+
 class UvToolInstaller:
     def __init__(
         self,
@@ -146,7 +157,7 @@ class UvToolInstaller:
         # Was a silent capture(): a cold install of a big tool spent minutes with
         # nothing on screen. uv's own "Resolved N packages" gives an exact
         # denominator, so the row can show a real bar.
-        progress = UvPipProgress(f"Installing {spec.name} {spec.golden_version}")
+        progress = UvPipProgress(f"Installing {_pinned(spec)}")
         run_streamed(
             self.runner,
             self._ui,

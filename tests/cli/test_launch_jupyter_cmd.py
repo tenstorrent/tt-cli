@@ -15,9 +15,13 @@ from pathlib import Path
 import pytest
 
 from tenstorrent.cli import app
+from tenstorrent.commands import launch as launch_cmd
 from tenstorrent.errors import ExitCode, TTError
 from tenstorrent.launchers import notebook
 from tenstorrent.launchers.base import RunningModel
+
+# The real one: `nothing_served` below stands in for it in every test.
+_DISCOVER_LOCAL = launch_cmd._discover_local
 
 
 @pytest.fixture
@@ -35,7 +39,7 @@ def nothing_served(monkeypatch):
     """No model is being served. That is the ordinary case for a notebook, and
     every other client here would refuse to start."""
 
-    def none(appctx):
+    def none(appctx, **_):
         raise TTError("No OpenAI-compatible server answered.", exit_code=ExitCode.NO_DEVICES)
 
     monkeypatch.setattr("tenstorrent.commands.launch._discover_local", none)
@@ -49,7 +53,7 @@ def serving(monkeypatch):
         models = [
             RunningModel(served_id=one, base_url="http://127.0.0.1:8000/v1") for one in ids
         ]
-        monkeypatch.setattr("tenstorrent.commands.launch._discover_local", lambda appctx: models)
+        monkeypatch.setattr("tenstorrent.commands.launch._discover_local", lambda appctx, **_: models)
         return models
 
     return set_models
@@ -513,15 +517,71 @@ def test_a_busy_port_says_whose_notebook_has_it(
 
 
 @pytest.mark.fakes_only
-def test_json_and_dry_run_take_no_port_at_all(
+def test_json_and_dry_run_name_the_port_a_run_would_move_to(
     runner, jupyter_bin, taken_port, monkeypatch, tmp_path
 ):
-    """Neither starts a server, so neither has a port to move off: they report the
-    one that was asked for."""
+    """Neither starts a server, but both say what a run would do, and a run moves
+    off a busy default. A plan that names the busy port names one nothing serves on."""
     monkeypatch.setattr(notebook, "DEFAULT_PORT", taken_port)
     result = runner.invoke(app, ["launch", "jupyter", "--dir", str(tmp_path / "w"), "--json"])
     assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["port"] > taken_port
+    assert f"--port={payload['port']}" in payload["command"]
+
+    result = runner.invoke(app, ["launch", "jupyter", "--dir", str(tmp_path / "w"), "--dry-run"])
+    assert result.exit_code == 0, result.output
+    said = listed(result.output)
+    assert f"--port={taken_port}" not in said
+    assert f"Port {taken_port} is in use; using" in said
+
+
+@pytest.mark.fakes_only
+def test_a_dry_run_reports_a_port_named_by_hand_as_asked(
+    runner, jupyter_bin, taken_port, tmp_path
+):
+    """Nothing binds it here; the run is where a busy one is refused."""
+    result = runner.invoke(
+        app,
+        ["launch", "jupyter", "--dir", str(tmp_path / "w"), "--port", str(taken_port), "--json"],
+    )
+    assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["port"] == taken_port
+
+
+# -- a tool's own server is not a reason to stop a notebook ---------------------------
+@pytest.mark.parametrize(("extra", "refuses"), [([], False), (["--model", "boltz2"], True)])
+def test_only_a_request_for_a_model_is_refused_over_a_tool_server(
+    runner, jupyter_bin, handed_over, monkeypatch, tmp_path, extra, refuses
+):
+    """With a tt-bio controller the only thing served, `_discover_local` refuses by
+    printing an error. Without `--model` the notebook opens anyway, so it must not
+    have been asked to: the error and then a notebook, or two JSON documents."""
+    asked = []
+
+    def nothing(appctx, *, refuse=True):
+        asked.append(refuse)
+        raise TTError("No OpenAI-compatible server answered.", exit_code=ExitCode.NO_DEVICES)
+
+    monkeypatch.setattr("tenstorrent.commands.launch._discover_local", nothing)
+    result = runner.invoke(app, ["launch", "jupyter", "--dir", str(tmp_path / "w"), *extra])
+    assert asked == [refuses]
+    assert (result.exit_code == 0) is not refuses
+
+
+def test_discovery_can_be_asked_not_to_refuse(monkeypatch):
+    def unreachable(url):
+        raise TTError("No OpenAI-compatible server answered.", exit_code=ExitCode.NO_DEVICES)
+
+    def refused(*args, **kwargs):
+        raise AssertionError("refused, and printed, for a caller that goes on anyway")
+
+    monkeypatch.setattr(launch_cmd, "_local_candidate_ports", lambda appctx: [])
+    monkeypatch.setattr(launch_cmd, "discover", unreachable)
+    monkeypatch.setattr(launch_cmd.toolmodels, "refuse_non_openai", refused)
+    with pytest.raises(TTError) as caught:
+        _DISCOVER_LOCAL(None, refuse=False)
+    assert caught.value.exit_code == ExitCode.NO_DEVICES
 
 
 @pytest.mark.fakes_only

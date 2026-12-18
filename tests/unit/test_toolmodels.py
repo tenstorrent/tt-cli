@@ -50,6 +50,28 @@ def test_a_machine_that_has_never_run_tt_bio_still_lists_the_models(runner, uv_b
     assert not uv_bin.exists(), "listing models installed the adapter"
 
 
+def test_without_the_adapter_the_list_says_its_weights_column_is_incomplete(runner, uv_bin):
+    """The scan of the Hugging Face cache misses weights kept elsewhere (boltz2's)
+    and counts one repo of several (nesso1's). Until the adapter can be asked, say so."""
+    result = runner.invoke(app, ["model", "list", "--bio"])
+    assert result.exit_code == 0, result.output
+    assert "weights column is incomplete" in " ".join(result.output.split())
+
+    result = runner.invoke(app, ["model", "list", "--bio", "--json"])
+    json.loads(result.stdout)  # still one document on stdout
+
+
+def test_with_the_adapter_the_list_has_nothing_to_add(runner, bio_adapter, tmp_path, monkeypatch):
+    doc = json.loads(toolmodels.SNAPSHOT.read_text())
+    doc["models"] = [dict(doc["models"][0], cached=True, cache_size_bytes=5_800_000_000)]
+    listing = tmp_path / "models.json"
+    listing.write_text(json.dumps(doc))
+    monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_MODELS", str(listing))
+    result = runner.invoke(app, ["model", "list", "--bio"])
+    assert result.exit_code == 0, result.output
+    assert "weights column is incomplete" not in " ".join(result.output.split())
+
+
 def test_the_checked_in_copy_says_nothing_about_the_disk():
     """It was written on another machine. `cached` unknown lets the scan stand."""
     for model in json.loads(toolmodels.SNAPSHOT.read_text())["models"]:
