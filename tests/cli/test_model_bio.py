@@ -146,12 +146,14 @@ def test_bio_refuses_the_community_flags(runner, other):
     assert "--bio" in result.output and other in " ".join(result.output.split())
 
 
-def test_the_table_says_they_are_not_served(runner):
-    """A row whose `serving profiles` column is full needs the caption to say that
-    column means something else here."""
+def test_the_table_says_nothing_special_about_them(runner):
+    """One table for every model: tt-bio is named as a source beside the others,
+    and the caption carries no sentence that is only about its rows."""
     result = runner.invoke(app, ["model", "list", "--all"])
     assert result.exit_code == 0, result.output
-    assert "tt-bio rows run under `tt bio`, not `tt serve`" in " ".join(result.output.split())
+    said = " ".join(result.output.split())
+    assert "HuggingFace/local community vs. tt-bio. profiles:" in said
+    assert "controller" not in said
 
 
 # -- the weights column ---------------------------------------------------------------
@@ -206,20 +208,27 @@ def test_info_says_it_is_not_servable_without_sounding_like_a_gap(runner):
     assert "no — it runs as a command" in result.output
 
 
+def test_info_says_how_a_served_one_is_served(runner):
+    said = " ".join(runner.invoke(app, ["model", "info", "boltz2"]).output.split())
+    assert "yes — `tt serve boltz2` starts tt-bio's controller" in said
+
+
 # -- `tt serve` -----------------------------------------------------------------------
+# Serving a tt-bio model is tests/cli/test_serve_bio.py. What stays here is the one
+# model that is still not served, whatever path is asked for.
 def test_serve_says_where_to_go_instead_of_trying(runner):
-    result = runner.invoke(app, ["serve", "boltz2"])
+    result = runner.invoke(app, ["serve", "nesso1"])
     assert result.exit_code == ExitCode.UNSUPPORTED
     said = " ".join(result.output.split())
-    assert "boltz2 is not a served model" in said
-    assert "tt bio predict <input.yaml> --model boltz2" in said
+    assert "nesso1 is not a served model" in said
+    assert "tt bio affinity <ligands/>" in said
 
 
 @pytest.mark.parametrize("flag", ["--studio", "--model-manager"])
 def test_serve_says_the_same_thing_whatever_path_was_asked_for(runner, flag):
     """"Not served through studio" would be a true sentence about the wrong thing:
-    no backend serves these, and the answer should not depend on the flag."""
-    result = runner.invoke(app, ["serve", "boltz2", flag])
+    no backend serves this one, and the answer should not depend on the flag."""
+    result = runner.invoke(app, ["serve", "nesso1", flag])
     assert result.exit_code == ExitCode.UNSUPPORTED
     assert "not a served model" in " ".join(result.output.split())
 

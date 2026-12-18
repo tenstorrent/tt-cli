@@ -69,7 +69,7 @@ from typing import Callable
 
 import typer
 
-from ..backends.bio import compiler, failures, session
+from ..backends.bio import catalogue, compiler, failures, session
 from ..backends.bio.wording import UPSTREAM_COMMANDS, as_tt
 from ..backends.serving import chips
 from ..cli import NoColorFlag, QuietFlag, VerboseFlag, handle_tt_errors
@@ -728,7 +728,97 @@ def _grant_training(
     return [*args, *_chip_argv("train", chosen)], {GRANT_ENV: _listed(chosen)}
 
 
+def _and(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+def _held_by_the_controller(
+    appctx: AppContext, err: TTError, command: str | None, args: list[str]
+) -> None:
+    """Say so when chips a run could not have belong to controllers `tt serve`
+    started. A controller holds tt-bio's lease like any run, but it does not end
+    by itself, and unlike any run it will take this one's work."""
+    from ..backends.bio import serving
+
+    held = set(err.details.get("held") or [])
+    holders = [c for c in serving.all_running(appctx.paths) if held & set(c.chips)]
+    if not holders:
+        return
+    theirs = sorted(held & {chip for c in holders for chip in c.chips})
+    one = len(holders) == 1
+    started = _and([f"`tt serve {c.model}`" for c in holders])
+    stop = (
+        f"`tt model stop {holders[0].model}` stops it and frees them."
+        if one
+        else "`tt model stop <name>` stops one and frees its chips."
+    )
+    # Which URL takes the work: the only one, or each with the name it has.
+    where = (
+        f"`--controller {holders[0].url}`"
+        if one
+        else "`--controller <url>` with one of "
+        + _and([f"{c.url} ({c.model})" for c in holders])
+    )
+    takes_work = command == "controller" or (
+        command in catalogue.CONTROLLER_VERBS and not _flag_value(args, "--controller")
+    )
+    err.details["controller"] = holders[0].url
+    err.details["controllers"] = [c.url for c in holders]
+    if set(theirs) != held:
+        # Something else has the rest (a served container, a plain run), and what
+        # is already said about those stands. Add what is different about these.
+        chips_ = f"Chip{'s' if len(theirs) != 1 else ''} {_listed(theirs)}"
+        extra = (
+            f"{chips_} {'are' if len(theirs) != 1 else 'is'} held by tt-bio's "
+            f"controller{'' if one else 's'} ({started}), which "
+            f"{'does' if one else 'do'} not end by "
+            f"{'itself' if one else 'themselves'}: {stop}"
+        )
+        if takes_work:
+            extra += (
+                f" A controller takes work for any tt-bio model: add {where} to the "
+                "`tt bio` command."
+            )
+        err.next_step = f"{err.next_step or ''} {extra}".strip()
+        return
+    err.what = (
+        f"{_sentence(_in_use(sorted(held)))[:-1]} by tt-bio's "
+        f"controller{'' if one else 's'}, which {started} started."
+    )
+    err.why = (
+        f"A controller keeps its chips open until it is stopped, so "
+        f"{'another server' if command == 'controller' else 'a run that opens a chip itself'} "
+        "cannot have one of them."
+    )
+    if command == "controller":
+        # `tt serve` for another model: one that is up will run its jobs too.
+        err.next_step = (
+            f"{stop[0].upper()}{stop[1:]} Or use what is running: a controller takes "
+            f"work for any tt-bio model, so add {where} to the `tt bio` command."
+        )
+    elif takes_work:
+        err.next_step = f"Send this run to it by adding {where}. Or {stop}"
+    else:
+        err.next_step = stop[0].upper() + stop[1:]
+
+
 def _grant(
+    appctx: AppContext,
+    args: list[str],
+    *,
+    command: str | None = None,
+    require_free: bool = True,
+) -> tuple[list[str], dict[str, str]]:
+    """`_grant_chips`, with a busy chip explained when the controller has it."""
+    try:
+        return _grant_chips(appctx, args, command=command, require_free=require_free)
+    except TTError as err:
+        if err.reason == "bio.device.in_use":
+            _held_by_the_controller(appctx, err, command, args)
+        raise
+
+
+def _grant_chips(
     appctx: AppContext,
     args: list[str],
     *,
@@ -1838,6 +1928,7 @@ def status(
             "check": {**check.to_dict(), "summary": unknown, "next_step": unguarded},
         },
         "grant_env": GRANT_ENV,
+        "controllers": _controller_status(appctx),
     }
 
     def render(data: dict) -> RenderableType:
@@ -1855,6 +1946,22 @@ def status(
         else:
             table.add_row("chips free", ", ".join(map(str, chip["free"])) or "none")
             table.add_row("chips held", ", ".join(map(str, chip["held"])) or "none")
+        if data["controllers"]:
+            # Only when there is one: most boxes never start it, and a row saying
+            # so would be noise on every one of them.
+            table.add_row(
+                "controller" if len(data["controllers"]) == 1 else "controllers",
+                "\n".join(
+                    f"{served['url']}"
+                    + (
+                        f", chips {', '.join(map(str, served['chips']))}"
+                        if served["chips"]
+                        else ""
+                    )
+                    + f" (`tt serve {served['model']}`)"
+                    for served in data["controllers"]
+                ),
+            )
         advice = [
             (data["compiler"] or {}).get("next_step"),
             chip["check"]["next_step"] if chip["present"] else None,
@@ -1865,6 +1972,21 @@ def status(
         return table
 
     appctx.output.emit(payload, renderer=render)
+
+
+def _controller_status(appctx: AppContext) -> list[dict]:
+    """The controllers `tt serve` started, for `tt bio status`."""
+    from ..backends.bio import serving
+
+    return [
+        {
+            "url": controller.url,
+            "model": controller.model,
+            "chips": controller.chips,
+            "pid": controller.pid,
+        }
+        for controller in serving.all_running(appctx.paths)
+    ]
 
 
 @handle_tt_errors

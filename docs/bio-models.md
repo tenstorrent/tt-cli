@@ -31,14 +31,139 @@ table, and points at `tt bio example` for something to run it on. That is the
 ticket's "a user can go from a catalogue entry to running it without knowing in
 advance that `tt bio` exists".
 
+## Serving one
+
+`tt serve <name>` starts `tt-bio controller` for the tt-bio models it has been seen
+to run: the two structure models and the six embedding models, eight of the ten.
+The other two are still refused, each with its reason and the command that does run
+it. Nesso-1 (`tt bio affinity`) has no `--controller` option. BoltzGen
+(`tt bio design`) has one, and a design sent through it fails in tt-bio 0.49.0 (see
+the end of this section). The code is
+[`backends/bio/serving.py`](../src/tenstorrent/backends/bio/serving.py).
+
+```console
+$ tt serve boltz2
+✓ Chips  0
+✓ Resolving tt-bio
+✓ Starting tt-bio's controller  1 of 1 workers ready
+boltz2 is served by tt-bio's controller at http://127.0.0.1:8765 on chip 0.
+Send it work with:
+  tt bio predict <input.yaml> --model boltz2 --controller http://127.0.0.1:8765
+```
+
+What that is, and how it differs from every other served model:
+
+| | a served catalogue model | a served tt-bio model |
+| --- | --- | --- |
+| what runs | a container | a host process, in a session of its own, that outlives `tt serve` |
+| endpoint | OpenAI-compatible, `/v1` | tt-bio's job protocol on 127.0.0.1 only, no authentication |
+| client | anything; `tt launch` | `tt bio predict\|embed\|saprot --controller URL` |
+| which model | the one named | the one named, by the row's label; the controller itself runs a job for any tt-bio model, and each chip keeps the last one it ran loaded |
+| chips | `--device`: a board configuration; one chip by default on a multi-chip box | one free chip by default; `--device` sizes it the same way; `-- --device_ids 0,1` names them |
+| `tt model ps` | a row with a container | a row with backend `tt-bio` and no container |
+| `tt model stop` | stops the container | stops that model's controller and its workers, and no other model's |
+
+With no option it serves on one free chip. That is where a catalogue model lands on
+a multi-chip box, and it is not tt-bio's own default: `tt-bio controller` by itself
+opens every chip on the machine, which on a shared box leaves nothing for the next
+`tt serve`. More chips are asked for, and each is a worker that takes jobs in
+parallel.
+
+`--device` means what it means for every other model, a board configuration, and
+tt picks the chips: `--device p150` is one free chip, `p300` two, `p300x2` four. A
+tt-bio model has no per-board specification, so the configuration is only a size;
+it is still refused when the model does not run on that board, when the machine
+has fewer chips than it names, or when fewer than that are free. A model that is
+already served keeps its chips and port, and a second `tt serve` of it that asks
+for others says so.
+
+A second `tt serve <another bio model>` starts a second controller, as a second
+catalogue model is a second container: its own free chip, the next free port
+(8765 for the first, 8766 for the next, or `--port`), its own row in `tt model ps`,
+its own log, and a `tt model stop` that leaves the other running. tt-bio needs
+nothing for this; two controllers on one box share no state. Measured on a
+QuietBox 2: a second controller on another chip was ready in about four seconds,
+and an embedding job sent to each at once finished in 5.4 s and 5.8 s, each on
+its own chip.
+
+A controller is still model-agnostic underneath, so the name is a label: a job
+for another model sent to its URL runs. tt does not advertise that, except in
+the one place it is the useful answer — when a second model cannot be served
+because every chip is held by the first, the refusal names the URL that will
+take its work.
+
+The chips need no new bookkeeping. Each worker holds tt-bio's lease on its card for
+as long as the controller runs, which `tt serve` and `tt bio` already read, so a
+served LLM is not placed on them and a plain `tt bio predict` is refused with the
+`--controller` URL to add. tt records each controller in
+`<data>/bio/controllers/<port>.json` and checks that the process behind a record is
+still the one it started, so a
+controller that was killed, or a machine that restarted, does not leave a row behind.
+
+What keeping a model loaded is worth, measured on a QuietBox 2 (tt-bio 0.49.0, the
+20-residue example target and two short sequences; one run each, so read these as
+the size of the effect, not as a benchmark):
+
+| run | no controller | controller, first run | controller, next run |
+| --- | --- | --- | --- |
+| `predict --model boltz2` | 13.1 s | 9.6 s | 6.0 s |
+| `predict --model esmfold2-fast` | — | 26.6 s | 4.1 s |
+| `embed --model esmc-300m` | 6.6 s | 9.1 s | 4.6 s |
+| `saprot --model saprot-35m` | — | 7.6 s | 2.6 s |
+
+Not run through the controller here: the 6B and 1.3B embedding models, and `dock`,
+which has a `--controller` option and no model in this table.
+
+BoltzGen was run, three times, and did not work. With the example's relative
+`file: path:` the worker looks for the target under its own temporary directory and
+does not find it. With an absolute path every shard fails with "the diffusion trace
+needs a device opened with a trace region", and `--no_diffusion_trace` does not
+change that. Both are tt-bio's, at 0.49.0; `CONTROLLER_VERBS` and `NOT_SERVED` in
+`backends/bio/catalogue.py` are where the answer changes when a later pin fixes it.
+
+### Commands that work on a served LLM and not on this
+
+Someone who serves catalogue models will reach for the same commands. Each either
+works or says what the model is, why the command does not apply, and what to do
+instead; none falls through to a message written for another backend.
+
+| typed | what happens |
+| --- | --- |
+| `tt serve boltz2 --studio` (or another path flag) | refused: a tt-bio model has one path; drop the flag |
+| `tt serve boltz2 --workflow evals` | refused: those drive an OpenAI server; names the `tt bio` command to time or score the model |
+| `tt serve boltz2 --profile … / --refresh / --no-weights` | refused: bundle options; `--device` is what sizes this server |
+| `tt serve boltz2 --detach` | refused: it already returns once the workers are ready |
+| `tt serve boltz2 --max-model-len 4096` | the controller refuses it before opening a chip; tt reports that in tt-bio's own words, with `tt bio controller --help` as the next step |
+| `tt serve boltz2 --force` | served, with a warning that there was nothing to override |
+| `tt serve nesso1`, `tt serve boltzgen` | refused, each with its own reason and the command that runs it |
+| `tt launch <client>`, `tt model check` with only the controller up | refused: says what is being served, that it has no OpenAI API, how to send it work, and that a catalogue model can be served beside it |
+| `tt model logs boltz2 --since / --profile` | refused: the log is one file; `--tail` and `--follow` work |
+| `tt model logs boltz2` after a stop | prints the last run's log, and says the controller is not running |
+| `tt model stop boltz2 --profile …` | refused, and nothing is stopped |
+| `tt model profiles boltz2` | refused: no bundle manifest; points at `--device` |
+| `tt model rm boltz2` | nothing to remove, and says the weights are tt-bio's (`tt bio weights --prune boltz2`) |
+| `tt model rm boltz2 --include-weights` | refused: tt-bio models share weight files, so tt does not delete them |
+
+tt keeps no list of the controller's options and does not ask tt-bio for one
+before starting. A wrong option is caught where it is refused: the controller's
+own argument parser turns the line down and exits before it opens a chip, and tt
+reports that on the terminal in tt-bio's words, with what to do next (drop or
+correct it; `tt bio controller --help` lists what it takes). So nothing here goes
+stale when the tt-bio pin moves, and a serve with good options pays nothing.
+
+`--dry-run` is the exception, because it starts nothing that could refuse an
+option: when options are passed through, it asks the installed tt-bio
+(`tt-bio controller --help <options>`, about two seconds, nothing started) and
+gives the same error. On a box where tt-bio is not installed yet it cannot ask,
+and the plan says the options were not checked.
+
 ## What it is not
 
-**Not a serving path.** `tt serve boltz2` exits `UNSUPPORTED` and names the
-`tt bio` command instead of trying. These models have no endpoint: they are a
-process that reads a file and writes a file. Building a server for them was out of
-scope here and should stay a separate decision — it is a product question (is there
-a request/response shape worth standardising for folding?) long before it is a
-plumbing one.
+**Not an OpenAI-compatible endpoint.** `tt serve boltz2` does serve the model, but
+what it starts is tt-bio's own controller, described below, and the only client is
+the `tt bio` command. Nothing `tt launch` connects can talk to it. A request and
+response shape for folding that other clients could use is still a separate
+decision — a product question long before it is a plumbing one.
 
 **Not tt-bio's whole model list.** Ten entries, covering the six families
 DEVSTACK-672 names. Protenix, Mol-1, OpenFold3, OpenBind, RF3, AF2-IG,

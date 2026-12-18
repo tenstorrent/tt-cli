@@ -219,6 +219,44 @@ MODELS = (
 BY_NAME = {model.name: model for model in MODELS}
 
 
+# The tt-bio commands whose work the controller `tt serve` starts has been seen to
+# run (tt-bio docs/multi-host.md; tt-bio 0.49.0 on a QuietBox 2). The list is what
+# was run, not what has a `--controller` option: `design` has one and is not here.
+CONTROLLER_VERBS = frozenset({"predict", "embed", "saprot"})
+
+# Why a command is not on that list, for the model that is refused. Re-check both
+# when the tt-bio pin moves.
+NOT_SERVED = {
+    "affinity": "`tt bio affinity` has no `--controller` option, so there is no way "
+    "to send its work to tt-bio's controller.",
+    # Three attempts, 2026-12-07: a target given by relative path is not shipped to
+    # the worker, and with an absolute path every shard fails with "the diffusion
+    # trace needs a device opened with a trace region", `--no_diffusion_trace` or not.
+    "design": "A BoltzGen design sent to tt-bio's controller fails in tt-bio 0.49.0: "
+    "the controller's workers open their chip without the trace region the design "
+    "needs.",
+}
+
+
+def verb(model: BioModel) -> str:
+    """The `tt bio` subcommand that runs this model: `predict`, `embed`, ..."""
+    return model.command.split()[2]
+
+
+def served(model: BioModel) -> bool:
+    """Whether `tt serve` can start something this model's command can use."""
+    return verb(model) in CONTROLLER_VERBS
+
+
+def why_not_served(model: BioModel) -> str:
+    return NOT_SERVED.get(verb(model), "tt-bio's controller does not run it.")
+
+
+def submit_command(model: BioModel, url: str) -> str:
+    """The model's command, pointed at a controller."""
+    return f"{model.command} --controller {url}"
+
+
 def is_bio(entry) -> bool:
     """Whether a catalogue entry is one of these. Reads `backends` rather than the
     name, so an entry that gained a second path would stop being bio-only here at
