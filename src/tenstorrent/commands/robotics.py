@@ -71,11 +71,40 @@ VERSION_FLAGS = frozenset({"-V", "--version"})
 # TT-Robotics' verbs that never start or stop a model, at the pinned release: they read
 # tt's catalog, what runs, logs and served policies, or work on files. TT-Robotics runs
 # tt-model itself only to bring stacks up and down (`serve --stack`, `stop --stack`,
-# `demo`, the web app's buttons, `train --take-chips`), so these never need it. Any verb
-# not named here, one a later TT-Robotics adds included, gets tt-model: a wrong guess
-# costs an install, never a broken command. Re-check when the pin moves.
+# `demo up` and `down`, the web app's buttons, `train --take-chips`), so these never need
+# it. Any verb not named here or in READ_ONLY_DEMO_VERBS, one a later TT-Robotics adds
+# included, gets tt-model: a wrong guess costs an install, never a broken command.
+# Re-check these and DEMO_GROUPS when the pin moves.
 READ_ONLY_VERBS = frozenset(
     {"list", "status", "logs", "spec", "check", "bench", "sim", "dataset", "home"}
+)
+
+# The reference app's verbs (`demo …`) that only read, by the words after `demo`: its
+# recipes and status read files and probe what runs, and the rest ask the running app over
+# HTTP. Those that were top-level before v3 answer to their old names too (`tt robotics
+# recipes`), hidden aliases TT-Robotics keeps for a release; `status` and `dataset` are
+# not among them: at the top level they are robotics verbs (READ_ONLY_VERBS).
+READ_ONLY_DEMO_VERBS = tuple(
+    tuple(verb.split())
+    for verb in (
+        "recipes",
+        "status",
+        "open",
+        "jobs",
+        "skill list",
+        "skill show",
+        "lesson list",
+        "lesson show",
+        "audit show",
+        "dataset inspect",
+    )
+)
+
+# `demo`'s groups. Alone, each prints its help, as `demo` alone does, so nothing runs.
+# The old top-level names of the first five do the same; at the top level, `dataset` and
+# `sim` are robotics verbs (READ_ONLY_VERBS).
+DEMO_GROUPS = frozenset(
+    {"vision", "skill", "lesson", "audit", "task", "dataset", "sim"}
 )
 
 
@@ -187,15 +216,27 @@ def _starts_models(args: list[str]) -> bool:
     """Whether this call may start or stop a model, and so needs tt-model.
 
     The verb is the first argument that is not an option (TT-Robotics' top level
-    takes only flags). No verb is the first screen; a help or version flag means
-    nothing runs; READ_ONLY_VERBS never start or stop anything."""
+    takes only flags), and a `demo` verb the words after it (neither `demo` nor its
+    groups take options). No verb is the first screen, and `demo` or one of
+    DEMO_GROUPS with no verb under it is its help: nothing runs. A word after a `--`
+    there is still the verb (click runs `demo -- up` as `demo up`), and tt does not
+    read past a `--`, so that call gets tt-model. A help or version flag means
+    nothing runs; READ_ONLY_VERBS and READ_ONLY_DEMO_VERBS never start or stop
+    anything."""
     head = _before_dashdash(args)
     verb_at = next((i for i, arg in enumerate(head) if not arg.startswith("-")), len(head))
     if any(arg in HELP_FLAGS for arg in head) or any(
         arg in VERSION_FLAGS for arg in head[:verb_at]
     ):
         return False
-    return verb_at < len(head) and head[verb_at] not in READ_ONLY_VERBS
+    words = tuple(arg for arg in head if not arg.startswith("-"))
+    if words and words[0] in READ_ONLY_VERBS:
+        return False
+    rest = words[1:] if words[:1] == ("demo",) else words  # or an old top-level name
+    if not rest or (len(rest) == 1 and rest[0] in DEMO_GROUPS):
+        return len(args) > len(head) + 1  # a verb after the `--`, else nothing runs
+    # A read-only verb, with whatever arguments.
+    return not any(rest[: len(verb)] == verb for verb in READ_ONLY_DEMO_VERBS)
 
 
 def _env(appctx: AppContext, args: list[str]) -> dict[str, str]:

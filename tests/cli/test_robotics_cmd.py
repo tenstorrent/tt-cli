@@ -410,6 +410,25 @@ def test_offline_with_tt_model_at_another_pin_says_the_installed_one_is_unchange
     assert not handoff
 
 
+@pytest.mark.parametrize(
+    "args", [["demo", "recipes"], ["demo", "status", "--json"], ["demo", "vision"]]
+)
+def test_offline_with_tt_model_at_another_pin_runs_a_demo_verb_that_only_reads(
+    runner, handoff, robotics_bin, uv_bin, stale_uv_tool, monkeypatch, args
+):
+    """e2e on QB2: after tt-model's pin moved, `tt --offline robotics demo recipes`
+    ended in tt-model's [OFFLINE] card (exit 8) while `tt --offline robotics list`
+    worked. Listing the recipes never runs tt-model, so it must not need the new pin."""
+    monkeypatch.delenv("TT_TOOL_BIN_TT_MODEL")  # tt's own tt-model, recorded at 0000000
+    stale_uv_tool("tt-model")
+    monkeypatch.setenv("FAKE_UV_FAIL", "offline")
+    result = runner.invoke(app, ["--offline", "robotics", *args])
+    assert result.exit_code == 0, result.output
+    assert handoff["argv"][1:] == args
+    assert "TT_ROBOTICS_TT_MODEL" not in handoff["env"]
+    assert not _uv_calls(uv_bin)  # tt-model was neither updated nor tried
+
+
 def _wait_for(condition, what: str, timeout: float = 30) -> None:
     import time
 
@@ -650,6 +669,23 @@ def test_tts_pinned_tt_model_is_installed_rather_than_the_one_on_path(
         ["sim"],
         ["home"],
         ["--json"],
+        ["demo"],
+        ["demo", "recipes"],
+        ["demo", "status", "--recipe", "default", "--json"],
+        ["demo", "open"],
+        ["demo", "jobs", "--limit", "5"],
+        ["demo", "skill"],
+        ["demo", "skill", "list"],
+        ["demo", "skill", "show", "sk_1"],
+        ["demo", "lesson", "show", "sk_1", "--lang", "es"],
+        ["demo", "audit", "show", "sk_1"],
+        ["demo", "dataset", "inspect", "ds_1"],
+        ["demo", "vision"],  # each group alone is its help
+        ["demo", "task"],
+        ["demo", "sim"],
+        ["recipes"],  # demo recipes' old top-level name
+        ["vision"],  # the old top-level name of demo's group, alone
+        ["task"],
     ],
     ids=lambda args: " ".join(args) or "first-screen",
 )
@@ -675,6 +711,16 @@ def test_help_and_verbs_that_only_read_never_need_tt_model(
         ["serve", "--stack", "reference"],
         ["stop", "--stack", "reference"],
         ["demo", "up"],
+        ["demo", "up", "--recipe", "status"],
+        ["demo", "down"],
+        ["demo", "serve"],
+        ["demo", "vision", "build"],
+        ["demo", "skill", "process", "sk_1"],
+        ["demo", "a-verb-added-later"],
+        ["demo", "--", "up"],  # click runs it as `demo up`
+        ["demo", "skill", "--", "process", "sk_1"],
+        ["--", "serve"],
+        ["up"],  # demo up's old top-level name
         ["ui"],
         ["train", "g1-walk", "--chips", "2", "--take-chips"],
         ["finetune", "--dataset", "/data/run1"],
@@ -714,6 +760,28 @@ def test_a_verb_that_needs_tt_model_fails_when_it_cannot_be_installed(
         (["list", "--json"], False),
         (["--json", "status"], False),
         (["stop", "xvla-base-p150"], True),
+        (["demo"], False),  # its help
+        (["demo", "status", "--recipe", "up"], False),
+        (["demo", "up", "--recipe", "status"], True),
+        (["demo", "lesson"], False),  # the group's help
+        (["demo", "vision"], False),
+        (["demo", "task"], False),
+        (["demo", "sim"], False),
+        (["vision"], False),  # the old top-level name of demo's group
+        (["task"], False),
+        (["demo", "vision", "build"], True),
+        (["demo", "sim", "serve"], True),
+        (["demo", "--", "up"], True),  # click runs `demo up`
+        (["demo", "--", "recipes"], True),  # past the `--`: not read, so assumed
+        (["demo", "skill", "--", "process", "sk_1"], True),
+        (["--", "serve"], True),
+        (["demo", "--"], False),  # nothing after it: `demo` alone
+        (["demo", "skill", "show", "--", "sk_1"], False),
+        (["dataset", "--", "validate", "/data/run1"], False),
+        (["demo", "lesson", "list", "--json"], False),
+        (["demo", "skill", "ingest", "video.mp4"], True),
+        (["jobs"], False),  # demo jobs' old top-level name
+        (["demo", "recipes", "--", "-h"], False),
     ],
 )
 def test_which_calls_start_models(args, starts):
