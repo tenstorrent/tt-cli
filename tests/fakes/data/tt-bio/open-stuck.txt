@@ -1,0 +1,52 @@
+  tt-bio  esmfold2-fast  1 worker  0/1 (0%)  00:10:02
+  ────────────────────────────────────────────────────────────────────────────────────────
+
+  tt-bio  esmfold2-fast  1 worker  0/1 (0%)  00:10:02
+  ────────────────────────────────────────────────────────────────────────────────────────
+
+Traceback (most recent call last):
+  File "/home/user/.local/share/tenstorrent/bin/tt-bio", line 10, in <module>
+    sys.exit(cli())
+             ^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/click/core.py", line 1653, in __call__
+    return self.main(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/click/core.py", line 1560, in main
+    rv = self.invoke(ctx)
+         ^^^^^^^^^^^^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/tt_bio/main.py", line 2095, in invoke
+    return super().invoke(ctx)
+           ^^^^^^^^^^^^^^^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/click/core.py", line 2054, in invoke
+    return _process_result(sub_ctx.command.invoke(sub_ctx))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/click/core.py", line 1414, in invoke
+    return ctx.invoke(self.callback, **ctx.params)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/click/core.py", line 911, in invoke
+    return callback(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/torch/utils/_contextlib.py", line 158, in no_grad
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/tt_bio/main.py", line 4294, in predict
+    failed = _dispatch_run(run_payload, workers, total=len(jobs), results_path=results_path,
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/tt_bio/main.py", line 1787, in _dispatch_run
+    failed = _stream_run(client, run_id, total=total, n_workers=len(workers),
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/tt_bio/main.py", line 1731, in _stream_run
+    raise RuntimeError(
+RuntimeError: every local worker exited before the run finished (SpawnProcess-1 exit 1); no job can be served. Exit 130/143 means a signal stopped the worker mid-job, 70 that it was orphaned, -9/137 that the host OOM killer took it; any other code prints its own fatal above.
+--- SpawnProcess-1 (exit 1) stderr tail ---
+Timeout (0:10:00)!
+Thread 0x000076cf47330080 (most recent call first):
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/tt_bio/tenstorrent.py", line 8736 in _open_device_locked
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/tt_bio/tenstorrent.py", line 10024 in _open_and_init_device
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/tt_bio/tenstorrent.py", line 9407 in get_device
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/tt_bio/worker.py", line 2515 in run_worker_loop
+  File "/usr/lib/python3.12/multiprocessing/process.py", line 108 in run
+  File "/usr/lib/python3.12/multiprocessing/process.py", line 314 in _bootstrap
+  File "/usr/lib/python3.12/multiprocessing/spawn.py", line 135 in _main
+  File "/usr/lib/python3.12/multiprocessing/spawn.py", line 122 in spawn_main
+  File "<string>", line 1 in <module>

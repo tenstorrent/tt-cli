@@ -13,7 +13,12 @@ from pathlib import Path
 
 import pytest
 
-from tenstorrent.backends.installer import INSTALLER_TOOL, InstallerBackend
+from tenstorrent.backends.installer import (
+    INSTALLER_TOOL,
+    InstallerBackend,
+    PlanItem,
+    UpdatePlan,
+)
 from tenstorrent.config.paths import get_paths
 from tenstorrent.config.store import ConfigStore
 from tenstorrent.errors import ExitCode, TTError
@@ -202,3 +207,95 @@ def test_refresh_skips_a_golden_path_override(backend, monkeypatch):
     monkeypatch.setattr("tenstorrent.backends.installer.fetch_https", boom)
     backend.refresh_goldens(offline=False)
     assert not backend.paths.golden_file.exists()
+
+
+# -- what a reinstalled tool needs beyond its environment --------------------------------
+def test_reinstalling_tt_bio_sets_its_compiler_up_too(backend, bio_env, bio_chips, monkeypatch):
+    """A pin that moved to a ttnn built with another SFPI release: fetched during
+    the update, so the first fold after it does not need the network."""
+    env = bio_env()
+    monkeypatch.setenv("TT_BIO_SFPI_ARCHIVE", str(env.archive))
+    bio_chips(4)
+    backend._after_install("tt-bio", offline=False)
+    assert env.link.is_symlink()
+    assert (env.link / "compiler" / "bin" / "riscv-tt-elf-g++").is_file()
+
+
+def test_a_compiler_that_cannot_be_set_up_is_a_warning_not_a_failed_update(
+    backend, bio_env, bio_chips, monkeypatch
+):
+    env = bio_env()
+    bio_chips(4)
+    warned: list[str] = []
+    monkeypatch.setattr(backend.output, "warn", warned.append)
+
+    backend._after_install("tt-bio", offline=True)  # nothing seeded, nothing fetched
+
+    assert not env.link.is_symlink()
+    assert len(warned) == 1
+    assert "tt's own copy of its compiler is not set up" in warned[0]
+    # The failed step's own reason and way out, not a fixed "run install-deps".
+    assert "--offline forbids downloading it." in warned[0]
+    assert "TT_BIO_SFPI_ARCHIVE=<file> tt bio install-deps" in warned[0]
+    assert "for this run" not in warned[0], "an update is not a run"
+
+
+def test_a_compiler_tt_cannot_even_look_at_is_a_warning_too(
+    backend, bio_env, bio_chips, monkeypatch
+):
+    from tenstorrent.backends.bio import compiler
+
+    bio_env()
+    bio_chips(4)
+    warned: list[str] = []
+    monkeypatch.setattr(backend.output, "warn", warned.append)
+
+    def unreadable(*args, **kw):
+        raise PermissionError(13, "Permission denied", "/somewhere")
+
+    monkeypatch.setattr(compiler, "ensure", unreadable)
+    backend._after_install("tt-bio", offline=False)
+    assert len(warned) == 1 and "Permission denied" in warned[0]
+
+
+def _plan(*items: PlanItem) -> UpdatePlan:
+    return UpdatePlan(items=list(items), manifest_origin="test", firmware=None)
+
+
+@pytest.mark.parametrize("action", ["install", "upgrade", "up-to-date"])
+def test_an_update_sets_the_compiler_up_for_tt_bio_whatever_it_did_to_tt_bio(
+    backend, bio_env, bio_chips, monkeypatch, action
+):
+    """Up to date included: the update goes on to converge the system SFPI package,
+    which a tt-bio set up with its own installer has been compiling with, and this
+    is the last moment tt is known to have a network."""
+    env = bio_env()
+    monkeypatch.setenv("TT_BIO_SFPI_ARCHIVE", str(env.archive))
+    bio_chips(4)
+    monkeypatch.setattr(backend.registry, "install", lambda spec, offline=False: None)
+
+    result = backend.apply_tools(_plan(PlanItem("tt-bio", "uv-tool", "0.48.0", "0.49.0", action)))
+
+    assert not result.failed
+    assert env.link.is_symlink(), "the compiler step was not reached from the update"
+    assert (env.link / "compiler" / "bin" / "riscv-tt-elf-g++").is_file()
+
+
+def test_an_update_leaves_the_compiler_of_someones_own_tt_bio_alone(
+    backend, bio_env, bio_chips, monkeypatch
+):
+    env = bio_env(managed=False)
+    monkeypatch.setenv("TT_BIO_SFPI_ARCHIVE", str(env.archive))
+    bio_chips(4)
+    backend._after_install("tt-bio", offline=False)
+    assert not env.link.is_symlink()
+
+
+def test_only_tt_bio_on_a_box_with_cards_gets_a_compiler(backend, bio_env, bio_chips, monkeypatch):
+    env = bio_env()
+    monkeypatch.setenv("TT_BIO_SFPI_ARCHIVE", str(env.archive))
+    backend._after_install("tt-bio", offline=False)  # no card: nothing will be compiled
+    assert not env.link.is_symlink()
+    bio_chips(4)
+    backend._after_install("tt-smi", offline=False)
+    assert not env.link.is_symlink()

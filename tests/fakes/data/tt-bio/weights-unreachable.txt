@@ -1,0 +1,54 @@
+MSA: no local database found; sending input sequences to the online MSA server (https://api.colabfold.com). Use --msa_db_path for an offline database, or --single_sequence to fold without an MSA.
+  Downloading .boltz2_conf.ckpt.part from moritztng/boltz-2 ...
+    hf: ValueError: Force download failed due to the above error.
+Traceback (most recent call last):
+  File "/home/user/.local/share/tenstorrent/bin/tt-bio", line 10, in <module>
+    sys.exit(cli())
+             ^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/click/core.py", line 1653, in __call__
+    return self.main(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/click/core.py", line 1560, in main
+    rv = self.invoke(ctx)
+         ^^^^^^^^^^^^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/tt_bio/main.py", line 2095, in invoke
+    return super().invoke(ctx)
+           ^^^^^^^^^^^^^^^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/click/core.py", line 2054, in invoke
+    return _process_result(sub_ctx.command.invoke(sub_ctx))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/click/core.py", line 1414, in invoke
+    return ctx.invoke(self.callback, **ctx.params)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/click/core.py", line 911, in invoke
+    return callback(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/torch/utils/_contextlib.py", line 158, in no_grad
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/tt_bio/main.py", line 4309, in predict
+    download_all(cache, model)
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/tt_bio/main.py", line 271, in download_all
+    weights.fetch(art.key, root=cache)
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/tt_bio/weights.py", line 1455, in fetch
+    return _fetch_locked(art, root=root, force=force, quiet=quiet)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/.local/share/tenstorrent/tools/tt-bio/lib/python3.12/site-packages/tt_bio/weights.py", line 1507, in _fetch_locked
+    raise WeightsUnavailable(art, e, root) from None
+tt_bio.weights.WeightsUnavailable: boltz2-conf weights are missing and no source would serve them.
+
+could not download boltz2_conf.ckpt. Tried, in order:
+    hf      https://huggingface.co/moritztng/boltz-2/resolve/main/boltz2_conf.ckpt
+            -> ValueError: Force download failed due to the above error. after 0 byte(s)
+
+Not one byte arrived, so this is the network on this machine, not a corrupt file.
+
+What to do:
+  1. tt-bio preflight boltz2
+     says which of those hosts this machine can actually reach, and how fast.
+  2. If one is reachable, run it again: the download resumes where it stopped.
+  3. If none is reachable from here, fetch it on a machine that can and copy it:
+       https://huggingface.co/moritztng/boltz-2/resolve/main/boltz2_conf.ckpt
+       2.13 GiB
+     put it at /home/user/.boltz/boltz2_conf.ckpt
+     or point $TT_BIO_BOLTZ2_CONF at wherever you put it.
