@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
 import json
 import os
 import re
@@ -28,6 +29,7 @@ import selectors
 import signal
 import socket
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -42,9 +44,9 @@ from ...output import OutputManager
 from ...redaction import Redactor
 from ...tools.runlog import open_secure_file
 from ...tools.runner import LineSplitter, Runner
-from ...ui.cards import interrupted_panel, ready_panel
+from ...ui.cards import notice_panel, ready_panel
 from ...ui.format import fmt_bytes, fmt_duration
-from . import readiness
+from . import chips, readiness
 from .preparation import Preparation
 from .progress import Checklist, PhaseTracker, WeightsProgress, phases_for
 
@@ -70,6 +72,17 @@ _WEIGH_INTERVAL_S = 1.5
 #: while it is mid-write would break its pipe for no reason.
 _EXIT_GRACE_S = 20.0
 READY_ROW = "endpoint answering"
+#: How long a boot may go without a new log line before tt says so. A device
+#: that will not open, or a loader spinning one core, looks exactly like a slow
+#: step otherwise, and the endpoint stays the only judge of ready either way.
+STALL_S = 180.0
+#: Sooner while the device opens: that takes seconds on a board that was reset,
+#: and a chip left without one hangs right there. A hint, not a timeout — a
+#: large mesh can open slower, and the wait stays TT_SERVE_READY_TIMEOUT.
+DEVICE_STALL_S = 90.0
+#: How a `docker logs --follow` that a Ctrl-C reached ends: 130 from a docker
+#: CLI that handles SIGINT itself (29.x does), -SIGINT from one killed by it.
+_INTERRUPTED_EXITS = (128 + signal.SIGINT, -signal.SIGINT)
 
 # The watched boot's phase, for either backend.
 START_PHASE = "Start"
@@ -89,6 +102,52 @@ class BootResult:
     check: readiness.ReadyCheck | None = None
     #: a co-host group's members, as its status endpoint reports them
     members: dict[str, readiness.CohostMember] = field(default_factory=dict)
+    #: this serve started nothing: the backend found the model already up, and
+    #: `container` is the one serving it (followed to ready if it was starting)
+    already: bool = False
+    #: with `already`: the chips `container` holds, when docker can say
+    chips: tuple[int, ...] = ()
+
+
+class StoppedWatching(KeyboardInterrupt):
+    """Ctrl-C during a watched boot, with what was left running.
+
+    A KeyboardInterrupt still, so anything that catches one keeps working; it
+    only carries what the card needs. `running` is None when tt never learned
+    of a container (the backend was still preparing).
+    """
+
+    def __init__(
+        self, container: str | None = None, *, running: bool | None = None,
+        chips: Sequence[int] = (),
+    ) -> None:
+        super().__init__()
+        self.container = container
+        self.running = running
+        self.chips = tuple(chips)
+
+
+@contextlib.contextmanager
+def _ctrl_c_stops_watching():
+    """Make "Ctrl-C stops watching" true when tt was started with SIGINT ignored.
+
+    A caller that wants Ctrl-C to be tt's alone ignores it around the call, as
+    `tt robotics serve` does. Python then never raises KeyboardInterrupt, so tt
+    kept watching while the same Ctrl-C ended its `docker logs` child, and read
+    the end of that stream as a container that had died. Only for the watch, in
+    the main thread, over an inherited SIG_IGN; any other handler is left alone.
+    """
+    if (
+        threading.current_thread() is not threading.main_thread()
+        or signal.getsignal(signal.SIGINT) is not signal.SIG_IGN
+    ):
+        yield
+        return
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
 
 
 def report_watched(
@@ -102,17 +161,13 @@ def report_watched(
     """Run `watch` as `phase`, then draw the ready card after it collapses."""
     ui = output.ui
     try:
-        with ui.phase(phase) if phase else contextlib.nullcontext():
+        with _ctrl_c_stops_watching(), ui.phase(phase) if phase else contextlib.nullcontext():
             ui.note(f"Raw output: tt model logs {name} --follow")
             result = watch()
-    except KeyboardInterrupt:
-        # Ctrl-C stops the watching, not the container.
-        ui.note(f"Stopped watching — {name} is still starting.")
-        ui.card(
-            interrupted_panel(
-                f"tt model logs {name} --follow", cleanup=f"tt model stop {name}"
-            )
-        )
+    except KeyboardInterrupt as interrupt:
+        # Ctrl-C stops the watching, not the container: the documented way out,
+        # so a notice and 130, never an error.
+        ui.card(stopped_watching_panel(name, interrupt))
         return int(ExitCode.INTERRUPTED)
     if phase:
         ui.final_stepper()
@@ -128,9 +183,11 @@ def report_watched(
         "endpoint": result.endpoint,
         "container": result.container,
         "log": str(result.raw_log),
-        "ready_seconds": round(result.elapsed, 1),
+        "ready_seconds": None if result.already else round(result.elapsed, 1),
         "timings": ui.timings.to_dict(),
     }
+    if result.already:
+        payload |= {"already_serving": True, "chips": list(result.chips)}
     check = result.check
     if check is not None and check.how == readiness.COHOST:
         payload |= {
@@ -151,11 +208,43 @@ def report_watched(
     return 0
 
 
+def stopped_watching_panel(name: str, interrupt: BaseException | None = None):
+    """What Ctrl-C during a boot left behind, and the commands that act on it."""
+    watch_it = [
+        "Status · tt model ps",
+        f"Logs · tt model logs {name} --follow",
+        f"Stop · tt model stop {name}",
+    ]
+    again = ["Status · tt model ps", f"Serve it again · tt serve {name}"]
+    running = getattr(interrupt, "running", None)
+    if running:
+        where = f" on {_chips_text(interrupt.chips)}" if interrupt.chips else ""
+        lines, actions = [f"{name} is still starting{where}."], watch_it
+    elif running is False:
+        lines, actions = [f"{name} is not running any more."], again
+    elif isinstance(interrupt, StoppedWatching) and interrupt.container is None:
+        # The backend was still preparing and got the same Ctrl-C, so saying
+        # the server keeps starting could be untrue.
+        lines, actions = [f"{name} had not started yet."], again
+    else:
+        lines, actions = [f"{name} may still be starting."], watch_it
+    return notice_panel(
+        "[warning]Stopped watching[/warning]",
+        [*lines, "", *(f"[muted]{line}[/muted]" for line in actions)],
+        border_style="warning",
+    )
+
+
+def _chips_text(held: Sequence[int]) -> str:
+    return ("chip " if len(held) == 1 else "chips ") + ", ".join(map(str, held))
+
+
 def _ready_card(data: dict):
     """The end-of-serve card: where the server is, and what to do with it next.
     A co-host group lists its members and status endpoint (and `tt launch` when
     a member speaks the OpenAI API), and a server without the OpenAI API its
-    health URL, instead of the OpenAI client rows."""
+    health URL, instead of the OpenAI client rows. A model that was already
+    serving gets the same rows under its own title, with the chips it holds."""
     name = data["model"]
     ready_by = data.get("ready_by")
     if ready_by == readiness.COHOST:
@@ -174,13 +263,28 @@ def _ready_card(data: dict):
             ("models", f"curl {data['endpoint']}/models"),
             ("chat", "tt launch"),
         ]
+    logs_stop = [
+        f"[muted]Logs · tt model logs {name} --follow[/muted]",
+        f"[muted]Stop · tt model stop {name}[/muted]",
+    ]
+    if data.get("already_serving"):
+        held = data.get("chips") or []
+        if held:
+            rows.insert(0, ("chip" if len(held) == 1 else "chips", ", ".join(map(str, held))))
+        return ready_panel(
+            f"{name} is already serving",
+            rows,
+            footer_lines=[
+                f"[muted]Nothing new was started · {data['container']}[/muted]",
+                *logs_stop,
+            ],
+        )
     return ready_panel(
         f"{name} ready",
         rows,
         footer_lines=[
             f"[muted]Ready in {fmt_duration(data['ready_seconds'])} · via {data['backend']}[/muted]",
-            f"[muted]Logs · tt model logs {name} --follow[/muted]",
-            f"[muted]Stop · tt model stop {name}[/muted]",
+            *logs_stop,
         ],
     )
 
@@ -274,6 +378,9 @@ def watch_detached_serve(
     serving = fatal = False
     next_probe = next_weigh = 0.0
     weighed = 0  # bytes of the server's own weights download seen so far
+    # When the server last wrote a line, its last one, and whether this quiet
+    # stretch has been called out.
+    heard, last, stalled = started, None, False
 
     def fetching() -> bool:
         phase = engine.current
@@ -284,10 +391,13 @@ def watch_detached_serve(
         view.begin(prepare.label, placeholder=True)
 
         def read() -> bool:
-            nonlocal serving, fatal, weighed
+            nonlocal serving, fatal, weighed, heard, last, stalled
             chunk = log.read(_CHUNK * _MAX_CHUNKS_PER_PASS)
             for line in lines.feed(chunk):
                 output.raw(line)
+                heard, stalled = time.monotonic(), False
+                if line.strip():
+                    last = line
                 prepared = prepare.feed(line)
                 was_fetching = fetching()
                 booted = engine.feed(line)
@@ -338,6 +448,12 @@ def watch_detached_serve(
                     _apply(view, engine.finish() if serving else prepare.finish())
                     view.instant(READY_ROW)
                     return BootResult(True, base_url, None, raw_log, now - started)
+            phase = engine.current if serving else None
+            key = phase.key if phase else None
+            if not stalled and now - heard >= stall_after(key):
+                stalled = True
+                for line in stall_hint(model_name, key, last, now - heard):
+                    view.aside(line)
             if now >= deadline:
                 raise fail(exited=False)
 
@@ -382,12 +498,28 @@ def watch_serve(
 
         view.plan([*prepare.planned, *_boot_steps(engines)])
         view.begin(prepare.label, placeholder=True)
-        proc = runner.popen_piped(argv, env=env, cwd=cwd, tool=tool)
-        outcome = _watch(
-            view, prepare, trackers, engines, keep,
-            proc=proc, port=port, runner=runner, runtime=runtime, deadline=deadline,
+        watch = functools.partial(
+            _watch, view, prepare, trackers, engines, keep,
+            port=port, runner=runner, runtime=runtime, deadline=deadline,
             weights=WeightsProgress(weights_cache, token=hf_token) if weights_cache else None,
+            model_name=model_name,
         )
+        outcome = watch(proc=runner.popen_piped(argv, env=env, cwd=cwd, tool=tool))
+        already = outcome == "failed" and _adopt_already_running(runner, runtime, prepare)
+        if already:
+            # The backend refused because this very model is up already: that
+            # answers "serve it", but only once it answers. One still starting
+            # is followed as if this serve had started it — its log, the same
+            # probe, Ctrl-C and bound — so `tt serve` still returns only when
+            # `tt launch` straight afterwards works.
+            media = "media" in (prepare.engines() or engines)
+            labels = _labels(runner, runtime, str(prepare.container))
+            if _answering(runner, runtime, prepare, port, labels, media=media):
+                view.note(f"already running as {prepare.container}")
+                outcome = "ready"
+            else:
+                view.note(f"already running as {prepare.container} · following its boot")
+                outcome = watch(proc=None)
         base_url = endpoint_for(prepare, port)
         container = trackers.get("container")
         if outcome == "ready":
@@ -407,14 +539,22 @@ def watch_serve(
             )
         else:
             view.fail()
+            if already:
+                # The container's own log, never the refusal that led to it.
+                evidence_from, diagnosis = container or PhaseTracker(()), None
+            else:
+                evidence_from = (
+                    container if container is not None and container.evidence() else prepare
+                )
+                diagnosis = getattr(prepare, "diagnosis", None)
             raise _boot_error(
                 model_name,
-                container if container is not None and container.evidence() else prepare,
+                evidence_from,
                 raw_log=raw_log,
                 exited=outcome != "timeout",
                 deadline_s=int(deadline - started),
                 verbose=output.verbose,
-                diagnosis=getattr(prepare, "diagnosis", None),
+                diagnosis=diagnosis,
             )
 
     check, members = _ready_detail(runner, runtime, str(prepare.container))
@@ -426,8 +566,47 @@ def watch_serve(
         base_url = f"http://127.0.0.1:{chat}/v1" if chat else None
     return BootResult(
         True, base_url, prepare.container, raw_log, time.monotonic() - started,
-        check=check, members=members,
+        check=check, members=members, already=already,
+        chips=_held_chips(runner, runtime, str(prepare.container))[1] if already else (),
     )
+
+
+def _adopt_already_running(runner: Runner, runtime: str, prepare: Preparation) -> bool:
+    """Whether the backend refused only because this model is already up, in a
+    container that is still running; that container becomes this serve's.
+
+    tt-model refuses a second serve of a running model (same bundle, profile and
+    instance) before it does anything else, and names the container. Its word
+    is checked with docker: a name that is not running is the failure it reads
+    as.
+    """
+    name = getattr(prepare, "already_running", None)
+    if not name:
+        return False
+    running, ports = _inspect_ports(runner, runtime, name)
+    if not running:
+        return False
+    prepare.container = name
+    prepare.endpoint_port = min(ports, default=None)
+    return True
+
+
+def _held_chips(
+    runner: Runner, runtime: str, container: str
+) -> tuple[bool | None, tuple[int, ...]]:
+    """(running, the chips it holds) for one container, read as `tt model ps`
+    reads them; (None, ()) when docker cannot say."""
+    listed = runner.capture(
+        [runtime, "inspect", "--format", "{{json .}}", container], tool=runtime, check=False,
+    )
+    try:
+        info = json.loads(listed.stdout or "null") if listed.returncode == 0 else None
+    except ValueError:
+        info = None
+    if not isinstance(info, dict):
+        return None, ()
+    running = bool((info.get("State") or {}).get("Running"))
+    return running, tuple(sorted(chips.held_by(info, chips.all_ids()))) if running else ()
 
 
 # -- the watch loop ---------------------------------------------------------------------
@@ -438,22 +617,29 @@ def _watch(
     engines: Sequence[str],
     keep: Callable[[str], None],
     *,
-    proc: subprocess.Popen,
+    proc: subprocess.Popen | None,
     port: int,
     runner: Runner,
     runtime: str,
     deadline: float,
     weights: WeightsProgress | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    model_name: str = "<model>",
 ) -> str:
     """Drain the backend and the container's log together until one settles it.
 
     Returns "ready", "timeout", "no-container" or "failed". The endpoint is the
     authority on ready — the logs only decide which row is active — and the
-    container going away is the authority on failure.
+    container going away is the authority on failure. Ctrl-C raises
+    StoppedWatching, saying what it leaves running.
+
+    With no `proc`, there is no backend: `prepare.container` is one that was
+    already up, and only its boot is followed.
     """
     selector = selectors.DefaultSelector()
-    selector.register(proc.stdout, selectors.EVENT_READ)
+    backend_out = proc.stdout if proc is not None else None
+    if backend_out is not None:
+        selector.register(backend_out, selectors.EVENT_READ)
     backend = LineSplitter()
     tail = LineSplitter()
     state: dict[str, object] = {
@@ -462,6 +648,9 @@ def _watch(
         # The container's labels, read once it exists: they say which test of
         # readiness applies (readiness.py), so nothing is probed before them.
         "labels": None,
+        # When the container last wrote a line, its last one, and whether this
+        # quiet stretch has been called out (notice_a_stall).
+        "heard": 0.0, "last": None, "stalled": False,
     }
 
     def pump_backend(chunk: bytes) -> None:
@@ -495,6 +684,9 @@ def _watch(
             tool=runtime, check=False,
         )
         if exists.returncode != 0:
+            # Not created yet — unless there is no backend to create it: a
+            # container that was up and has since been removed is gone.
+            state["gone"] = proc is None
             return
         state["labels"] = _labels(runner, runtime, str(prepare.container))
         if prepare.endpoint_port is None:
@@ -513,6 +705,7 @@ def _watch(
             state["gone"] = True
             return
         state["logs"] = logs
+        state["heard"] = time.monotonic()
         selector.register(logs.stdout, selectors.EVENT_READ)
 
     def read_logs(stream) -> None:
@@ -525,16 +718,25 @@ def _watch(
         for _ in range(_MAX_CHUNKS_PER_PASS):
             chunk = stream.read1(_CHUNK)
             if not chunk:
-                # `docker logs --follow` ends when the container does, and
-                # `docker run --rm` means a crashed boot is removed rather than
-                # left exited — so this, not an inspect, is how we learn.
-                state["gone"] = True
+                follower = state["logs"]
                 selector.unregister(stream)
                 stream.close()
                 state["logs"] = None
+                if _ended_by_ctrl_c(follower):
+                    # The Ctrl-C reached `docker logs` too, or only it when tt
+                    # runs with SIGINT ignored: the watching stopped, and the
+                    # container did not.
+                    raise KeyboardInterrupt
+                # Otherwise `docker logs --follow` ends when the container does,
+                # and `docker run --rm` means a crashed boot is removed rather
+                # than left exited — so this, not an inspect, is how we learn.
+                state["gone"] = True
                 return
             for line in tail.feed(chunk):
                 keep(line)
+                state["heard"], state["stalled"] = time.monotonic(), False
+                if line.strip():
+                    state["last"] = line
                 _apply(view, trackers["container"].feed(line))
                 if _FATAL_RE.search(line):
                     state["fatal"] = True
@@ -595,6 +797,22 @@ def _watch(
         if size.isdigit() and int(size):
             view.detail(fmt_bytes(int(size)))
 
+    def notice_a_stall() -> None:
+        """Say so, once per quiet stretch, when the container has written
+        nothing for longer than its step allows (stall_after): its last line,
+        and what usually causes that."""
+        tracker = trackers.get("container")
+        if state["logs"] is None or tracker is None or state["stalled"]:
+            return
+        quiet = time.monotonic() - float(state["heard"])
+        key = tracker.current.key if tracker.current else None
+        if quiet < stall_after(key):
+            return
+        state["stalled"] = True
+        held = _held_chips(runner, runtime, str(prepare.container))[1]
+        for line in stall_hint(model_name, key, state["last"], quiet, held=held):
+            view.aside(line)
+
     def drain() -> None:
         """Read out everything the backend said on its way out, before judging
         it. Deciding first and reading afterwards loses the container it names
@@ -621,7 +839,7 @@ def _watch(
         for _ in range(_MAX_CHUNKS_PER_PASS):
             ready = [
                 key for key, _ in selector.select(timeout=0)
-                if key.fileobj is not proc.stdout
+                if key.fileobj is not backend_out
             ]
             if not ready:
                 break
@@ -634,18 +852,24 @@ def _watch(
                 _apply(view, container.feed(line))
         return outcome
 
-    drained = False
+    # No backend: nothing to drain, and nothing that can fail but the container.
+    drained = proc is None
     ready_at: float | None = None
     next_probe = 0.0
     try:
         while True:
             # One select for both: the backend's pipe and the container's log.
             # It is also what paces the loop once neither has anything to say.
-            for key, _ in selector.select(timeout=_TAIL_POLL_S):
-                if key.fileobj is proc.stdout:
-                    chunk = proc.stdout.read1(_CHUNK)
+            if selector.get_map():
+                events = selector.select(timeout=_TAIL_POLL_S)
+            else:  # neither yet (no backend, log not followed): just pace
+                sleep(_TAIL_POLL_S)
+                events = []
+            for key, _ in events:
+                if key.fileobj is backend_out:
+                    chunk = backend_out.read1(_CHUNK)
                     if not chunk:
-                        selector.unregister(proc.stdout)
+                        selector.unregister(backend_out)
                         continue
                     pump_backend(chunk)
                 else:
@@ -654,15 +878,17 @@ def _watch(
             follow_container()
             show_weights()
             show_container_weights()
+            if ready_at is None:
+                notice_a_stall()
 
-            if proc.poll() is not None and not drained:
+            if not drained and proc.poll() is not None:
                 drain()
                 drained = True
 
             now = time.monotonic()
             # A backend that gave up is a failure, whatever the port says: with
             # another model already serving there, the probe would answer for it.
-            if drained and proc.returncode != 0 and ready_at is None:
+            if proc is not None and drained and proc.returncode != 0 and ready_at is None:
                 return finish("failed")
 
             if (
@@ -689,13 +915,16 @@ def _watch(
                 return finish("failed")
             if now >= deadline:
                 return finish("timeout")
+    except KeyboardInterrupt as interrupt:
+        raise _stopped_watching(runner, runtime, prepare.container) from interrupt
     finally:
         selector.close()
         logs = state["logs"]
         if logs is not None:
             _release(logs)
             logs.terminate()
-        _release(proc)
+        if proc is not None:
+            _release(proc)
 
 
 def _answering(
@@ -831,6 +1060,62 @@ def pick_free_port(preferred: int, *, attempts: int = 100) -> int | None:
     return None
 
 
+def _ended_by_ctrl_c(follower: subprocess.Popen | None) -> bool:
+    """Whether a `docker logs --follow` that just ended was ended by SIGINT."""
+    if follower is None:
+        return False
+    try:
+        code = follower.wait(timeout=1.0)
+    except subprocess.TimeoutExpired:
+        return False
+    return code in _INTERRUPTED_EXITS
+
+
+def _stopped_watching(runner: Runner, runtime: str, container: str | None) -> StoppedWatching:
+    """The Ctrl-C, with what it left: the container tt was following, whether
+    it still runs and on which chips."""
+    if container is None:
+        return StoppedWatching()
+    running, held = _held_chips(runner, runtime, container)
+    return StoppedWatching(container, running=running, chips=held)
+
+
+def stall_after(phase_key: str | None) -> float:
+    """How long the boot may be quiet at this step before tt says so."""
+    return DEVICE_STALL_S if phase_key == "device" else STALL_S
+
+
+def stall_hint(
+    model_name: str,
+    phase_key: str | None,
+    last_line: str | None,
+    quiet_s: float,
+    *,
+    held: Sequence[int] = (),
+) -> list[str]:
+    """What to say when a boot has written nothing for a while: for how long,
+    its last line, and the likely cause with the commands for it. Pure."""
+    said = f"no new output for {fmt_duration(quiet_s)}"
+    if last_line and last_line.strip():
+        said += f" · last line: {Redactor().text(last_line.strip())[:160]}"
+    if phase_key == "device":
+        reset = f"tt device reset {' '.join(map(str, held))}" if held else "tt device reset <chip>"
+        return [
+            said,
+            (
+                "A chip that does not open usually needs a reset: "
+                f"`tt model stop {model_name}`, then `{reset}`, then serve it again."
+            ),
+        ]
+    return [
+        said,
+        (
+            "A cold boot can go quiet while it compiles or converts weights. If it stays "
+            f"stuck: `tt model logs {model_name} --follow`, `tt model stop {model_name}`."
+        ),
+    ]
+
+
 def _release(proc: subprocess.Popen) -> None:
     """Stop reading, without stopping the tool.
 
@@ -964,7 +1249,7 @@ def _boot_error(
             f"{model_name} stopped before the server was ready.",
             # The log first: `cause` only ever says "exited with status 1", while
             # the line the tool printed on its way out names the actual reason.
-            why=_last_meaningful(evidence) or (cause.what if cause else None),
+            why=_tt_spelling(_last_meaningful(evidence) or (cause.what if cause else "")) or None,
             next_step="The saved output has the full traceback."
             if verbose
             else "Re-run with `tt --verbose serve` to watch the server's own output "
@@ -985,6 +1270,20 @@ def _boot_error(
 
 
 _NOISE_PREFIXES = ("^", 'File "', "return ", "self.", "raise ")
+#: tt-model's refusal of a second serve (preparation._ALREADY_RUNNING_RE), when
+#: tt quotes it: its `tt-model stop <model>` names a program the user never ran
+#: and may not have on PATH (tt runs its own pin), and `tt model stop <model>`
+#: takes the same argument. Only that exact form: a refusal naming an instance
+#: (`--name`, which `tt model stop` lacks) and every other tt-model command keep
+#: tt-model's spelling, because their flags are not tt's.
+_REFUSAL_STOP_RE = re.compile(
+    r"(?P<lead>is already running\. Stop it first:\s+)tt-model stop (?P<model>\S+)\s*$"
+)
+
+
+def _tt_spelling(text: str) -> str:
+    """tt-model's already-running refusal, with its stop command as tt's."""
+    return _REFUSAL_STOP_RE.sub(r"\g<lead>tt model stop \g<model>", text)
 
 
 def _last_meaningful(evidence: Sequence[str]) -> str | None:

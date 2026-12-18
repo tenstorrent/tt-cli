@@ -75,6 +75,14 @@ def main() -> int:
     if sub == "login":
         print("Logged in as fake-user")
         return 0
+    already = os.environ.get("FAKE_TT_MODEL_ALREADY_RUNNING")
+    if already and "serve" in argv:
+        # tt-model's refusal of a second serve of a running model, as it prints it
+        # (container_cli.serve_container): red on stderr, exit 1.
+        repo_id = argv[argv.index("serve") + 1]
+        print(f"{already} is already running. Stop it first:  tt-model stop {repo_id}",
+              file=sys.stderr)
+        return 1
     # The progress contract, when asked for it (docs/serve-progress-contract.md).
     # A replay of tests/fakes/data/tt-model-progress.ndjson is the point of the
     # fixture: the same bytes tt must render are what a real tt-model will send.

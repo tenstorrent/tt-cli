@@ -109,7 +109,7 @@ class Checklist:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        if exc_type is KeyboardInterrupt:
+        if exc_type is not None and issubclass(exc_type, KeyboardInterrupt):
             self._settle(GLYPH_SKIP, "muted", detail="interrupted")
         elif exc_type is not None:
             self._settle(GLYPH_FAIL, "error")
@@ -176,6 +176,11 @@ class Checklist:
         self._settle(GLYPH_DONE, "success")
         self._rows.append(_Row(text, mark=GLYPH_SKIP, style="muted", elapsed=0.0, is_note=True))
         self._emit(self._rows[-1])
+
+    def aside(self, text: str) -> None:
+        """A note about the step still running, printed above it: the step
+        stays active and keeps its clock (a note() would settle it as done)."""
+        self._emit(_Row(text, mark=GLYPH_SKIP, style="muted", elapsed=0.0, is_note=True))
 
     # -- internals --------------------------------------------------------------------
     def _reach(self, label: str) -> None:
