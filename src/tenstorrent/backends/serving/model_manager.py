@@ -30,7 +30,7 @@ from ...modelhub.hub import hf_home_dir, hf_token
 from ...output import OutputManager
 from ...tools.registry import ToolRegistry
 from ...tools.runner import Runner
-from . import bare_metal, boot
+from . import bare_metal, boot, readiness
 from .preparation import ModelManagerPreparation
 from .progress import WeightsProgress
 
@@ -42,6 +42,12 @@ DEFAULT_PORT = 20000
 # tt-model-manager's own container label (container.py: LABEL); every container
 # it starts carries it, and always under docker, never podman.
 _LABEL = "org.tenstorrent.tt-model"
+# A co-host group's status endpoint is local and answers at once when it is up;
+# this runs on every `tt launch` / `tt model check` without --port.
+_STATUS_TIMEOUT_S = 1.5
+# One published host port in `docker ps`'s Ports column, or a run of them: docker
+# collapses consecutive ports, `0.0.0.0:21010-21013->21010-21013/tcp`.
+_PUBLISHED_RE = re.compile(r":(\d+)(?:-(\d+))?->")
 
 
 def looks_like_bundle_id(name: str) -> bool:
@@ -55,9 +61,12 @@ def looks_like_bundle_id(name: str) -> bool:
     return len(parts) == 2 and all(parts) and not any(c.isspace() for c in name)
 
 
-def _log_name(repo_id: str) -> str:
-    """A bundle id as it appears in tt's serve log file names."""
-    return repo_id.replace("/", "--")
+def _log_slug(target: str) -> str:
+    """A file-name-safe name for a serve's raw log: the package's directory for a
+    manifest path, the Hub id with its slash replaced otherwise."""
+    if bundles.is_manifest_path(target):
+        return Path(target).expanduser().resolve().parent.name
+    return target.replace("/", "--")
 
 
 class LaunchMode(Enum):
@@ -252,11 +261,11 @@ class ModelManagerBackend:
             )
 
     def _raw_log(self, repo_id: str) -> Path:
-        return boot.raw_log_path(self.config.paths.logs_dir, _log_name(repo_id))
+        return boot.raw_log_path(self.config.paths.logs_dir, _log_slug(repo_id))
 
     def newest_serve_log(self, repo_id: str) -> Path | None:
         """The log of this bundle's latest `tt serve`, or None."""
-        return boot.newest_raw_log(self.config.paths.logs_dir, _log_name(repo_id))
+        return boot.newest_raw_log(self.config.paths.logs_dir, _log_slug(repo_id))
 
     def serve(
         self,
@@ -389,26 +398,43 @@ class ModelManagerBackend:
         }
 
     def running_ports(self) -> list[int]:
-        """Host ports tt-model's servers listen on: its containers' and its
+        """Host ports an OpenAI client can use: tt-model's containers' and its
         thin bundles'.
 
         tt-model publishes host:container on the same port number, so `docker ps`
         alone gives it — no `inspect` call needed, unlike the tt-inference-server
         side where the container's own port is fixed and the host port varies.
+        A container publishing consecutive ports shows them as one range there.
+
+        A co-host group publishes one port per member plus a status port, and
+        only its vLLM members speak the OpenAI API: its status endpoint says
+        which those are, and only they are offered. A group whose status endpoint
+        does not answer yet offers nothing — no member is serving then either.
         """
         ports = {s.port for s in bare_metal.running_servers() if s.port}
         docker = shutil.which("docker")
         if docker is None:
             return sorted(ports)
         listed = self.runner.capture(
-            [docker, "ps", "--filter", f"label={_LABEL}", "--format", "{{.Ports}}"],
+            [
+                docker, "ps", "--filter", f"label={_LABEL}",
+                "--format", f'{{{{.Label "{readiness.KIND_LABEL}"}}}}\t{{{{.Ports}}}}',
+            ],
             tool="docker",
         )
-        ports |= {
-            int(port)
-            for line in listed.stdout.splitlines()
-            for port in re.findall(r":(\d+)->", line)
-        }
+        for line in listed.stdout.splitlines():
+            kind, _, published = line.rpartition("\t")
+            found = {
+                port
+                for first, last in _PUBLISHED_RE.findall(published)
+                for port in range(int(first), int(last or first) + 1)
+            }
+            check = readiness.ready_check({readiness.KIND_LABEL: kind}, found)
+            if check is None or check.how != readiness.COHOST:
+                ports |= found
+                continue
+            members = readiness.cohost_members(check.url, timeout_s=_STATUS_TIMEOUT_S) or {}
+            ports |= {m.port for m in members.values() if m.chat and m.port in found}
         return sorted(ports)
 
     def bundle_serving(self, name: str) -> str | None:
