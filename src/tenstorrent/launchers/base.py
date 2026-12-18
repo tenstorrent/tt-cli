@@ -3,9 +3,10 @@
 
 """Shared pieces for the `tt launch` adapters.
 
-An adapter never installs its client. It locates one the user already has, writes
-the least config needed to reach a model that is *already* being served, and hands
-over the terminal.
+An adapter locates a client the user already has, writes the least config needed to
+reach a model that is *already* being served, and hands over the terminal. One
+installs its client instead of looking for it -- `apps/jupyter.py`, which says why
+there and in `launchers/__init__.py`; it is the exception, not the shape.
 """
 
 from __future__ import annotations

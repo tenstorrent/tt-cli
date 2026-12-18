@@ -368,7 +368,7 @@ def test_help_before_the_install_says_so_and_installs_nothing(runner, no_tt_bio,
     assert "Fold a structure, or a directory of them across every free chip." in flat
     assert "tt-bio is not installed yet" in flat
     assert "`tt bio install-deps` installs it without running anything (about 7 GB on disk;" in flat
-    assert "`tt bio notebook` and the first run of a model install it too" in flat
+    assert "`tt bio start` and the first run of a model install it too" in flat
     assert "Added by tt:" in flat and "one process per chip" in flat
     assert not (tmp_path / "data" / "tools").exists()
 
@@ -381,8 +381,8 @@ def test_the_pages_a_new_user_reads_agree_on_how_to_get_tt_bio(runner, no_tt_bio
     install = _flat(runner.invoke(app, ["bio", "install-deps", "--help"]).output)
 
     assert "so they can be listed once tt-bio is installed" in group
-    assert "New here? Run tt bio notebook. It installs tt-bio" in group
-    assert "`tt bio install-deps` installs it" in command and "`tt bio notebook`" in command
+    assert "New here? Run tt bio start. It installs tt-bio" in group
+    assert "`tt bio install-deps` installs it" in command and "`tt bio start`" in command
     assert "Installs tt-bio first if it is not on this machine yet" in install
     assert "7 GB" in command and "7 GB" in install
 
@@ -704,9 +704,9 @@ def test_bio_help_leads_with_where_to_start(runner):
     result = runner.invoke(app, ["bio", "--help"])
     assert result.exit_code == 0
     flat = _flat(result.output)
-    assert "New here? Run tt bio notebook." in flat
+    assert "New here? Run tt bio start." in flat
     assert result.output.index("Start here") < result.output.index("Run a model")
-    assert 0 < _row(result.output, "notebook") < _row(result.output, "predict")
+    assert 0 < _row(result.output, "start") < _row(result.output, "predict")
 
 
 def test_bio_help_says_a_directory_folds_across_the_free_chips(runner):
@@ -719,7 +719,7 @@ def test_bio_help_says_a_directory_folds_across_the_free_chips(runner):
 def test_bio_help_still_lists_every_subcommand(runner):
     """By its row in the listing: the names also occur in the prose above it."""
     output = runner.invoke(app, ["bio", "--help"]).output
-    for name in (*_FORWARDED, "run", "notebook", "status", "install-deps"):
+    for name in (*_FORWARDED, "run", "start", "status", "install-deps"):
         assert _row(output, name) > 0, name
 
 

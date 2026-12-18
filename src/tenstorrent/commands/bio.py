@@ -75,7 +75,8 @@ from ..backends.serving import chips
 from ..cli import NoColorFlag, QuietFlag, VerboseFlag, handle_tt_errors
 from ..context import AppContext, get_app_context
 from ..errors import ExitCode, TTError, render_error
-from . import bio_help
+from ..launchers import notebook as host_notebook  # aliased: `notebook` reads as a command here
+from . import bio_example, bio_help
 
 TOOL = "tt-bio"
 
@@ -96,7 +97,7 @@ _SHORT_HELP = "Protein folding, binder design, docking, affinity and embeddings 
 bio_app = typer.Typer(
     help=(
         f"{_SHORT_HELP}\n\n"
-        "New here? Run [bold]tt bio notebook[/bold]. It installs tt-bio, then opens a "
+        "New here? Run [bold]tt bio start[/bold]. It installs tt-bio, then opens a "
         "notebook that folds a small protein on this machine and draws the result.\n\n"
         "Staying in the terminal? [bold]tt bio example[/bold] writes the input files "
         "the commands below ask for, so there is something to fold.\n\n"
@@ -1023,17 +1024,31 @@ def _install_deps(appctx: AppContext, *, force: bool = False) -> None:
 def _jupyter_beside(appctx: AppContext, binary: Path) -> Path | None:
     """Where the notebook server is, given where tt-bio is. None if it is not there.
 
-    Two places, because `uv tool install --with` puts a package *in* the tool's venv
-    without linking its entry points into UV_TOOL_BIN_DIR: only `tt-bio` is symlinked
-    there, while `jupyter` stays in the venv's own bin. So the managed layout is
-    checked explicitly, and `beside the binary` covers a tt-bio resolved through
-    TT_TOOL_BIN_TT_BIO or a config override, where the user owns the environment.
+    Two layouts, and which one applies is decided by where tt-bio came from rather
+    than by which file happens to exist first.
+
+    **tt installed it.** `uv tool install --with` puts jupyterlab *in* the tool's
+    venv without linking its entry points into UV_TOOL_BIN_DIR, so only `tt-bio` is
+    symlinked out and `jupyter` stays in the venv's own bin. The venv is the only
+    place to look -- and `beside the binary` is emphatically not it: `ensure` hands
+    back the symlink in tt's one tool bin directory, where every tool tt installs is
+    linked, `tt launch jupyter`'s included. That `jupyter` is a different venv with
+    neither tt_bio nor py3Dmol in it, so a notebook started from it fails on the two
+    cells that matter -- the fold and the structure.
+
+    **The user owns it** (TT_TOOL_BIN_TT_BIO, or a config override). Then there is no
+    managed venv to read and `jupyter` is wherever their tt-bio is.
     """
-    candidates = [
-        Path(binary).parent / "jupyter",
-        appctx.paths.tools_dir / TOOL / "bin" / "jupyter",
-    ]
-    return next((c for c in candidates if c.exists()), None)
+    managed = appctx.paths.tools_dir / TOOL
+    here = Path(binary).parent
+    tt_installed = here == appctx.paths.tool_bin_dir or (
+        managed.exists() and Path(binary).resolve().is_relative_to(managed.resolve())
+    )
+    if tt_installed:
+        jupyter = managed / "bin" / "jupyter"
+        return jupyter if jupyter.exists() else None
+    beside = here / "jupyter"
+    return beside if beside.exists() else None
 
 
 def _asks_for_help(args: list[str]) -> bool:
@@ -1430,7 +1445,7 @@ def _run_named(ctx: typer.Context) -> None:
 
 
 @handle_tt_errors
-def notebook(
+def start(
     ctx: typer.Context,
     directory: str = typer.Option(
         None,
@@ -1438,7 +1453,16 @@ def notebook(
         "-d",
         help="Where to keep notebooks (default: ~/tt-bio-notebooks).",
     ),
-    port: int = typer.Option(8888, "--port", help="Port for the notebook server."),
+    port: int = typer.Option(
+        None,
+        "--port",
+        min=1,
+        max=65535,
+        show_default=False,
+        help=f"Port for the notebook server. Default {host_notebook.DEFAULT_PORT}, and "
+        "tt moves up to the next free port if it is taken; a port named here is used "
+        "as named or reported as busy.",
+    ),
     no_browser: bool = typer.Option(
         False, "--no-browser", help="Do not open a browser; just print the URL."
     ),
@@ -1502,32 +1526,67 @@ def notebook(
     starter = workdir / STARTER_NAME
     created = write_starter(starter, chips)
 
+    # `tt` itself, and tt's tool directory, on the notebook's PATH. Every code cell
+    # in the starter notebook shells out to `tt bio ...`, and nothing else would put
+    # either directory there: tt's tools are not on anyone's PATH, and `tt` is only
+    # on this process's by accident of how it was started -- not when something
+    # launches it by its full path. Without this the first cell is
+    # `FileNotFoundError: 'tt'`. The token is tt's, so the URL below is known before
+    # the server is up rather than fished out of its log.
+    env = host_notebook.with_tools_on_path(
+        {**os.environ, **env}, appctx.paths.tool_bin_dir, host_notebook.tt_dir()
+    )
+
     if json_mode:
+        # No token and no port taken: this reports what a run would use and exits, so
+        # minting a working token for a server that will not exist would be a secret
+        # handed out for nothing.
         appctx.output.emit(
             {
                 "directory": str(workdir),
                 "notebook": str(starter),
                 "created": created,
                 "chips": chips,
-                "port": port,
+                "port": port or host_notebook.DEFAULT_PORT,
+                "url": host_notebook.url_for(
+                    port or host_notebook.DEFAULT_PORT, notebook=STARTER_NAME
+                ),
+                "started": False,
             }
         )
         return
+
+    # The port before the URL: `jupyter lab` moves to another one when this is taken
+    # and says so in a banner, which would leave the URL and the `ssh -L` line below
+    # pointing at nothing (`commands/launch.py`, `notebook_port`).
+    port = host_notebook.choose_port(
+        port or host_notebook.DEFAULT_PORT,
+        pinned=port is not None,
+        executable=str(jupyter),
+        runner=appctx.runner,
+        warn=appctx.output.warn,
+    )
+    env[host_notebook.TOKEN_ENV] = host_notebook.new_token()
+    url = host_notebook.url_for(port, env[host_notebook.TOKEN_ENV], STARTER_NAME)
+    browser = not no_browser and host_notebook.has_display()
 
     appctx.output.ui.note(
         f"{'Wrote' if created else 'Keeping'} {starter}"
         + ("" if created else " (already there, left as you had it)")
     )
+    # soft_wrap: rich crops a long line rather than folding it, and a URL missing its
+    # last characters is a token that does not work. `display=browser`, so someone who
+    # asked for no browser is told how to reach it from their own machine.
+    for line in host_notebook.directions(url, port, display=browser):
+        appctx.output.status(line, soft_wrap=True)
 
-    argv = [
+    argv = host_notebook.lab_argv(
         str(jupyter),
-        "lab",
-        f"--notebook-dir={workdir}",
-        f"--port={port}",
-        f"--ServerApp.default_url=/lab/tree/{STARTER_NAME}",
-    ]
-    if no_browser:
-        argv.append("--no-browser")
+        port=port,
+        directory=workdir,
+        notebook=STARTER_NAME,
+        browser=browser,
+    )
     appctx.runner.exec_tty(argv, env=env)
 
 
@@ -1543,7 +1602,7 @@ def example(
         None,
         "--dir",
         "-d",
-        help="Where to write them (default: ./tt-bio-example).",
+        help=f"Where to write them (default: ./{bio_example.DEFAULT_DIR}).",
     ),
     list_only: bool = typer.Option(
         False, "--list", help="Say what there is and write nothing."
@@ -1575,8 +1634,6 @@ def example(
     from rich.table import Table
     from rich.text import Text
 
-    from . import bio_example
-
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
 
@@ -1592,7 +1649,7 @@ def example(
             details={"name": unknown.args[0], "examples": list(bio_example.NAMES)},
         ) from None
 
-    where = Path(directory).expanduser() if directory else Path("tt-bio-example")
+    where = Path(directory).expanduser() if directory else Path(bio_example.DEFAULT_DIR)
     written: list[str] = []
     kept: list[str] = []
     not_mine: list[str] = []
@@ -1831,7 +1888,7 @@ def install_deps(
 # -- registration ------------------------------------------------------------------------
 # In one place, because the order here is the order of `tt bio --help`: where to
 # start, then the models, then the machine they run on.
-bio_app.command("notebook", rich_help_panel=PANEL_START)(notebook)
+bio_app.command("start", rich_help_panel=PANEL_START)(start)
 bio_app.command("example", rich_help_panel=PANEL_START)(example)
 for _name in ("predict", "design", "affinity", "dock", "embed", "saprot"):
     _passthrough(_name, PANEL_MODELS)

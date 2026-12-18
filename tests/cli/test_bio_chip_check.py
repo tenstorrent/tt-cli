@@ -253,6 +253,6 @@ def test_the_notebook_is_warned_as_a_run_is(
     bio_chips(4)
     monkeypatch.setenv("FAKE_DOCKER_DAEMON", "denied")
 
-    result = runner.invoke(app, ["bio", "notebook", "--dir", str(tmp_path / "nb"), "--no-browser"])
+    result = runner.invoke(app, ["bio", "start", "--dir", str(tmp_path / "nb"), "--no-browser"])
 
     assert "warning: tt cannot see which chips a served model holds" in flat(result.output)
