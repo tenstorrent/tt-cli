@@ -428,46 +428,30 @@ class InstallerBackend:
     def _after_install(self, name: str, *, offline: bool) -> None:
         """What a tool needs beyond its environment before it can run.
 
-        Only tt-bio has anything: its kernels build with the SFPI release its ttnn
-        wheel names, and a pin that moved to another ttnn may name another one.
-        Fetching it here is what lets the first fold after an update run without
-        the network. It runs for a tt-bio that was already at the pin as well: the
-        update is about to converge the system SFPI package, which such a tt-bio
-        may have been compiling with until now, and this is the last moment tt is
-        known to have a network.
+        Only tt-bio has anything (the compiler its kernels build with), and
+        setting that up is tt-bio-adapter's: it is asked to, if it is installed. If
+        it is not, nobody has run `tt bio` here yet, and the first run does it.
 
-        A failure is a warning, never a failed update: `tt bio` tries again before
-        the next run and says what is wrong if it still cannot.
+        Its failure is a warning it prints itself, never a failed update.
         """
-        if name != "tt-bio":
+        from types import SimpleNamespace
+
+        from ..tools import adapter
+
+        # As much of an AppContext as starting an adapter takes.
+        appctx = SimpleNamespace(
+            registry=self.registry,
+            runner=self.runner,
+            paths=self.paths,
+            output=self.output,
+            offline=offline,
+        )
+        if name != adapter.BIO.wraps or adapter.locate(appctx, adapter.BIO) is None:
             return
-        from rich.markup import escape
-
-        from .bio import compiler
-        from .serving import chips
-
-        if not chips.all_ids():
-            return  # no card on this machine, so nothing will be compiled
         try:
-            binary = self.registry.resolve(name)
-            if not compiler.managed(self.paths, binary):
-                return  # someone's own tt-bio: theirs to set up, or to ask tt to
-            compiler.ensure(self.paths, binary, ui=self.output.ui, offline=offline, ahead=True)
+            adapter.run(appctx, adapter.BIO, ["host", "after-update"])
         except TTError as err:
-            # The step's own words: it knows whether trying again can help.
-            self.output.warn(
-                escape(
-                    "tt-bio is installed, but tt's own copy of its compiler is not set "
-                    f"up. {compiler.in_a_line(err)} `tt bio` tries again before the next run."
-                )
-            )
-        except (OSError, ValueError, RuntimeError) as exc:
-            self.output.warn(
-                escape(
-                    "tt-bio is installed, but tt could not look at its compiler "
-                    f"({exc}). `tt bio status` shows what a run would use."
-                )
-            )
+            self.output.warn(f"tt-bio's compiler was not checked: {err.what}")
 
     def apply_tools(self, plan: UpdatePlan, *, offline: bool = False) -> UpdateResult:
         """Install or upgrade the managed tools, one step per plan item.

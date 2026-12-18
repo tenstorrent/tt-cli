@@ -60,8 +60,8 @@ This is not an exhaustive list. For the full list of commands and options in eac
 
 | Model serving | Functionality |
 |---|---|
-| `tt model list` | Models that run on this machine's detected hardware, from three sources: the released catalog (models Tenstorrent ships and tests via tt-inference-server), community bundles, and the biomolecular models `tt bio` runs — which are not served, see [The tt-bio models in `tt model`](/docs/bio-models.md) (`--all` for every device; `--cached`, `--type`, `--hw` filters) |
-| `tt model list --catalog` / `--community` | Narrow to one source: `--catalog` for the released catalog and the tt-bio models; `--community` for bundles anyone has published with tt-model-manager on the Hugging Face Hub, not tested or maintained by Tenstorrent (served with `tt serve <namespace>/<name>`); `--community --cached` for the ones installed here |
+| `tt model list` | Models that run on this machine's detected hardware, from three sources: the released catalog (models Tenstorrent ships and tests via tt-inference-server), community bundles, and, on the beta channel, the biomolecular models `tt bio` runs — which are not served, see [The tt-bio models in `tt model`](/docs/bio-models.md) (`--all` for every device; `--cached`, `--type`, `--hw` filters) |
+| `tt model list --catalog` / `--community` | Narrow to one source: `--catalog` for the released catalog (and, on the beta channel, the tt-bio models); `--community` for bundles anyone has published with tt-model-manager on the Hugging Face Hub, not tested or maintained by Tenstorrent (served with `tt serve <namespace>/<name>`); `--community --cached` for the ones installed here |
 | `tt model search [QUERY]` | Search the Hub for published tt-model bundles (`--catalog` for community-catalog listings only; `--arch`, `--limit`) |
 | `tt model info NAME` | Model metadata: engines, per-device support/status, requirements, cache state; for a tt-model bundle id, its manifest and compatibility verdict (or catalog row) |
 | `tt model pull NAME` | Download a catalog model's weights, a tt-model bundle, or any HuggingFace repo's weights (`--bundle` / `--weights-only` override detection; `--offline`; bundles: `--force`, `--no-weights`); for a tt-bio model it runs `tt bio weights --download`, which puts them where tt-bio reads them |
@@ -140,7 +140,7 @@ tt launch jupyter                      # a notebook here — the one client need
 - **inference-server** — every model `tt model list` shows with source `tt-inference-server`, driven through tt-inference-server's `run.py`. Preferred whenever it knows the model.
 - **studio** — [TT-Studio](https://github.com/tenstorrent/tt-studio), with its own web UI. `tt serve NAME --studio` picks it. tt installs studio's pinned PyPI release (`tt-studio`) on first use and runs `tt-studio run NAME`, which brings the stack up, deploys the model and reports the endpoint; `tt model stop NAME` runs its `--stop-model` for anything studio deployed, then `--stop` to take studio's containers and services down with it; a deploy that fails is followed by the same `--stop`, so a broken deploy leaves nothing of studio's running. Single-chip models (a `P150` entry) are listed for the multi-card Blackhole boards too, the way studio runs them — one chip of a P300. Studio allocates chips and ports itself, so `--device` and `--port` are ignored there with a warning. Its files live in `~/.tt-studio` (set `TT_STUDIO_HOME` to move them); it will not stage into a directory that is a git clone, so a developer checkout belongs elsewhere.
 - **model-manager** — tt-model bundles (`namespace/name`) neither catalog knows, and packages built on this machine, by the path of their `tt_kernel_manifest.json` (`tt model stop` and `tt model logs` take the same path). A local package is the author's own build, so tt does not check it against the community catalog.
-- **tt-bio** — the biomolecular models (`tt model list --bio`). No container: `tt serve boltz2` starts tt-bio's controller on this host, and the model's own command sends it work (`tt bio predict … --controller URL`). No path flag selects it; the model's name does. It serves on one free chip; `--device` sizes it as it does any model (`p300x2` is four chips), and `-- --device_ids 0,1` names the chips.
+- **tt-bio** (beta channel) — the biomolecular models (`tt model list --bio`). No container: `tt serve boltz2` starts tt-bio's controller on this host, and the model's own command sends it work (`tt bio predict … --controller URL`). No path flag selects it; the model's name does. It serves on one free chip; `--device` sizes it as it does any model (`p300x2` is four chips), and `-- --device_ids 0,1` names the chips.
 
 `tt model info` shows the paths a model is served by (`inference-server, studio` for a model both offer). `--inference-server`, `--studio` or `--model-manager` forces a path and refuses one the model does not offer. With no model, `tt serve --studio` (or `--inference-server`, `--model-manager`) lists what that path serves on this machine and asks for a number; the picker needs a terminal and is off under `--json`/`--quiet`.
 
@@ -165,6 +165,10 @@ tt agent develop -- --resume   # anything after -- goes to claude
 While developing plugins, point it at a local checkout: `tt config set agent.marketplace_source ~/src/skills` (or `TT_AGENT_MARKETPLACE=~/src/skills` for one run).
 
 ## Biomolecular models with `tt bio`
+
+> **Beta:** `tt bio`, and the tt-bio models in `tt model list` and `tt serve`, are on the
+> beta channel only. Join it with `tt self update --channel beta`; `tt self update --channel
+> stable` goes back.
 
 `tt bio` runs [tt-bio](https://github.com/moritztng/tt-bio) — structure prediction (Boltz-2,
 ESMFold2, OpenFold3, Protenix, RoseTTAFold3), binder design (BoltzGen, RFdiffusion3,

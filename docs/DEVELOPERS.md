@@ -97,6 +97,24 @@ Experimental features are declared in `src/tenstorrent/features.py`, each with a
 of `off`, `beta` (beta channel only) or `stable`. Existing commands are not in the
 registry; they are registered in `cli._register_commands()` as always.
 
+Registering a beta feature takes one entry in `FEATURES`, plus one check wherever else
+the feature shows:
+
+- **A new command:** give the entry a `loader` (`"module:attribute"` for the command
+  function or Typer app). It is mounted at `command` on the channels its state allows,
+  and its module is never imported elsewhere.
+- **An entry in another registry:** have the registry add it only when
+  `features.enabled("<name>")`, and leave `loader` out if that is all the feature is.
+
+`tt bio` is both: the command is mounted from its entry, and its models are rows of the
+model catalogue, which `modelhub/toolmodels.py` adds only when `enabled("bio")`. That is
+what keeps them out of `tt model list`, `tt serve` and the other `tt model` commands on
+stable, and the same check trims what those commands' `--help` says about them.
+
+The fake test suite runs on the beta channel, so beta features are tested; the tests in
+`test_features.py` and `test_toolmodels.py` start fresh processes to check that stable
+hides them.
+
 `stable` is a developer convenience: set it locally to run a feature from a checkout
 with `uv run tt` while you work on it, or flip it in a release to graduate the feature
 with a one-line change. A graduated feature should not stay in the registry: move its

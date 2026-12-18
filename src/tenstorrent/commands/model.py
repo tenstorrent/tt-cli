@@ -45,14 +45,13 @@ from ..cli import (
     VerboseFlag,
     handle_tt_errors,
 )
-from ..backends.bio import catalogue as bio
 from ..context import get_app_context
 from ..errors import ExitCode, TTError
 from ..launchers.base import tool_call_parser
 from ..launchers.discovery import DEFAULT_PORT, discover
 from ..models.model import ModelInfo
 from ..modelhub.catalog import ModelCatalog, unknown_model_error
-from ..modelhub import bundles, hub
+from ..modelhub import bundles, hub, toolmodels
 from ..modelhub.studio import studio_only
 from ..modelhub.completions import complete_bundle_id, complete_local_model, complete_model
 from .serve import SERVE_CONTEXT_SETTINGS, serve
@@ -156,10 +155,14 @@ def _validate_hardware(hardware: str) -> str:
     )
 
 
+# `tt bio` and its models are a beta feature (features.py). Read once: the help
+# below is built when this module is imported, as the commands themselves are.
+_BIO = toolmodels.available()
+
 _MODEL_CAPTION = (
-    "source: tt-inference-server/tt-studio catalog vs. HuggingFace/local community "
-    "vs. tt-bio. "
-    "profiles: smallest board/mesh tag per capability. "
+    "source: tt-inference-server/tt-studio catalog vs. HuggingFace/local community"
+    + (" vs. tt-bio. " if _BIO else ". ")
+    + "profiles: smallest board/mesh tag per capability. "
     "`tt model list --help` for details."
 )
 
@@ -214,8 +217,8 @@ def _catalog_row(m: dict) -> dict:
     # tt-inference-server's — say where it came from, as the community rows do.
     # A tt-bio entry is neither: it is not served at all, and the source column
     # saying `tt-bio` is what tells a reader to reach for `tt bio`.
-    if bio.BACKEND in m["backends"]:
-        source = bio.BACKEND
+    if toolmodels.BACKEND in m["backends"]:
+        source = toolmodels.BACKEND
     elif "inference-server" in m["backends"]:
         source = "tt-inference-server"
     else:
@@ -286,6 +289,16 @@ def _model_table(
 
 @model_app.command("list")
 @handle_tt_errors
+@toolmodels.documented(
+    """
+    A third source is the biomolecular models `tt bio` runs on this host. For a
+    tt-bio row, `tt serve <name>` starts tt-bio's controller, which the model's own
+    `tt bio` command sends work to; the same command also runs it with nothing
+    served. `tt model info <name>` has the command that runs it. --bio lists only
+    those, and their kinds say protein or binding so that `--type embedding` means
+    a served text-embedding model and nothing else.
+    """
+)
 def list_models(
     ctx: typer.Context,
     cached: bool = typer.Option(False, "--cached", help="Only models present on disk."),
@@ -293,9 +306,14 @@ def list_models(
         None,
         "--type",
         help="Filter by kind: llm, vlm, cnn, embedding, audio, text_to_speech, "
-        "image, video. The tt-bio models have kinds of their own: "
-        "protein-structure, protein-design, binding-affinity, protein-embedding "
-        "(--bio lists them all).",
+        "image, video."
+        + (
+            " The tt-bio models have kinds of their own: "
+            "protein-structure, protein-design, binding-affinity, protein-embedding "
+            "(--bio lists them all)."
+            if _BIO
+            else ""
+        ),
     ),
     hardware: str = typer.Option(
         None,
@@ -316,14 +334,16 @@ def list_models(
     catalog_only: bool = typer.Option(
         False,
         "--catalog",
-        help="Only the released catalog and the tt-bio models. The opposite of "
-        "--community.",
+        help=f"Only the released catalog{' and the tt-bio models' if _BIO else ''}. "
+        "The opposite of --community.",
     ),
     bio_only: bool = typer.Option(
         False,
         "--bio",
         help="Only the biomolecular models `tt bio` runs: folding, binder design, "
         "binding affinity and protein embeddings.",
+        # Still accepted on the stable channel, to say where `tt bio` is.
+        hidden=not _BIO,
     ),
     include_unverified: bool = typer.Option(
         False,
@@ -338,10 +358,9 @@ def list_models(
 ) -> None:
     """Browse models that run on this machine (or every device with --all).
 
-    Three sources: the released catalog, which Tenstorrent ships and tests;
+    Two sources: the released catalog, which Tenstorrent ships and tests; and
     community bundles packaged with tt-model-manager, from the Hugging Face Hub
-    or installed here; and the biomolecular models `tt bio` runs on this host.
-    A bundle that is both is listed once per source.
+    or installed here. A bundle that is both is listed once per source.
 
     Only verified community bundles are listed by default: those in
     Tenstorrent's curated list, and copies Tenstorrent reviewed into its own
@@ -349,12 +368,7 @@ def list_models(
     asks for confirmation before it serves.
 
     Serving profiles are the smallest board or mesh each capability needs.
-    Serve any row with `tt serve <name>`. For a tt-bio row that starts tt-bio's
-    controller, which the model's own `tt bio` command sends work to; the same
-    command also runs it with nothing served. `tt model info <name>` has
-    details, and for a tt-bio model the command that runs it. --bio lists only those, and their kinds say
-    protein or binding so that `--type embedding` means a served text-embedding
-    model and nothing else."""
+    Serve any row with `tt serve <name>`. `tt model info <name>` has details."""
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
     if community and catalog_only:
@@ -364,6 +378,14 @@ def list_models(
             "catalog.",
             next_step="Pass at most one, or neither to see both.",
             exit_code=ExitCode.USAGE,
+        )
+    if bio_only and not _BIO:
+        raise TTError(
+            "--bio lists the models `tt bio` runs, and `tt bio` is a beta feature.",
+            why=toolmodels.BETA_WHY,
+            next_step=toolmodels.BETA_NEXT_STEP,
+            exit_code=ExitCode.USAGE,
+            reason="feature.beta_only",
         )
     if bio_only and (community or include_unverified):
         raise TTError(
@@ -398,7 +420,7 @@ def list_models(
     if cached:
         models = [m for m in models if m.cached]
     if bio_only:
-        models = [m for m in models if bio.is_bio(m)]
+        models = [m for m in models if toolmodels.owns(m)]
     if model_type:
         # `text_to_speech` is spelled with underscores and `protein-structure`
         # with hyphens; nobody should have to remember which.
@@ -424,6 +446,9 @@ def list_models(
         ),
         page=True,
     )
+    if bio_only and rows and toolmodels.disk_unknown():
+        # On stderr, after the table: `--json` on stdout is unchanged.
+        appctx.output.status(toolmodels.DISK_UNKNOWN_NOTE)
 
 
 def _community_rows(
@@ -588,18 +613,12 @@ def _info_renderer(payload: dict) -> RenderableType:
     table.add_row("type", m["model_type"])
     table.add_row("engines", ", ".join(m["engines"]))
     table.add_row("via", ", ".join(m["backends"]))
-    entry = bio.BY_NAME.get(m["name"]) if bio.BACKEND in m["backends"] else None
+    # A tool's own model (tt-bio's): the tool says whether it is served and what
+    # runs it. The command itself goes under the table, where it has the width to
+    # stay on one line and be copied.
+    entry = toolmodels.row(m["name"]) if toolmodels.BACKEND in m["backends"] else None
     if entry is not None:
-        # A host process either way. The command itself goes under the table,
-        # where it has the width to stay on one line and be copied.
-        if bio.served(entry):
-            servable = (
-                f"yes — `tt serve {m['name']}` starts tt-bio's controller; the "
-                "command below also runs it with nothing served"
-            )
-        else:
-            # Not a shortcoming to report as one.
-            servable = "no — it runs as a command, below"
+        servable = entry["servable"]
     elif m["tt_model_id"] and "studio" in m["backends"]:
         servable = f"yes — `tt serve {m['name']}` (`--studio` deploys it with TT-Studio)"
     elif m["tt_model_id"]:
@@ -610,7 +629,7 @@ def _info_renderer(payload: dict) -> RenderableType:
         servable = "no (no tt-inference-server entry)"
     table.add_row("servable", servable)
     if entry is not None:
-        table.add_row("what it does", entry.summary)
+        table.add_row("what it does", entry["summary"])
     if m["param_count"] is not None:
         table.add_row("parameters", f"{m['param_count']}B")
     if m["min_disk_gb"] is not None:
@@ -647,22 +666,17 @@ def _info_renderer(payload: dict) -> RenderableType:
         return table
     # Under the table, not in it: a table cell is about half the terminal wide,
     # and a command that wraps mid-flag is one nobody can copy.
-    lines = [table, "", "Run it with:", f"  {entry.command}"]
-    if entry.has_example:
-        lines.append(
-            "`tt bio example` writes an input to try it on, with a README saying "
-            "what each one is for."
-        )
-    else:
-        # `tt bio example` writes a fold, a binder design and ligands to score, and
-        # nothing an embedding model takes. Offering it here would be the last line
-        # a dead-ended user reads.
-        lines.append(f"The input is {entry.input_note}.")
-    return Group(*lines)
+    return Group(table, "", "Run it with:", f"  {entry['run_command']}", entry["after_command"])
 
 
 @model_app.command("info", no_args_is_help=True)
 @handle_tt_errors
+@toolmodels.documented(
+    """
+    For a tt-bio model: what it does, and the `tt bio` command that runs it —
+    these are not served, so there is no profile to serve them with.
+    """
+)
 def model_info(
     ctx: typer.Context,
     name: str = typer.Argument(
@@ -678,9 +692,6 @@ def model_info(
 
     For a tt-model bundle id: the bundle's manifest and compatibility verdict via
     `tt-model info` when tt-model is installed, otherwise its community-catalog row.
-
-    For a tt-bio model: what it does, and the `tt bio` command that runs it —
-    these are not served, so there is no profile to serve them with.
     """
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
@@ -689,13 +700,13 @@ def model_info(
         _bundle_info(appctx, bundle, json_mode=json_mode)
         return
     payload = dataclasses.asdict(model)
-    entry = bio.BY_NAME.get(model.name) if bio.is_bio(model) else None
+    entry = toolmodels.row(model.name) if toolmodels.owns(model) else None
     if entry is not None:
-        # The ticket's "an entry leads to the command that runs it" has to hold for
-        # a script too, and the renderer's two extra lines are not in the dataclass.
+        # "An entry leads to the command that runs it" has to hold for a script
+        # too, and the renderer's two extra lines are not in the dataclass.
         # Added here rather than on ModelInfo: every other model would carry two
         # empty fields for them, and field order is the `--json` contract.
-        payload |= {"summary": entry.summary, "run_command": entry.command}
+        payload |= {"summary": entry["summary"], "run_command": entry["run_command"]}
     appctx.output.emit(payload, renderer=_info_renderer)
 
 
@@ -856,6 +867,15 @@ def _bundle_info_renderer(payload: dict) -> Table:
 
 @model_app.command("pull", no_args_is_help=True)
 @handle_tt_errors
+@toolmodels.documented(
+    """
+    A tt-bio model's weights are fetched by tt-bio itself, which also fetches
+    what else that model needs and puts the files where tt-bio reads them. On a
+    box where `tt bio` has not run yet, that also installs tt-bio: several GB of
+    it, before the weights start, and it is what `tt bio` would have installed
+    anyway on the first run.
+    """
+)
 def pull(
     ctx: typer.Context,
     name: str = typer.Argument(
@@ -894,14 +914,7 @@ def pull(
     verbose: VerboseFlag = False,
     no_color: NoColorFlag = False,
 ) -> None:
-    """Download a model: a catalog model's weights, or a tt-model bundle.
-
-    A tt-bio model's weights are fetched by tt-bio itself, which also fetches
-    what else that model needs and puts the files where tt-bio reads them. On a
-    box where `tt bio` has not run yet, that also installs tt-bio: several GB of
-    it, before the weights start, and it is what `tt bio` would have installed
-    anyway on the first run.
-    """
+    """Download a model: a catalog model's weights, or a tt-model bundle."""
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
     offline = offline or appctx.offline
@@ -945,56 +958,28 @@ def pull(
             force=force, with_weights=not no_weights,
         )
         return
+    if toolmodels.owns(model):
+        # The tool's own downloader, not a Hugging Face snapshot: a model is
+        # several artifacts, not all of them in the Hugging Face cache. Which
+        # flags apply, and the download itself, are the tool's.
+        toolmodels.delegate(
+            appctx,
+            model.name,
+            "pull",
+            bundle_flags=bundle_flags,
+            weights_only=weights_only,
+            offline=offline,
+        )
+        return
     if bundle_flags:
         raise TTError(
             f"{' and '.join(bundle_flags)} {_applies(bundle_flags)} to a tt-model "
-            f"bundle; {model.name} is "
-            f"{'a tt-bio model' if bio.is_bio(model) else 'a catalog model'}.",
-            why="tt-bio fetches and verifies each artifact itself: there is no "
-            "bundle to reinstall, and no bundle to install without them."
-            if bio.is_bio(model)
-            else "A catalog model's weights are one HuggingFace snapshot: there is "
+            f"bundle; {model.name} is a catalog model.",
+            why="A catalog model's weights are one HuggingFace snapshot: there is "
             "nothing to reinstall, and nothing to pull without them.",
             next_step=f"`tt model pull {model.name}` (re-downloads only what is missing).",
             exit_code=ExitCode.USAGE,
         )
-    if bio.is_bio(model):
-        if weights_only:
-            raise TTError(
-                f"--weights-only does not apply to {model.name}.",
-                why="It means a plain HuggingFace snapshot, and two of these "
-                "models keep their checkpoints outside the HuggingFace cache: a "
-                "snapshot would put them where tt-bio does not look.",
-                next_step=f"`tt model pull {model.name}` fetches them the way "
-                "tt-bio reads them.",
-                exit_code=ExitCode.USAGE,
-            )
-        # tt-bio's own downloader, not a Hugging Face snapshot — see
-        # `commands/bio.download_weights` for why that distinction matters.
-        if offline:
-            raise TTError(
-                f"Fetching {model.name}'s weights needs the network.",
-                why="tt-bio downloads and verifies each artifact itself; there is "
-                "no local-only mode to fall back on.",
-                next_step="Drop --offline. `tt bio weights` says what is already "
-                "on disk, if tt-bio is installed here.",
-                exit_code=ExitCode.OFFLINE,
-            )
-        from .bio import download_weights
-
-        download_weights(appctx, model.name)
-        # Every other path through this command emits; without this one `--json`
-        # returns an empty stdout, and tt-bio's own table is all a caller gets.
-        appctx.output.emit(
-            {
-                "name": model.name,
-                "hf_repo": model.hf_repo,
-                "path": str(bio.cache_root()),
-                "pulled_by": "tt-bio",
-            },
-            renderer=lambda d: f"{d['name']} ready — fetched by `tt bio weights`.",
-        )
-        return
     if not hub.has_hub_weights(model):
         raise TTError(
             f"{model.name} has no weights to download.",
@@ -1213,17 +1198,8 @@ def stop_model(
                 ModelManagerBackend(
                     appctx.registry, appctx.runner, appctx.config, appctx.output
                 ).stop(_running_bundle_id(appctx, bundle), profile=profile)
-            elif bio.is_bio(model):
-                if profile is not None:
-                    raise TTError(
-                        f"--profile does not apply to {model.name}, a tt-bio model.",
-                        why="Profiles belong to tt-model bundles. A served tt-bio "
-                        "model is one tt-bio controller, so there is only one "
-                        "thing to stop.",
-                        next_step=f"Drop --profile: `tt model stop {model.name}`.",
-                        exit_code=ExitCode.USAGE,
-                    )
-                _stop_bio(appctx, model)
+            elif toolmodels.owns(model):
+                toolmodels.delegate(appctx, model.name, "stop", profile=profile)
             elif studio_only(model) or _studio_is_serving(appctx, model):
                 # Deployed by studio, so studio stops it (and resets its chips).
                 StudioBackend(
@@ -1234,7 +1210,8 @@ def stop_model(
         except TTError as err:
             if len(targets) == 1:
                 raise
-            appctx.output.emit_error(err)
+            if not err.shown:  # a tool that has said it already is not said again
+                appctx.output.emit_error(err)
             failed.append(name)
     if failed:
         raise TTError(
@@ -1260,50 +1237,6 @@ def _stop_studio(appctx, *, names: list[str], profile: str | None) -> None:
         return f"Stopped TT-Studio ({models}{', and its services' if d['services_stopped'] else ''})."
 
     appctx.output.emit(result, renderer=render)
-
-
-def _stop_bio(appctx, model) -> None:
-    """Stop the controller `tt serve <model>` started, and only that one: another
-    tt-bio model served beside it has its own."""
-    from ..backends.bio import serving
-
-    controller = serving.running(appctx.paths, model.name)
-    if controller is None:
-        others = [c.model for c in serving.all_running(appctx.paths)]
-        appctx.output.emit(
-            {"model": model.name, "stopped": [], "still_served": others},
-            renderer=lambda d: f"Nothing running for {d['model']}."
-            + (
-                f" Still served by tt-bio: {', '.join(d['still_served'])}."
-                if d["still_served"]
-                else ""
-            ),
-        )
-        return
-    dropped = serving.jobs_running(controller.url)
-    serving.stop(appctx.paths, controller)
-    appctx.output.emit(
-        {
-            "model": model.name,
-            "stopped": [{"id": str(controller.pid), "name": "tt-bio controller"}],
-            "port": controller.port,
-            "chips": controller.chips,
-            "jobs_dropped": dropped,
-        },
-        renderer=lambda d: f"Stopped {d['model']}: tt-bio's controller on port {d['port']}"
-        + (
-            f"; chip{'s' if len(d['chips']) != 1 else ''} "
-            f"{', '.join(str(c) for c in d['chips'])} "
-            f"{'are' if len(d['chips']) != 1 else 'is'} free."
-            if d["chips"]
-            else "."
-        )
-        + (
-            f" {d['jobs_dropped']} job(s) were on a chip and did not finish."
-            if d["jobs_dropped"]
-            else ""
-        ),
-    )
 
 
 def _studio_is_serving(appctx, model) -> bool:
@@ -1406,8 +1339,10 @@ def logs_model(
     try:
         if bundle is not None:
             _logs_bundle(appctx, bundle, follow=follow, since=since, tail=tail, profile=profile)
-        elif bio.is_bio(model):
-            _logs_bio(appctx, model, follow=follow, since=since, tail=tail, profile=profile)
+        elif toolmodels.owns(model):
+            toolmodels.delegate(
+                appctx, model.name, "logs", follow=follow, since=since, tail=tail, profile=profile
+            )
         else:
             _logs_catalog_model(
                 appctx, model, follow=follow, since=since, tail=tail, profile=profile
@@ -1415,50 +1350,6 @@ def logs_model(
     except KeyboardInterrupt:
         # Ctrl-C is how --follow ends; nothing went wrong.
         return
-
-
-def _logs_bio(appctx, model, *, follow: bool, since, tail, profile) -> None:
-    """tt-bio's controller writes to a file tt opened for it: print that."""
-    from ..backends.bio import serving
-
-    for flag, value in (("--since", since), ("--profile", profile)):
-        if value is not None:
-            raise TTError(
-                f"{flag} does not apply to a tt-bio model.",
-                why="Its server is tt-bio's controller, a host process whose output "
-                "is one plain file: no container to ask for a time range, and no "
-                "profiles.",
-                next_step=f"Drop {flag}; --tail and --follow work.",
-                exit_code=ExitCode.USAGE,
-            )
-    controller = serving.running(appctx.paths, model.name)
-    path = Path(controller.log) if controller else serving.last_log(appctx.paths, model.name)
-    if path is None or not path.is_file():
-        raise TTError(
-            f"No log for {model.name}.",
-            why="It is not being served, and no earlier serve of it has left a log "
-            "behind.",
-            next_step=f"`tt serve {model.name}` starts it.",
-            exit_code=ExitCode.ERROR,
-        )
-    if controller is None:
-        # Said on stderr, so the log itself is still all that is on stdout.
-        appctx.output.status(
-            f"{model.name} is not being served; this is what its last run wrote. "
-            f"`tt serve {model.name}` starts it."
-        )
-    with open(path, errors="replace") as log:
-        lines = log.read().splitlines()
-        for line in lines[-tail:] if tail else lines:
-            typer.echo(line)
-        while follow:
-            line = log.readline()
-            if line:
-                typer.echo(line.rstrip("\n"))
-            elif controller is None or serving.running(appctx.paths, model.name) is None:
-                return
-            else:
-                time.sleep(0.5)
 
 
 def _logs_bundle(appctx, bundle: str, *, follow: bool, since, tail, profile) -> None:
@@ -1684,36 +1575,11 @@ def rm_model(
             keep_cache=keep_cache, dry_run=dry_run, yes=yes,
         )
         return
-    if bio.is_bio(model):
-        _rm_bio(appctx, model, include_weights=include_weights)
+    if toolmodels.owns(model):
+        toolmodels.delegate(appctx, model.name, "rm", include_weights=include_weights)
         return
     _rm_catalog_model(
         appctx, model, include_weights=include_weights, dry_run=dry_run, yes=yes
-    )
-
-
-def _rm_bio(appctx, model, *, include_weights: bool) -> None:
-    """Nothing of a tt-bio model is tt's to remove. There is no container, image or
-    volume, and its weights are in tt-bio's cache, shared between its models (the
-    chemical-component dictionary, a language model two of them read with), so
-    deleting one model's Hugging Face repo here would break another."""
-    if include_weights:
-        raise TTError(
-            f"`tt model rm --include-weights` does not remove {model.name}'s weights.",
-            why="It is a tt-bio model. tt-bio keeps its weights in its own cache, and "
-            "several models share files there, so tt-bio is what knows which are "
-            "safe to delete.",
-            next_step="`tt bio weights` lists what is on disk, and `tt bio weights "
-            f"--prune {model.name}` removes this model's (it asks first).",
-            exit_code=ExitCode.UNSUPPORTED,
-            reason="model.rm.bio_weights",
-        )
-    appctx.output.emit(
-        {"model": model.name, "artifacts": [], "weights_managed_by": "tt-bio"},
-        renderer=lambda d: f"Nothing to remove for {d['model']}: a tt-bio model has no "
-        "container, image or volume. Its weights are tt-bio's to manage — "
-        f"`tt bio weights` lists them, `tt bio weights --prune {d['model']}` removes "
-        "this model's.",
     )
 
 
@@ -1844,17 +1710,9 @@ def _bundle_only(appctx, name: str, verb: str, *, catalog_hint: str) -> str:
     """The bundle id for a verb that only exists for tt-model bundles. A catalog
     model gets told which tt command answers the same question instead."""
     model, bundle = _dispatch(appctx, name)
-    if bundle is None and bio.is_bio(model):
-        raise TTError(
-            f"`tt model {verb}` applies to tt-model bundles; {model.name} is a "
-            "tt-bio model.",
-            why="A tt-bio model has no bundle manifest: it is run by the tt-bio "
-            "tool, and served by tt-bio's controller.",
-            next_step=f"`tt model info {model.name}` shows where it runs and the "
-            f"command that runs it; `tt serve {model.name} --device <board>` sizes "
-            "the server, which is what a profile would have chosen.",
-            exit_code=ExitCode.USAGE,
-        )
+    if bundle is None and toolmodels.owns(model):
+        toolmodels.delegate(appctx, model.name, "bundle-only", verb=verb)
+        raise typer.Exit(0)  # it has answered; a bundle id is not coming
     if bundle is None:
         raise TTError(
             f"`tt model {verb}` applies to tt-model bundles; {model.name} is a "
@@ -1947,15 +1805,11 @@ def _served_base_url(appctx, *, port: int | None, url: str | None) -> str:
 
     ports = sorted(set(_local_candidate_ports(appctx)))
     if not ports:
-        from ..backends.bio import serving
-
-        controllers = serving.all_running(appctx.paths)
-        if controllers:
-            raise serving.not_openai_error(
-                controllers,
-                "There is no server here for `tt model check` to ask.",
-                wanted="`tt model check`",
-            )
+        toolmodels.refuse_non_openai(
+            appctx,
+            "There is no server here for `tt model check` to ask.",
+            wanted="`tt model check`",
+        )
     if len(ports) > 1:
         raise TTError(
             f"Several model servers are running (ports {', '.join(map(str, ports))}).",
@@ -2345,10 +2199,12 @@ def _ps_table(payload: dict) -> Table | str:
         title="Served models",
         caption=(
             "health: healthy answers GET /v1/models (a co-host group: every member "
-            "ready; a server without the OpenAI API: GET /health; tt-bio: GET /healthz); "
-            "starting is running but not ready yet (docker logs -f <container>, or "
-            "tt model logs <name> for tt-bio); stopped appears only with --all; unknown "
-            "means not probed or no published port."
+            "ready; a server without the OpenAI API: GET /health"
+            + ("; tt-bio: GET /healthz); " if _BIO else "); ")
+            + "starting is running but not ready yet (docker logs -f <container>"
+            + (", or tt model logs <name> for tt-bio); " if _BIO else "); ")
+            + "stopped appears only with --all; unknown means not probed or no "
+            "published port."
         ),
     )
     table.add_column("name", overflow="fold")

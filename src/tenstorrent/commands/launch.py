@@ -48,6 +48,7 @@ from ..launchers.base import (
     tool_calling_models,
 )
 from ..launchers.discovery import DEFAULT_PORT, base_url_for, discover
+from ..modelhub import toolmodels
 from ..modelhub.catalog import ModelCatalog
 
 launch_app = typer.Typer(
@@ -114,12 +115,16 @@ def _local_candidate_ports(appctx) -> list[int]:
     return ports
 
 
-def _discover_local(appctx) -> list[RunningModel]:
+def _discover_local(appctx, *, refuse: bool = True) -> list[RunningModel]:
     """Every model found without --port/--url: on every container tt itself
     started, or (docker absent, or nothing found there) tt's plain default
     port. Aggregated across every port that answers — with more than one
     container running, --model has to be able to find one regardless of which
-    container actually serves it, not just whichever answers first."""
+    container actually serves it, not just whichever answers first.
+
+    With nothing found, a tool's own server (tt-bio's controller) is named as the
+    reason and refused, which prints. `refuse=False` leaves that out, for a caller
+    that goes on without a model: it gets the plain error to catch."""
     ports = _local_candidate_ports(appctx) or [DEFAULT_PORT]
     served: list[RunningModel] = []
     last_error: TTError | None = None
@@ -129,17 +134,15 @@ def _discover_local(appctx) -> list[RunningModel]:
         except TTError as exc:
             last_error = exc
     if not served:
-        from ..backends.bio import serving
-
-        controllers = serving.all_running(appctx.paths)
-        if controllers:
-            # Something *is* being served, which is why "serve one" would be the
-            # wrong advice: say what it is, and that no client here can use it.
-            raise serving.not_openai_error(
-                controllers,
+        # Something may be being served all the same, which is why "serve one"
+        # would be the wrong advice: the tool says what it is, and that no client
+        # here can use it.
+        if refuse:
+            toolmodels.refuse_non_openai(
+                appctx,
                 "There is no server here for a client to connect to.",
                 wanted="every `tt launch` client",
-            ) from last_error
+            )
         raise last_error
     return served
 
@@ -336,6 +339,14 @@ for _name, _launcher_obj in LAUNCHERS.items():
 # -- jupyter -----------------------------------------------------------------------
 @launch_app.command("jupyter")
 @handle_tt_errors
+@toolmodels.documented(
+    """
+    For a notebook that folds — one that has to `import tt_bio` and open a chip —
+    use `tt bio start`, which is this with tt-bio's own interpreter and a starter
+    notebook that folds on the chips that are free. Neither holds a chip while the
+    notebook is open: a cell takes one when it runs.
+    """
+)
 def jupyter(
     ctx: typer.Context,
     directory: str = typer.Option(
@@ -371,10 +382,8 @@ def jupyter(
     having on its own. When a model is being served, the notebook is told where it
     is, in `TT_MODEL_URL` and `OPENAI_BASE_URL`.
 
-    tt's tool directory is on the notebook's PATH, so a cell can call `tt`,
-    `tt-bio` and the rest by name. For a notebook that folds — one that has to
-    `import tt_bio` and open a chip — use `tt bio start`, which is this with
-    tt-bio's own interpreter and a reservation of the chips.
+    tt's tool directory is on the notebook's PATH, so a cell can call `tt` and
+    the tools it installed by name.
     """
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
@@ -384,8 +393,10 @@ def jupyter(
     # Pointed at a model only if one is already being served: nothing here starts
     # one, and a notebook with nothing behind it is the ordinary case. Asking for a
     # particular model and finding none is still an error — that was a request.
+    # Only then is a tt-bio controller worth refusing over: without --model the
+    # notebook opens anyway, and a refusal printed first would say otherwise.
     try:
-        served = _discover_local(appctx)
+        served = _discover_local(appctx, refuse=bool(model))
     except TTError:
         if model:
             raise
@@ -401,9 +412,11 @@ def jupyter(
     )) if starting else launcher.locate(appctx)
     pinned = port is not None
     port = port or notebook.DEFAULT_PORT
-    if starting:
-        # Only when a port is really being taken: `--dry-run` and `--json` report the
-        # port that was asked for, because nothing is binding it.
+    if starting or not pinned:
+        # The port a run takes, which is the next free one when the default is busy.
+        # `--dry-run` and `--json` say that port too, or the plan would name a port
+        # the run does not use. One asked for by name is reported as asked: nothing
+        # is binding it here, and the run is where it is found busy.
         port = notebook.choose_port(
             port,
             pinned=pinned,

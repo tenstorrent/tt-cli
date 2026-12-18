@@ -42,6 +42,7 @@ class TTError(Exception):
         exit_code: ExitCode | int = ExitCode.ERROR,
         details: dict[str, Any] | None = None,
         reason: str | None = None,
+        shown: bool = False,
     ) -> None:
         super().__init__(what)
         self.what = what
@@ -54,6 +55,10 @@ class TTError(Exception):
         # code: it is what usage telemetry records so failures can be counted without
         # ever sending the text, which may carry paths or tool argv. Optional.
         self.reason = reason
+        # True when the user has already been told: a command that tt started said
+        # it in its own words (tools/adapter.py). The error is still counted, with
+        # its exit code and reason, and is not rendered a second time.
+        self.shown = shown
 
     def to_dict(self) -> dict[str, Any]:
         return {

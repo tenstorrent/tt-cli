@@ -15,17 +15,19 @@ from typer.main import get_command
 from typer.testing import CliRunner
 
 from tenstorrent.cli import app
+from tenstorrent.commands.bio import COMMANDS as bio_commands
 
 runner = CliRunner()
 
 # Leaves that legitimately have no output of ours to shape:
 #   stubs raise UNSUPPORTED before printing anything, the TUI hand-offs
 #   replace this process with tt-smi's own full-screen UI, and the tt-model
-#   and tt-bio passthroughs forward every argument (-v and --help included)
-#   to the tool untouched. Declaring the output flags on a passthrough would
-#   *consume* them here instead of forwarding them, which is the opposite of
-#   what the leaf is for — `tt bio predict --json` has to reach tt-bio.
-#   `tt bio status`, which prints output of ours, is not exempt and declares them.
+#   passthroughs forward every argument (-v and --help included) to the tool
+#   untouched. Declaring the output flags on a passthrough would *consume* them
+#   here instead of forwarding them, which is the opposite of what the leaf is for.
+#   Every `tt bio` leaf is one: it hands what was typed to tt-bio-adapter, which
+#   declares the flags on the commands that print output of its own and has this
+#   same test for them. `tt host` is hidden, for programs, and always prints JSON.
 NO_OUTPUT_OF_OURS = {
     "train",
     "compile",
@@ -35,18 +37,10 @@ NO_OUTPUT_OF_OURS = {
     "model package",
     "model package-thin",
     "model push",
-    "bio predict",
-    "bio design",
-    "bio embed",
-    "bio affinity",
-    "bio dock",
-    "bio saprot",
-    "bio controller",
-    "bio weights",
-    "bio preflight",
-    "bio score",
-    "bio msa",
-    "bio run",
+    *(f"bio {name}" for names in bio_commands.values() for name in names),
+    "host chips",
+    "host tool",
+    "host notebook",
 }
 # Leaves that emit data but have nothing worth suppressing separately.
 NO_QUIET = {"self check-update", "self send-telemetry"}

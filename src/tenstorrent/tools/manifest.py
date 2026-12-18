@@ -83,6 +83,10 @@ class ToolSpec:
     health: tuple[str, ...] = ()  # argv suffix for a health check
     needs_sudo: bool = False
     lazy: bool = False  # Installed on first use by registry.ensure() instead of by `tt update`.
+    # uv-tool: install this same tt into the tool's environment as a library. For
+    # a tool that implements a tt command (tools/adapter.py) and prints with tt's
+    # own output and error code, so that its lines look like tt's.
+    host_library: bool = False
 
     @property
     def bin_name(self) -> str:

@@ -15,7 +15,8 @@ shared label, so the listing cannot be a docker filter:
   (`.repo`, `.profile`, …); the port is whatever it published, never a profile
   default (a live bundle published 20000).
 * tt-bio — no container at all: its controller is a host process `tt serve`
-  started and recorded (`backends/bio/serving.py`), added when `paths` is given.
+  started and tt-bio-adapter recorded (`modelhub/toolmodels.py`), added when `paths`
+  is given.
 * TT-Studio — model containers are named exactly after the catalog model
   (`Qwen3.5-9B`, `Llama-3.1-8B-Instruct`), whether built from studio's own
   `studio_images` family or from tt-inference-server's images (studio deploys
@@ -116,9 +117,10 @@ def list_served(
     if paths is not None:
         # After the probe, which asks every row for /v1/models: the controller has
         # no OpenAI API and is asked for its own /healthz instead.
-        from ..bio import serving as bio_serving
+        from ...modelhub import toolmodels
 
-        rows += bio_serving.served_rows(paths, probe=probe, now=now)
+        if toolmodels.available():
+            rows += toolmodels.served_rows(probe=probe)
     rows.sort(key=lambda r: (r.status != "running", r.port or 0, r.name.lower()))
     return rows
 
