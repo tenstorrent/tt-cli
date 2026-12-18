@@ -802,6 +802,20 @@ def served():
 
 
 @pytest.fixture
+def served_catalog_only(monkeypatch):
+    """The model catalogue with its tt-bio entries dropped.
+
+    `tt model list` carries ten tt-bio models (`backends/bio/catalogue.py`) that
+    no support list produces and `tt serve` cannot start. A test pinning what the
+    *served* catalogue holds is not about them, and naming all ten in every such
+    assertion would make each one break the next time that table gains a row.
+
+    Tests that are about the tt-bio entries do not take this fixture.
+    """
+    monkeypatch.setattr("tenstorrent.backends.bio.catalogue.MODELS", ())
+
+
+@pytest.fixture
 def answering():
     """A real loopback server answering every GET with a fixed status and JSON
     body, e.g. a co-host group's status endpoint or a bare /health.
