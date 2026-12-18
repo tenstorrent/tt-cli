@@ -22,6 +22,8 @@ What it does, per upstream:
   replaced verbatim from that tag, after checking it parses under our catalog code.
 * **tt-model-manager** — head of the default branch (upstream publishes no tags).
 * **tt-studio** — latest version on PyPI, the package `uv tool install` pins.
+* **OpenBao ([images.openbao])** — latest GitHub release of openbao/openbao; the tag's
+  multi-arch index digest is read from Docker Hub, so the pin stays immutable.
 
 Comments in supplement.toml are preserved but not rewritten — the ones describing the
 last hand verification stay as they were, and the PR body says so.
@@ -64,6 +66,7 @@ MANIFEST_REPO = "tenstorrent/tt-sw-manifest"
 INFERENCE_REPO = "tenstorrent/tt-inference-server"
 MODEL_MANAGER_REPO = "tenstorrent/tt-model-manager"
 STUDIO_PACKAGE = "tt-studio"
+OPENBAO_REPO = "openbao/openbao"
 
 # Flags `tt update` passes to install.sh (backends/installer.py). A release that drops
 # one would break `tt update`, so its bump is refused rather than proposed.
@@ -125,6 +128,19 @@ class GitHub:
         resp = httpx.get(f"https://pypi.org/pypi/{package}/json", timeout=60, follow_redirects=True)
         resp.raise_for_status()
         return resp.json()["info"]["version"]
+
+    def docker_tag_digest(self, repository: str, tag: str) -> str | None:
+        """Docker Hub's index digest for `repository:tag`, or None if there is no such tag.
+        Like the PyPI lookup, this never sends the GitHub token."""
+        resp = httpx.get(
+            f"https://hub.docker.com/v2/repositories/{repository}/tags/{tag}",
+            timeout=60,
+            follow_redirects=True,
+        )
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        return resp.json().get("digest") or None
 
     def tags(self, repo: str) -> list[str]:
         return [t["name"] for t in self._json(f"repos/{repo}/tags?per_page=5")]
@@ -318,6 +334,34 @@ def bump_model_manager(plan: Plan, gh: GitHub) -> None:
     plan.changes.append(Change("tt-model (tt-model-manager)", old[:12], sha[:12], [f"`{branch}` head as of {date}."]))
 
 
+def bump_openbao(plan: Plan, gh: GitHub) -> None:
+    """[images.openbao] to the newest OpenBao release, pinned by its index digest."""
+    pin = (plan.supplement.get("images") or {}).get("openbao")
+    if pin is None:
+        return
+    old = str(pin["tag"])
+    latest = gh.latest_release(OPENBAO_REPO).tag
+    match = _SEMVER_TAG_RE.match(latest)
+    if not match:
+        plan.notes.append(f"openbao: latest release tag `{latest}` is not vX.Y.Z; left at {old}.")
+        return
+    new = match.group(1)
+    digest = gh.docker_tag_digest(str(pin["repository"]), new)
+    if new == old:
+        if digest and digest != str(pin.get("digest", "")):
+            plan.notes.append(
+                f"openbao: the {old} image tag now points at {digest}, not the pinned digest. "
+                "Not touched — someone should look at why a released tag moved."
+            )
+        return
+    if not digest:
+        plan.notes.append(f"openbao: release {latest} has no `{new}` image on Docker Hub yet; left at {old}.")
+        return
+    pin["tag"] = new
+    pin["digest"] = digest
+    plan.changes.append(Change("openbao (image)", old, new, [f"Pinned by digest `{digest}`."]))
+
+
 def build_plan(supplement_text: str, tests_workflow: str, gh: GitHub) -> Plan:
     plan = Plan(supplement=tomlkit.parse(supplement_text))
     new_workflow = bump_installer_and_golden(plan, gh, tests_workflow)
@@ -326,6 +370,7 @@ def build_plan(supplement_text: str, tests_workflow: str, gh: GitHub) -> Plan:
     bump_inference_server(plan, gh)
     bump_studio(plan, gh)
     bump_model_manager(plan, gh)
+    bump_openbao(plan, gh)
     if plan.changed:
         plan.files[SUPPLEMENT] = tomlkit.dumps(plan.supplement).encode("utf-8")
     return plan
@@ -364,6 +409,15 @@ _REVIEW_ITEMS = {
         "v2.11.0.",
         "Re-check STUDIO_OWN_MODELS in modelhub/studio.py against the `hand_owned` entries "
         "of the new tag's app/backend/shared_config/models_from_inference_server.json.",
+    ],
+    "openbao (image)": [
+        "Read the OpenBao changelog between the two versions for storage, seal or KV v2 "
+        "changes, and for a change to `bao status` exit codes (0 unsealed, 2 sealed).",
+        "Check the image still ships `/usr/bin/dumb-init`, `bao` and busybox `wget`: "
+        "the container's start.sh (secrets/openbao.py) uses all three.",
+        "On a box with an existing store: `tt secrets init` (re-creates the container on "
+        "the new image), then `docker restart` it and check `tt secrets status` shows it "
+        "unsealed again without tt.",
     ],
     "tt-sw-manifest (golden)": [
         "Re-capture the tt-smi parser fixtures after a real `tt update` if the smi version moved.",

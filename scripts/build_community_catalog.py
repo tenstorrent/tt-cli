@@ -41,7 +41,7 @@ OUTPUT_PATH = MODELHUB / "community_catalog.json"
 
 SCHEMA_VERSION = 1
 KINDS = ("container", "self-contained", "thin")
-ENGINES = ("vllm-plugin", "vllm-fork", "tt-dit-server")
+ENGINES = ("vllm-plugin", "vllm-fork", "tt-dit-server", "http-server", "cohost")
 VALIDATIONS = ("sweep", "separate")
 
 

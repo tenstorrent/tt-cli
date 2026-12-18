@@ -177,6 +177,18 @@ def test_model_list_hw_filter_skips_detection(runner):
     assert [m["name"] for m in payload["models"]] == ["Qwen3-32B"]
 
 
+def test_model_list_takes_a_board_the_catalog_lists_nothing_for(runner, monkeypatch):
+    """The catalog leaves a board out until a pair is validated on it, yet the
+    release spec still names it: asking for it lists nothing rather than failing."""
+    monkeypatch.setattr("tenstorrent.modelhub.bundles.search_community", lambda **kw: [])
+    result = runner.invoke(app, ["model", "list", "--hw", "quad_galaxy", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["device"] == "quad_galaxy"
+    assert payload["models"] == []
+    assert runner.invoke(app, ["model", "list", "--hw", "quad_galaxyy"]).exit_code == ExitCode.USAGE
+
+
 def test_model_list_json_and_cache_merge(runner, monkeypatch):
     _set_cache(monkeypatch, {"openai/whisper-large-v3": 2_200_000_000})
     result = runner.invoke(app, ["model", "list", "--all", "--json"])
@@ -255,6 +267,26 @@ def test_model_info(runner):
     assert info["devices"]["p300"]["status"] == "FUNCTIONAL"
     assert info["devices"]["p300"]["max_context"] == 131072
     assert "benchmarks" not in info
+
+
+@pytest.mark.parametrize("size, label", [
+    (999, "999 B"),
+    (1_000, "1.0 KB"),
+    (6_200_000_000, "6.2 GB"),
+])
+def test_model_cache_size_uses_decimal_units(runner, monkeypatch, size, label):
+    _set_cache(monkeypatch, {"openai/whisper-large-v3": size})
+    listing = runner.invoke(app, ["model", "list", "--all", "--cached"])
+    assert listing.exit_code == 0
+    assert label in listing.output
+
+    info = runner.invoke(app, ["model", "info", "whisper-large-v3"])
+    assert info.exit_code == 0
+    assert f"yes ({label})" in info.output
+
+    machine = runner.invoke(app, ["model", "info", "whisper-large-v3", "--json"])
+    assert machine.exit_code == 0
+    assert json.loads(machine.output)["cache_size_bytes"] == size
 
 
 def test_model_info_accepts_hf_repo_alias(runner):
@@ -480,6 +512,31 @@ def test_model_stop_bundle_delegates_to_tt_model(
     assert result.exit_code == 0, result.output
     record = json.loads(fake_model_manager.read_text().splitlines()[-1])
     assert record["argv"] == ["stop", "ns/bundle"]
+
+
+@pytest.fixture
+def local_manifest(tmp_path):
+    """A locally built package, served from its manifest path (tt serve accepts it)."""
+    path = tmp_path / "cohost-vision" / "tt_kernel_manifest.json"
+    path.parent.mkdir()
+    path.write_text('{"name": "cohost-vision", "kind": "container"}')
+    return path
+
+
+@pytest.mark.fakes_only
+def test_model_stop_accepts_a_local_manifest_path(
+    runner, fake_model_manager, local_manifest, isolated_dirs
+):
+    result = runner.invoke(app, ["model", "stop", str(local_manifest)])
+    assert result.exit_code == 0, result.output
+    record = json.loads(fake_model_manager.read_text().splitlines()[-1])
+    assert record["argv"] == ["stop", str(local_manifest)]
+
+
+def test_model_stop_a_missing_manifest_path_is_an_unknown_model(runner, tmp_path, isolated_dirs):
+    result = runner.invoke(app, ["model", "stop", str(tmp_path / "x" / "tt_kernel_manifest.json")])
+    assert result.exit_code == ExitCode.USAGE
+    assert "Unknown model" in result.output
 
 
 def test_model_rm_removes_only_the_named_models_artifacts(
@@ -747,6 +804,16 @@ def test_model_logs_bundle_forwards_follow_and_profile(
     assert result.exit_code == 0, result.output
     record = json.loads(fake_model_manager.read_text().splitlines()[-1])
     assert record["argv"] == ["logs", "ns/bundle", "--follow", "--profile", "fast"]
+
+
+@pytest.mark.fakes_only
+def test_model_logs_accepts_a_local_manifest_path(
+    runner, fake_model_manager, fake_docker, local_manifest, isolated_dirs
+):
+    result = runner.invoke(app, ["model", "logs", str(local_manifest), "--follow"])
+    assert result.exit_code == 0, result.output
+    record = json.loads(fake_model_manager.read_text().splitlines()[-1])
+    assert record["argv"] == ["logs", str(local_manifest), "--follow"]
 
 
 @pytest.mark.fakes_only
@@ -1401,7 +1468,7 @@ def test_model_list_cached_cell_states(runner, monkeypatch, isolated_dirs):
         if line.startswith("│") and "ns/" in line:
             cells = [c.strip() for c in line.strip("│").split("│")]
             cached[cells[0]] = cells[-1]
-    assert cached["ns/cached"] == "✓ 1.9 GB"
+    assert cached["ns/cached"] == "✓ 2.0 GB"
     assert cached["ns/nocache"] == "—"  # referenced, but not in the cache
     assert cached["ns/unpulled"] == "—"  # not pulled, so the reference is unknown
 
@@ -2277,6 +2344,37 @@ def test_model_check_with_several_servers_asks_for_a_port(
 
 
 @pytest.mark.fakes_only
+def test_only_a_cohost_groups_vllm_ports_are_offered_to_clients(
+    runner, fake_model_manager, fake_docker, isolated_dirs, monkeypatch, answering
+):
+    """A co-host group publishes a port per member plus its status port, and only
+    a vLLM member speaks the OpenAI API: `tt model check` (and `tt launch`) must
+    find that one server, not refuse with "Several model servers are running"."""
+    monkeypatch.setattr(
+        "tenstorrent.backends.serving.model_manager.shutil.which",
+        lambda name: str(Path(__file__).parent.parent / "fakes" / "bin" / "docker")
+        if name == "docker" else None,
+    )
+    members: dict = {}
+    status = answering({"members": members})  # read on each request
+    chat, asr = status - 2, status - 1  # the status port is the group's highest
+    members["asr"] = {"kind": "app", "port": asr, "ready": True}
+    members["chat"] = {"kind": "vllm", "port": chat, "ready": True}
+    set_containers, _ = fake_docker
+    set_containers([{
+        "Id": "dddddddddddd",
+        "Name": "/tt-model-assistant-p150",
+        "Labels": {"org.tenstorrent.tt-model": "assistant", "tt.model.kind": "cohost"},
+        # docker collapses consecutive ports into one range
+        "Ports": f"0.0.0.0:{chat}-{status}->{chat}-{status}/tcp, "
+                 f"[::]:{chat}-{status}->{chat}-{status}/tcp",
+    }])
+    result = runner.invoke(app, ["model", "check"])
+    assert result.exit_code == 0, result.output
+    assert _last_argv(fake_model_manager) == ["check", "--base-url", f"http://127.0.0.1:{chat}"]
+
+
+@pytest.mark.fakes_only
 def test_model_check_url_strips_a_v1_suffix(runner, fake_model_manager, isolated_dirs):
     assert runner.invoke(
         app, ["model", "check", "--url", "http://box:9000/v1/"]
@@ -2323,6 +2421,60 @@ def test_model_login_without_a_token_hands_over_the_terminal(
     assert execs and execs[0][1:] == ["login"]
     assert not fake_model_manager.exists()  # exec'd, never spawned
 
+
+
+class _Store:
+    """tt's secrets store, as a dict."""
+
+    def __init__(self):
+        self.values = {}
+
+    def put(self, path, value):
+        self.values[path] = value
+
+    def exists(self, path):
+        return path in self.values
+
+    def delete(self, path):
+        self.values.pop(path, None)
+
+
+@pytest.fixture
+def secrets_store(monkeypatch):
+    from tenstorrent.modelhub import hub
+
+    store = _Store()
+    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: store)
+    monkeypatch.setattr(hub, "hf_whoami", lambda token: "ada")
+    return store
+
+
+@pytest.mark.fakes_only
+def test_model_login_keeps_the_token_in_tt_secrets_when_there_is_a_store(
+    runner, fake_model_manager, secrets_store
+):
+    result = runner.invoke(app, ["model", "login"], input="hf_abc\n")
+    assert result.exit_code == 0, result.output
+    assert secrets_store.values == {"huggingface/token": "hf_abc"}
+    assert "as ada" in result.output and "hf_abc" not in result.output
+    assert not fake_model_manager.exists()  # Hugging Face's plain-file login never ran
+
+
+@pytest.mark.fakes_only
+def test_model_login_with_a_token_flag_uses_the_store_too(runner, fake_model_manager, secrets_store):
+    result = runner.invoke(app, ["model", "login", "--token", "hf_abc"])
+    assert result.exit_code == 0, result.output
+    assert secrets_store.values == {"huggingface/token": "hf_abc"}
+    assert not fake_model_manager.exists()
+
+
+def test_model_logout_removes_the_stored_token(runner, secrets_store):
+    secrets_store.values["huggingface/token"] = "hf_abc"
+    result = runner.invoke(app, ["model", "logout"])
+    assert result.exit_code == 0, result.output
+    assert secrets_store.values == {} and "Removed" in result.output
+    again = runner.invoke(app, ["model", "logout", "--json"])
+    assert again.exit_code == 0 and json.loads(again.output)["removed"] is False
 
 # Stands in for a token left in the file. Deliberately not token-shaped, so secret
 # scanners do not mistake the fixture for a credential.

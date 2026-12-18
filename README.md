@@ -70,7 +70,8 @@ This is not an exhaustive list. For the full list of commands and options in eac
 | `tt model check [PROMPT]` | Send the served model a request suited to its task (chat, tool call, image, embedding); unknown options go into the request body (`--max-tokens 40`), `--print` shows the curl instead |
 | `tt model stop NAME...` | Stop running model servers; when studio deployed one, studio stops the model and then its own containers and services (`--profile` to stop only one profile of a bundle; `tt model stop $(tt model ps --names)` stops everything) |
 | `tt model rm NAME` | Remove a model's local artifacts, keeping its weights unless `--include-weights` (`--dry-run`, `--yes`) |
-| `tt model login` | Log in to the Hugging Face Hub for gated or private bundles and weights (`--token`) |
+| `tt model login` | Log in to the Hugging Face Hub for gated or private bundles and weights (`--token`, or piped/prompted). With `tt secrets` set up, the token is kept there, encrypted, instead of Hugging Face's plain token file |
+| `tt model logout` | Remove the Hugging Face token `tt model login` kept in `tt secrets` |
 | `tt model publish` / `unpublish` | List or delist your pushed bundle in the community catalog; `tt model package` / `package-thin` / `push` forward to tt-model's authoring commands unchanged |
 | `tt model ps` | Model servers running on this machine: name, backend, port, health, uptime (`--all` includes stopped containers; `--no-probe` skips the HTTP health check; `--names`/`-n` prints only the names) |
 | `tt model logs NAME` | Output of a served model: the newest tt-inference-server log file for a catalog model, or `tt-model logs` for a bundle (`--follow`; `--tail N`; `--since` needs a running container; `--profile` for bundles) |
@@ -84,6 +85,7 @@ This is not an exhaustive list. For the full list of commands and options in eac
 | `tt self update` | Upgrade `tt` itself where it owns its environment (`--check` to only look, `--channel beta\|stable` to switch release channels) — see [Keeping tt up to date](/docs/DEVELOPERS.md) |
 | `tt agent [GOAL]` | Set up Claude Code with the Tenstorrent skills for today's task (deploy a model, bring up a model, or develop) and launch it (`--dry-run` to preview; `--no-launch` to only install the plugins) |
 | `tt launch <client>` | Attach a chat UI or coding agent to the served model (`tt launch list` shows them) — see [Client launchers](/docs/client-launchers.md) |
+| `tt secrets` | Experimental: keep API keys and service credentials in a local OpenBao that tt runs, initialises and unseals (`init`, `status`, `put`/`get`/`rm`/`ls`; `identity create NAME --prefix P` issues a token limited to one prefix) — see [Secrets](/docs/secrets.md) |
 
 For a comprehensive view on packaging, publishing and pulling down community models [read more here](/docs/community-models.md)
 
@@ -137,12 +139,12 @@ tt launch jupyter                      # a notebook here — the one client need
 
 - **inference-server** — every model `tt model list` shows with source `tt-inference-server`, driven through tt-inference-server's `run.py`. Preferred whenever it knows the model.
 - **studio** — [TT-Studio](https://github.com/tenstorrent/tt-studio), with its own web UI. `tt serve NAME --studio` picks it. tt installs studio's pinned PyPI release (`tt-studio`) on first use and runs `tt-studio run NAME`, which brings the stack up, deploys the model and reports the endpoint; `tt model stop NAME` runs its `--stop-model` for anything studio deployed, then `--stop` to take studio's containers and services down with it; a deploy that fails is followed by the same `--stop`, so a broken deploy leaves nothing of studio's running. Single-chip models (a `P150` entry) are listed for the multi-card Blackhole boards too, the way studio runs them — one chip of a P300. Studio allocates chips and ports itself, so `--device` and `--port` are ignored there with a warning. Its files live in `~/.tt-studio` (set `TT_STUDIO_HOME` to move them); it will not stage into a directory that is a git clone, so a developer checkout belongs elsewhere.
-- **model-manager** — tt-model bundles (`namespace/name`) neither catalog knows.
+- **model-manager** — tt-model bundles (`namespace/name`) neither catalog knows, and packages built on this machine, by the path of their `tt_kernel_manifest.json` (`tt model stop` and `tt model logs` take the same path). A local package is the author's own build, so tt does not check it against the community catalog.
 - **tt-bio** (beta channel) — the biomolecular models (`tt model list --bio`). No container: `tt serve boltz2` starts tt-bio's controller on this host, and the model's own command sends it work (`tt bio predict … --controller URL`). No path flag selects it; the model's name does. It serves on one free chip; `--device` sizes it as it does any model (`p300x2` is four chips), and `-- --device_ids 0,1` names the chips.
 
 `tt model info` shows the paths a model is served by (`inference-server, studio` for a model both offer). `--inference-server`, `--studio` or `--model-manager` forces a path and refuses one the model does not offer. With no model, `tt serve --studio` (or `--inference-server`, `--model-manager`) lists what that path serves on this machine and asks for a number; the picker needs a terminal and is off under `--json`/`--quiet`.
 
-Every path inherits a Hugging Face token: `HF_TOKEN` from the shell if set, else the token `hf auth login` stored (`HF_TOKEN_PATH`, then `<HF_HOME>/token`). `tt serve --dry-run` names the source without printing the token.
+Every path inherits a Hugging Face token: `HF_TOKEN` from the shell if set, else the token `tt model login` kept in `tt secrets` (`huggingface/token`), else the token `hf auth login` stored (`HF_TOKEN_PATH`, then `<HF_HOME>/token`). `tt serve --dry-run` names the source without printing the token.
 
 ## Coding agents with `tt agent`
 

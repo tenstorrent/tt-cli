@@ -169,7 +169,7 @@ the loop; the mapping is one-to-one and tt shells out to the pinned `tt-model`:
 | `tt model ps` / `tt model logs NS/NAME [-f] [--profile]` | `logs` | |
 | `tt model stop NS/NAME [--profile]` | `stop` | |
 | `tt model rm NS/NAME [--keep-cache] [--include-weights]` | `rm` | tt adds `--dry-run` (prints the delegation) and a confirmation |
-| `tt model login [--token]` | `login` | interactive without a token (the terminal is handed over) |
+| `tt model login [--token]` | `login` | only without a `tt secrets` store; with one, tt checks the token with the Hub and keeps it at `huggingface/token` itself. Interactive without a token (the terminal is handed over) |
 | `tt model publish` / `unpublish` | `publish` / `unpublish` | publish asks first, since it makes a private repo public |
 | `tt model package` / `package-thin` / `push` | same | pure passthrough, `--help` included: the flags are tt-model's |
 
@@ -205,7 +205,7 @@ weights alone do not make a model servable.
 | `HF_TOKEN` | Hugging Face token handed to tt-inference-server, which requires one for every containerized serve. Falls back to the token `hf auth login` stores; `tt serve` refuses up front when neither exists |
 | `HF_HOME` | Weights cache root when `paths.hf_model_cache_directory` is unset; exported to tt-model and passed to tt-inference-server so every tool shares one cache |
 | `XDG_CACHE_HOME` | Where tt-model keeps its installed-bundle index (`$XDG_CACHE_HOME/tt-model`), which `tt model list --community` reads |
-| `HF_TOKEN` / `HF_TOKEN_PATH` | Hugging Face token handed to every serving backend; with neither set, `<HF_HOME>/token` from `hf auth login` is used |
+| `HF_TOKEN` / `HF_TOKEN_PATH` | Hugging Face token handed to every serving backend and to `tt model pull`; with neither set, the token `tt model login` kept in `tt secrets` (`huggingface/token`) is used, then `<HF_HOME>/token` from `hf auth login` |
 | `VISUAL` / `EDITOR` | Editor opened by bare `tt config` |
 
 Telemetry has its own set of variables (`TT_TELEMETRY_*`, `DO_NOT_TRACK`) — see

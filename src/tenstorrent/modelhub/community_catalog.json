@@ -15,6 +15,17 @@
    "validated_on": "2026-09-25"
   },
   {
+   "repo": "apbernalTT/qwen3.8-flash-next-qb2-regen",
+   "kind": "thin",
+   "engine": null,
+   "arch": "blackhole",
+   "hardware": [
+    "p300x2"
+   ],
+   "validation": "separate",
+   "validated_on": "2026-12-03"
+  },
+  {
    "repo": "changh95/Alpamayo2-Super-p300x2",
    "kind": "container",
    "engine": "tt-dit-server",
