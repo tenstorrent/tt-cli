@@ -191,7 +191,11 @@ def root(
         bool,
         typer.Option(
             "--offline",
-            help="Never touch the network; fail with guidance instead.",
+            # TT_OFFLINE is also how `tt robotics --offline` reaches the tt commands
+            # TT-Robotics runs (commands/robotics.py).
+            envvar="TT_OFFLINE",
+            show_envvar=False,
+            help="Never touch the network; fail with guidance instead. TT_OFFLINE=1 does the same.",
             rich_help_panel=PANEL_GLOBAL,
         ),
     ] = False,
@@ -233,6 +237,7 @@ def _register_commands() -> None:
     from .commands.model import model_app
     from .commands.self_cmd import self_app
     from .commands.report import report_app
+    from .commands.robotics import Verbatim, robotics
     from .commands.secrets_cmd import secrets_app
     from .commands.serve import SERVE_CONTEXT_SETTINGS, serve
     from .commands.stubs import compile_, train
@@ -250,6 +255,8 @@ def _register_commands() -> None:
         context_settings=SERVE_CONTEXT_SETTINGS,
     )(serve)
     app.add_typer(launch_app, name="launch", rich_help_panel=PANEL_WORKLOADS)
+    # Everything after `robotics`, --help included, is TT-Robotics' own (commands/robotics.py).
+    app.command("robotics", cls=Verbatim, rich_help_panel=PANEL_WORKLOADS)(robotics)
     app.command(
         "agent",
         rich_help_panel=PANEL_WORKLOADS,
