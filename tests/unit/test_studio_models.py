@@ -49,7 +49,7 @@ def test_single_chip_models_are_widened_onto_the_multi_card_boards():
     """Studio's backend runs a P150 model on one chip of a P300x2/P300Cx4/P150X4/
     P150X8 box; listing only the p150 board would hide Qwen3.5-9B on a QuietBox."""
     qwen = studio_model_info(_own("Qwen3.5-9B"))
-    assert set(qwen.hardware) == {"p150", "p300x2", "p300cx4", "p150x4", "p150x8"}
+    assert set(qwen.hardware) == {"p150", "p300x2", "p300cx4", "p150x2", "p150x4", "p150x8"}
     assert qwen.devices["p150"].support_source == "spec"
     widened = qwen.devices["p300x2"]
     assert widened.support_source == "single-chip"
