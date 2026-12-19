@@ -80,6 +80,9 @@ tt self update --channel stable   # back to the newest stable release
 On the beta channel, `tt self update` and the daily update notice include
 betas; on stable they ignore them.
 
+Quick starts for the features currently in beta are in
+[beta-features/](beta-features/).
+
 ## What the workflows enforce
 
 - **Versions.** `release.yml` accepts only `X.Y.Z` and `X.Y.ZbN`, and every
