@@ -55,6 +55,9 @@ _BOARDS_TO_DEVICE = {
     ("n300", 4): "t3k",
     ("p100", 1): "p100",
     ("p150", 1): "p150",
+    # Not a run.py --device of its own: choose_device runs a model on one chip of it,
+    # and tt-model bundles name it (p150x2).
+    ("p150", 2): "p150x2",
     ("p150", 4): "p150x4",
     ("p150", 8): "p150x8",
     ("p300", 1): "p300",
@@ -85,6 +88,7 @@ _FAMILY_RE = re.compile(r"^(tt-galaxy-[a-z]+|[a-z]+\d+)")
 _BOARD_TO_CHIP = {
     "n150x4": "n150",
     "t3k": "n300",
+    "p150x2": "p150",
     "p150x4": "p150",
     "p150x8": "p150",
     "p300x2": "p150",
