@@ -13,7 +13,12 @@ from pathlib import Path
 
 import pytest
 
-from tenstorrent.backends.installer import INSTALLER_TOOL, InstallerBackend
+from tenstorrent.backends.installer import (
+    INSTALLER_TOOL,
+    InstallerBackend,
+    PlanItem,
+    UpdatePlan,
+)
 from tenstorrent.config.paths import get_paths
 from tenstorrent.config.store import ConfigStore
 from tenstorrent.errors import ExitCode, TTError
@@ -202,3 +207,66 @@ def test_refresh_skips_a_golden_path_override(backend, monkeypatch):
     monkeypatch.setattr("tenstorrent.backends.installer.fetch_https", boom)
     backend.refresh_goldens(offline=False)
     assert not backend.paths.golden_file.exists()
+
+
+# -- what a reinstalled tool needs beyond its environment --------------------------------
+# Only tt-bio has anything (the compiler its kernels build with), and setting it up
+# is tt-bio-adapter's job. tt's part is to ask it to, which is what these pin down.
+def _plan(*items: PlanItem) -> UpdatePlan:
+    return UpdatePlan(items=list(items), manifest_origin="test", firmware=None)
+
+
+def _asked(log) -> list[list[str]]:
+    if not log.exists():
+        return []
+    return [json.loads(line)["argv"] for line in log.read_text().splitlines()]
+
+
+@pytest.fixture
+def real_backend(isolated_dirs):
+    """A backend whose runner runs things: these tests start the fake adapter."""
+    paths = get_paths()
+    registry = ToolRegistry(paths, ConfigStore(paths))
+    return InstallerBackend(registry, registry._runner, paths, OutputManager())
+
+
+@pytest.mark.parametrize("action", ["install", "upgrade", "up-to-date"])
+def test_an_update_has_the_adapter_check_tt_bios_compiler_whatever_it_did_to_tt_bio(
+    real_backend, bio_adapter, monkeypatch, action
+):
+    """Up to date included: the update goes on to converge the system SFPI package,
+    which a tt-bio set up with its own installer has been compiling with, and this
+    is the last moment tt is known to have a network."""
+    monkeypatch.setattr(real_backend.registry, "install", lambda spec, offline=False: None)
+
+    result = real_backend.apply_tools(
+        _plan(PlanItem("tt-bio", "uv-tool", "0.48.0", "0.49.0", action))
+    )
+
+    assert not result.failed
+    assert _asked(bio_adapter) == [["host", "after-update"]]
+
+
+def test_offline_reaches_the_adapter(real_backend, bio_adapter):
+    real_backend._after_install("tt-bio", offline=True)
+    assert _asked(bio_adapter) == [["--offline", "host", "after-update"]]
+
+
+def test_no_other_tool_is_the_adapters_business(real_backend, bio_adapter):
+    real_backend._after_install("tt-smi", offline=False)
+    assert _asked(bio_adapter) == []
+
+
+def test_without_the_adapter_an_update_installs_nothing_to_ask_it(real_backend, uv_bin):
+    """Nobody has run `tt bio` here. The first run sets the compiler up."""
+    real_backend._after_install("tt-bio", offline=False)
+    assert not uv_bin.exists()
+
+
+def test_an_adapter_that_fails_does_not_fail_the_update(real_backend, bio_adapter, monkeypatch):
+    monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_EXIT", "1")
+    monkeypatch.setattr(real_backend.registry, "install", lambda spec, offline=False: None)
+    result = real_backend.apply_tools(
+        _plan(PlanItem("tt-bio", "uv-tool", "0.48.0", "0.49.0", "upgrade"))
+    )
+    assert not result.failed and result.updated == ["tt-bio"]

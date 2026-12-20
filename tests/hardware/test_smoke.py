@@ -265,13 +265,19 @@ def test_launch_list_reports_the_real_clients(runner):
     assert rows, "no clients registered"
     for row in rows:
         assert set(row) == {
-            "tool", "kind", "requires_tool_calling", "configures",
-            "needs", "available", "container_state",
+            "tool", "kind", "requires_tool_calling", "needs_model", "configures",
+            "needs", "available", "installs", "state", "container_state",
         }
-        assert row["kind"] in ("terminal", "web service")
+        assert row["kind"] in ("terminal", "web service", "notebook")
         assert isinstance(row["available"], bool)
-        # Only container clients have a state, and it is one of a closed set.
+        assert isinstance(row["needs_model"], bool)
+        assert isinstance(row["installs"], bool)
+        # Both states come from one closed set; `container_state` stays container-only,
+        # so a reader that predates `state` still sees what it always saw.
+        assert row["state"] in (None, "running", "stopped", "absent", "unknown")
         assert row["container_state"] in (None, "running", "stopped", "absent", "unknown")
+        if row["container_state"] is not None:
+            assert row["container_state"] == row["state"]
 
 
 def test_launch_disconnect_is_clean_when_nothing_is_configured(runner):

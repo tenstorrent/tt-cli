@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import shlex
 import sys
+from pathlib import Path
 
 import typer
 from rich.console import Group
@@ -32,7 +34,8 @@ from ..cli import JsonFlag, NoColorFlag, QuietFlag, VerboseFlag, handle_tt_error
 from ..context import get_app_context
 from ..errors import ExitCode, TTError
 from ..features import enabled
-from ..launchers import LAUNCHERS, Launcher
+from ..launchers import LAUNCHERS, Launcher, notebook
+from ..launchers.apps.jupyter import TOOL as TOOL_JUPYTER
 from ..launchers.apps.plugin import PluginLauncher, check_requirements, parse_caps
 from ..launchers.base import (
     DEFAULT_WEB_PORT,
@@ -46,6 +49,7 @@ from ..launchers.base import (
     tool_calling_models,
 )
 from ..launchers.discovery import DEFAULT_PORT, base_url_for, discover
+from ..modelhub import toolmodels
 from ..modelhub.catalog import ModelCatalog
 
 launch_app = typer.Typer(
@@ -112,12 +116,16 @@ def _local_candidate_ports(appctx) -> list[int]:
     return ports
 
 
-def _discover_local(appctx) -> list[RunningModel]:
+def _discover_local(appctx, *, refuse: bool = True) -> list[RunningModel]:
     """Every model found without --port/--url: on every container tt itself
     started, or (docker absent, or nothing found there) tt's plain default
     port. Aggregated across every port that answers — with more than one
     container running, --model has to be able to find one regardless of which
-    container actually serves it, not just whichever answers first."""
+    container actually serves it, not just whichever answers first.
+
+    With nothing found, a tool's own server (tt-bio's controller) is named as the
+    reason and refused, which prints. `refuse=False` leaves that out, for a caller
+    that goes on without a model: it gets the plain error to catch."""
     ports = _local_candidate_ports(appctx) or [DEFAULT_PORT]
     served: list[RunningModel] = []
     last_error: TTError | None = None
@@ -127,6 +135,15 @@ def _discover_local(appctx) -> list[RunningModel]:
         except TTError as exc:
             last_error = exc
     if not served:
+        # Something may be being served all the same, which is why "serve one"
+        # would be the wrong advice: the tool says what it is, and that no client
+        # here can use it.
+        if refuse:
+            toolmodels.refuse_non_openai(
+                appctx,
+                "There is no server here for a client to connect to.",
+                wanted="every `tt launch` client",
+            )
         raise last_error
     return served
 
@@ -329,10 +346,153 @@ def _connect(
 
 
 for _name, _launcher_obj in LAUNCHERS.items():
+    # An adapter that needs no served model is not connecting anything, so it is
+    # not this command: it brings its own (`jupyter`, below).
+    if not getattr(_launcher_obj, "needs_model", True):
+        continue
     launch_app.command(
         _name,
         help=f"Connect {_name} ({'terminal client' if _launcher_obj.hands_over_terminal else 'web service'}).",
     )(handle_tt_errors(_connect))
+
+
+# -- jupyter -----------------------------------------------------------------------
+@launch_app.command("jupyter")
+@handle_tt_errors
+@toolmodels.documented(
+    """
+    For a notebook that folds — one that has to `import tt_bio` and open a chip —
+    use `tt bio start`, which is this with tt-bio's own interpreter and a starter
+    notebook that folds on the chips that are free. Neither holds a chip while the
+    notebook is open: a cell takes one when it runs.
+    """
+)
+def jupyter(
+    ctx: typer.Context,
+    directory: str = typer.Option(
+        None, "--dir", "-d", help="Where the notebooks are (default: ~/tt-notebooks)."
+    ),
+    port: int = typer.Option(
+        None,
+        "--port",
+        min=1,
+        max=65535,
+        show_default=False,
+        help=f"Port for the notebook server. Default {notebook.DEFAULT_PORT}, and tt "
+        "moves up to the next free port if it is taken; a port named here is used as "
+        "named or reported as busy.",
+    ),
+    no_browser: bool = typer.Option(
+        False, "--no-browser", help="Never open a browser, even with a display."
+    ),
+    model: str = typer.Option(
+        None, "--model", help="Which served model the notebook should point at."
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Show what would be done, and change nothing."
+    ),
+    json_mode: JsonFlag = False,
+    quiet: QuietFlag = False,
+    verbose: VerboseFlag = False,
+    no_color: NoColorFlag = False,
+) -> None:
+    """Open JupyterLab on this machine (installs it the first time).
+
+    Unlike the other clients here it needs nothing served: a notebook is worth
+    having on its own. When a model is being served, the notebook is told where it
+    is, in `TT_MODEL_URL` and `OPENAI_BASE_URL`.
+
+    tt's tool directory is on the notebook's PATH, so a cell can call `tt` and
+    the tools it installed by name.
+    """
+    appctx = get_app_context(ctx)
+    appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
+    launcher = _launcher("jupyter")
+
+    workdir = Path(directory).expanduser() if directory else Path.home() / "tt-notebooks"
+    # Pointed at a model only if one is already being served: nothing here starts
+    # one, and a notebook with nothing behind it is the ordinary case. Asking for a
+    # particular model and finding none is still an error — that was a request.
+    # Only then is a tt-bio controller worth refusing over: without --model the
+    # notebook opens anyway, and a refusal printed first would say otherwise.
+    try:
+        served = _discover_local(appctx, refuse=bool(model))
+    except TTError:
+        if model:
+            raise
+        served = []
+    target = _select(appctx, served, model) if served else None
+
+    # `--json` and `--dry-run` both stop short of starting anything, so neither
+    # installs 190 MB to answer a question, and neither mints a token for a server
+    # that will not exist.
+    starting = not (dry_run or json_mode)
+    executable = str(appctx.registry.ensure(
+        TOOL_JUPYTER, offline=appctx.offline
+    )) if starting else launcher.locate(appctx)
+    pinned = port is not None
+    port = port or notebook.DEFAULT_PORT
+    if starting or not pinned:
+        # The port a run takes, which is the next free one when the default is busy.
+        # `--dry-run` and `--json` say that port too, or the plan would name a port
+        # the run does not use. One asked for by name is reported as asked: nothing
+        # is binding it here, and the run is where it is found busy.
+        port = notebook.choose_port(
+            port,
+            pinned=pinned,
+            executable=executable,
+            runner=appctx.runner,
+            warn=appctx.output.warn,
+        )
+    token = notebook.new_token() if starting else ""
+    browser = not no_browser and notebook.has_display()
+    argv = notebook.lab_argv(
+        executable or "jupyter", port=port, directory=workdir, browser=browser
+    )
+    env = notebook.with_tools_on_path(
+        dict(os.environ), appctx.paths.tool_bin_dir, notebook.tt_dir()
+    )
+    if token:
+        env[notebook.TOKEN_ENV] = token
+    if target is not None:
+        env |= {
+            "TT_MODEL_URL": target.base_url,
+            "TT_MODEL_ID": target.served_id,
+            "OPENAI_BASE_URL": target.base_url,
+        }
+
+    url = notebook.url_for(port, token)
+    payload = {
+        "directory": str(workdir),
+        "port": port,
+        "url": url,
+        "model": None if target is None else {"id": target.served_id, "url": target.base_url},
+        "command": argv,
+        "started": starting,
+    }
+
+    def render(data: dict) -> Group:
+        lines = [Text(f"Notebooks: {data['directory']}")]
+        if data["model"]:
+            lines.append(Text(f"Serving now: {data['model']['id']} at {data['model']['url']}"))
+        lines += [
+            Text(each)
+            for each in notebook.directions(data["url"], data["port"], display=browser)
+        ]
+        if not data["started"]:
+            lines.append(Text(f"Would run: {shlex.join(data['command'])}"))
+        return Group(*lines)
+
+    # soft_wrap, because the URL and the `ssh -L` line are there to be copied: rich
+    # crops a long line to the terminal rather than folding it, and a URL missing its
+    # last ten characters is a token that does not work. The terminal wraps instead.
+    appctx.output.emit(payload, renderer=render, soft_wrap=True)
+    if not starting:
+        # Handing the terminal to a server and emitting clean JSON on it are
+        # mutually exclusive, as they are for `tt bio start`.
+        return
+    workdir.mkdir(parents=True, exist_ok=True)
+    appctx.runner.exec_tty(argv, env=env)
 
 
 # -- plugin: a TT Studio plugin folder, run without Studio ---------------------------
@@ -473,19 +633,47 @@ def _catalog(appctx) -> list[dict]:
     """What each client is and whether it could run right now."""
     rows = []
     for launcher in LAUNCHERS.values():
-        executable = _installed_or_none(launcher, appctx.config, appctx.output)
-        # Only container clients have a state to report; asking is one `docker
-        # inspect`, so it stays cheap enough for a listing.
-        state = getattr(launcher, "container_state", None)
+        # An adapter that knows where its own program lives (tt installs Jupyter)
+        # is asked; the rest are looked for on PATH, as before.
+        finder = getattr(launcher, "locate", None)
+        executable = (
+            finder(appctx) if finder else _installed_or_none(launcher, appctx.config, appctx.output)
+        )
+        # Container clients report container_state and host services service_state;
+        # either is one cheap question, so a listing can afford to ask.
+        container = getattr(launcher, "container_state", None)
+        # A host service is asked only where the adapter says the service is the
+        # client (`service_is_the_client`). Hermes has a `service_state` too, for
+        # `tt launch stop`, but it answers about its optional dashboard: asking it
+        # here would list Hermes as "stopped" while `tt launch hermes` works.
+        service = (
+            getattr(launcher, "service_state", None)
+            if getattr(launcher, "service_is_the_client", False)
+            else None
+        )
+        state = container or service
+        # Asked once: for a container client this is a `docker inspect`.
+        now = state(executable, appctx.runner) if state else None
         rows.append(
             {
                 "tool": launcher.id,
-                "kind": "terminal" if launcher.hands_over_terminal else "web service",
+                "kind": getattr(
+                    launcher,
+                    "kind",
+                    "terminal" if launcher.hands_over_terminal else "web service",
+                ),
                 "requires_tool_calling": launcher.requires_tool_calling,
+                "needs_model": getattr(launcher, "needs_model", True),
                 "configures": launcher.target(),
                 "needs": " or ".join(launcher.binaries),
                 "available": executable is not None,
-                "container_state": state(executable, appctx.runner) if state else None,
+                # tt installs this one itself, so "not here yet" is not a problem
+                # the person has to solve before running it.
+                "installs": getattr(launcher, "installs_itself", False),
+                # `state` covers both kinds; `container_state` is kept as it was,
+                # so anything reading this JSON for containers still works.
+                "state": now,
+                "container_state": now if container else None,
             }
         )
     return rows
@@ -496,18 +684,26 @@ def _catalog_renderer(rows: list[dict]) -> Table:
     for column in ("client", "kind", "model", "status", "configures"):
         table.add_column(column, overflow="fold")
     for row in rows:
-        if not row["available"]:
-            status = f"[dim]needs {row['needs']}[/dim]"
-        elif row["container_state"] == "running":
+        # Running first: a notebook tt can see but has no binary for is running, not
+        # waiting to be installed.
+        if row["state"] == "running":
             status = "[green]running[/green]"
-        elif row["container_state"] == "stopped":
+        elif not row["available"] and row.get("installs"):
+            status = "[dim]installs on use[/dim]"
+        elif not row["available"]:
+            status = f"[dim]needs {row['needs']}[/dim]"
+        elif row["state"] == "stopped":
             status = "stopped"
         else:
             status = "ready"
+        if not row.get("needs_model", True):
+            wants = "none needed"
+        else:
+            wants = "tool calling" if row["requires_tool_calling"] else "any chat model"
         table.add_row(
             row["tool"],
             row["kind"],
-            "tool calling" if row["requires_tool_calling"] else "any chat model",
+            wants,
             status,
             row["configures"],
         )
@@ -540,7 +736,10 @@ def stop(
             f"{launcher.id}` to undo its configuration.",
             exit_code=ExitCode.USAGE,
         )
-    executable = resolve_executable(launcher, appctx.config, appctx.output)
+    finder = getattr(launcher, "locate", None)
+    executable = finder(appctx) if finder else resolve_executable(
+        launcher, appctx.config, appctx.output
+    )
     if state(executable, appctx.runner) != "running":
         appctx.output.status(f"{launcher.target()} is not running.")
         appctx.output.emit({"tool": launcher.id, "stopped": False}, renderer=lambda _: None)

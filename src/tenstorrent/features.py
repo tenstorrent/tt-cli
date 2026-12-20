@@ -66,6 +66,18 @@ FEATURES: tuple[Feature, ...] = (
         loader="tenstorrent.commands.deep_research:deep_research_app",
         panel="Workloads",
     ),
+    Feature(
+        name="bio",
+        command="bio",
+        owner="ndalyTT",
+        state=FlagState.BETA,
+        target="1.4.0",
+        loader="tenstorrent.commands.bio:bio_app",
+        # cli.PANEL_WORKLOADS, spelled out: importing cli from here would be a cycle.
+        panel="Workloads",
+        # Its models are also rows of `tt model list`, which `tt serve` and the other
+        # `tt model` commands take by name: modelhub/toolmodels.py checks enabled().
+    ),
 )
 
 

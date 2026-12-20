@@ -58,6 +58,9 @@ def open_secure_file(
         flags = os.O_RDWR | os.O_CREAT | os.O_TRUNC
     elif "a" in mode:
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    elif "x" in mode:
+        # Create it or fail: the caller is claiming a name nobody else has.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
 
     fd = os.open(path, flags, file_mode)
     try:
@@ -119,6 +122,26 @@ def prune(log_dir: Path, keep: int = KEEP_LOGS) -> None:
 from ..redaction import Redactor
 
 
+# How many runs of one tool in the same second get a name of their own. The name has
+# one-second resolution and runs do start together -- a script that folds several
+# inputs, one terminal per chip -- and the second must not truncate the first. Well
+# past `KEEP_LOGS`, so the process id below is a last resort that practice does not
+# reach.
+_SAME_SECOND = 64
+
+
+def _claim(log_dir: Path, stamp: str, slug: str) -> tuple[Path, Any]:
+    """A log file nobody else is writing to, and the handle for it."""
+    for nth in range(1, _SAME_SECOND + 1):
+        path = log_dir / f"{stamp}-{slug}{'' if nth == 1 else f'-{nth}'}.log"
+        try:
+            return path, open_secure_file(path, "x", encoding="utf-8", errors="replace")
+        except FileExistsError:
+            continue
+    path = log_dir / f"{stamp}-{slug}-{os.getpid()}.log"
+    return path, open_secure_file(path, "w", encoding="utf-8", errors="replace")
+
+
 def open_run_log(
     log_dir: Path | None,
     tool: str,
@@ -135,9 +158,7 @@ def open_run_log(
     if log_dir is None:
         return None
     try:
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        path = log_dir / f"{stamp}-{_slug(tool)}.log"
-        handle = open_secure_file(path, "w", encoding="utf-8", errors="replace")
+        path, handle = _claim(log_dir, time.strftime("%Y%m%d-%H%M%S"), _slug(tool))
     except Exception:
         return None
 

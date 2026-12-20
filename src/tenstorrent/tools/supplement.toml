@@ -105,6 +105,95 @@ bin = "ttdr"
 python = "3.12"
 # Only users who launch it need it.
 lazy = true
+
+[tools.tt-bio]
+# tt-bio: biomolecular structure prediction (Boltz-2, ESMFold2, OpenFold3, ...),
+# binder design and protein embeddings on Tenstorrent cards. Published to PyPI, so
+# a plain pinned version — unlike tt-model, which is still installed from git.
+# The [tenstorrent] extra is what pulls the ttnn wheel it computes with; without it
+# only the Boltz-2 CPU path works, which is not what a Tenstorrent box wants.
+kind = "uv-tool"
+package = "tt-bio[tenstorrent]"
+# bin is set explicitly because bin_name would otherwise be the package string,
+# extra and all, and the entry point is plain `tt-bio`.
+bin = "tt-bio"
+# Bumped by hand, with the bio workloads re-run on a QuietBox 2 each time: tt-bio
+# releases most days, and `tt bio` depends on how each command spells its chip
+# flags (tt-bio-adapter, `_CHIP_FLAG`) as well as on what it prints.
+# 0.49.0 computes with ttnn 0.68.0 (its `tenstorrent` extra pins it exactly), and
+# that wheel's kernels build only with the SFPI compiler it was made with, 7.35.3
+# (ttnn/tt_metal/sfpi-version in the wheel). That is not the SFPI the golden manifest
+# installs system-wide, so tt keeps a copy for tt-bio and links it into this tool's
+# environment (tt-bio-adapter's compiler.py). It reads the version, the download and its
+# hash from the wheel, so nothing here changes when a new pin needs another compiler.
+golden_version = "0.49.0"
+# tt-bio requires >=3.10,<3.13 and excludes 3.11 entirely; 3.12 is what upstream
+# tests on (Ubuntu 24.04). Pinned because the uv tool venv is ours to provision.
+python = "3.12"
+health = ["--version"]
+# Installed into tt-bio's own venv with `--with`, so `tt bio start` gets one
+# interpreter that can both import tt_bio and serve the notebook. Kept here rather
+# than in a second tool entry because a separate venv would re-download ttnn and
+# torch — gigabytes — to reach the same place. Both are small beside that.
+# jupyterlab: the notebook server itself. py3Dmol: renders a fold in the notebook,
+# which is the point of the thing — a structure you can turn, not a path on stdout.
+deps = ["jupyterlab==4.6.6", "py3Dmol==2.5.5"]
+# The install pulls ttnn and torch — gigabytes. Only users who fold need it, so it
+# lands on first use of `tt bio` (`tt update --include-lazy` forces it).
+lazy = true
+
+[tools.tt-bio-adapter]
+# The implementation of `tt bio`, and of `tt model`/`tt serve` for a tt-bio model.
+# tt-cli keeps a thin command that starts it (commands/bio.py, tools/adapter.py);
+# what the command does, says and checks is in this package. It is checked against
+# one tt-bio release (the pin in [tools.tt-bio] above): bump the two together.
+kind = "uv-tool"
+package = "tt-bio-adapter"
+bin = "tt-bio-adapter"
+# Not on PyPI, so uv installs it from a git commit, as it does tt-model. The pin is
+# a commit sha on purpose: a bump is a reviewed change to this file.
+# `TT_TOOL_SOURCE_TT_BIO_ADAPTER=<path or URL>` installs it from somewhere else.
+repo = "https://github.com/ndalyTT/tt-bio-adapter"
+golden_version = "7e5f1afe4300eff58e9203898a9143ce57bb8445"
+python = "3.12"
+health = ["--version"]
+# It prints with tt's own output and error code, as a library, so tt installs
+# itself beside it: the lines it prints are then this tt's, not another release's.
+host_library = true
+# A few MB, unlike tt-bio. Only someone who uses `tt bio` needs it, so it lands on
+# the first `tt bio` command of any kind (`tt update --include-lazy` forces it).
+lazy = true
+
+[tools.jupyterlab]
+# JupyterLab for `tt launch jupyter`: the notebook tt opens when the caller has no
+# interpreter of its own to run it in. `tt bio` does have one — jupyterlab is in
+# tt-bio's environment above, so a cell can import tt_bio — and passes it instead,
+# so this is never installed on a machine that only folds.
+#
+# tt installing a client is the exception among `tt launch` adapters, not the rule;
+# the reason is written down in launchers/apps/jupyter.py. It is about 190 MB, not
+# the gigabytes a model costs.
+kind = "uv-tool"
+# jupyter-core, not jupyterlab, because the command tt runs is `jupyter`: the
+# dispatcher that `jupyter lab`, `jupyter server list` and `jupyter server stop`
+# all go through, and jupyter-core is the distribution that provides it. `uv tool
+# install` links only the entry points of the package it is given, so installing
+# jupyterlab here puts `jupyter-lab` on disk and no `jupyter` at all — which
+# starts a server and then cannot list or stop one. jupyterlab rides in `deps`,
+# the same way tt-bio's entry above pins it, so one venv holds both.
+package = "jupyter-core"
+golden_version = "5.9.1"
+bin = "jupyter"
+# The same JupyterLab tt-bio's environment gets, so a notebook behaves the same
+# whichever interpreter opened it. jupyter-server and ipykernel come with it.
+deps = ["jupyterlab==4.6.6"]
+python = "3.12"
+# `jupyter --version` prints the whole stack, jupyterlab's pin included.
+health = ["--version"]
+# Only users who open a notebook need it, so it lands on first use of
+# `tt launch jupyter` (`tt update --include-lazy` forces it).
+lazy = true
+
 [images.openbao]
 # OpenBao, the secrets store behind `tt secrets` (src/tenstorrent/secrets/). tt runs
 # it as a container, so the pin is an image, not a tool: `repository:tag@digest`,

@@ -97,18 +97,23 @@ Experimental features are declared in `src/tenstorrent/features.py`, each with a
 of `off`, `beta` (beta channel only) or `stable`. Existing commands are not in the
 registry; they are registered in `cli._register_commands()` as always.
 
-Registering a beta feature takes one entry in `FEATURES`, plus one check if the feature
-lives in another registry:
+Registering a beta feature takes one entry in `FEATURES`, plus one check wherever else
+the feature shows:
 
 - **A new command:** give the entry a `loader` (`"module:attribute"` for the command
   function or Typer app). It is mounted at `command` on the channels its state allows,
   and its module is never imported elsewhere.
-- **An entry in another registry**, such as a `tt launch` client: leave `loader` out,
-  and have the registry add it only when `features.enabled("<name>")`, so the command,
-  `launch list`, `launch stop` and completion all leave it out on stable.
+- **An entry in another registry:** have the registry add it only when
+  `features.enabled("<name>")`, and leave `loader` out if that is all the feature is.
+
+`tt bio` is both: the command is mounted from its entry, and its models are rows of the
+model catalogue, which `modelhub/toolmodels.py` adds only when `enabled("bio")`. That is
+what keeps them out of `tt model list`, `tt serve` and the other `tt model` commands on
+stable, and the same check trims what those commands' `--help` says about them.
 
 The fake test suite runs on the beta channel, so beta features are tested; the tests in
-`test_features.py` start fresh processes to check that stable hides them.
+`test_features.py` and `test_toolmodels.py` start fresh processes to check that stable
+hides them.
 
 `stable` is a developer convenience: set it locally to run a feature from a checkout
 with `uv run tt` while you work on it, or flip it in a release to graduate the feature
@@ -186,6 +191,11 @@ weights alone do not make a model servable.
 | `TT_MANIFEST_PATH` | Override the bundled CLI-tool supplement manifest |
 | `TT_MODEL_SUPPORT_PATH` | Override the bundled generated model support list |
 | `TT_UV_BIN` | Use a specific `uv` binary |
+| `TT_BIO_SFPI_ARCHIVE` | A downloaded SFPI release archive for `tt bio` to use instead of fetching it (air-gapped machines). It is checked against the hash in tt-bio's `ttnn` wheel like a download |
+| `TT_BIO_SFPI_DISTRO` | Which build of the SFPI release `tt bio` fetches, `debian` or `fedora`, whatever the host's package manager is (without it `apt-get` means debian and `dnf` fedora, and a host with neither is told to set this). Read when a copy is fetched; one already unpacked is kept |
+| `TT_BIO_SFPI_CHECK` | `off` leaves tt-bio's compiler to you: `tt bio` checks, fetches and links nothing, and stops no run over it. For trying another compiler on purpose |
+| `TT_BIO_EXEC` | Set to anything: `tt bio` replaces itself with tt-bio instead of staying on as its parent, so tt-bio's output reaches the terminal untouched. Nothing is respelled, no traceback is replaced by an explanation, and no log is saved. For ruling the relay out when a display misbehaves |
+| `TT_SFPI_ROOT` | Where `tt bio` takes the system SFPI compiler to be (default `/opt/tenstorrent/sfpi`). It decides what `tt bio status` reports and whether a run `tt` cannot give its own copy goes ahead on the system one or is stopped. ttnn itself always looks in the default place, so this is for the test suite, which points it at a temp dir |
 | `TT_TOOL_BIN_<CLIENT>` | Also how `tt launch` finds a client (`TT_TOOL_BIN_OPENCODE`, `TT_TOOL_BIN_AIDER`, …), or `tt config set tools.override.<client> <path>` |
 | `TT_SERVE_READY_TIMEOUT` | How long `tt serve` waits for a catalog model's server to answer, in seconds (default 3600). A cold boot compiles kernels and can take most of an hour |
 | `SERVICE_PORT` | Default host port for `tt serve` on the tt-inference-server path when `--port` is not given (tt's own default is 20000) |

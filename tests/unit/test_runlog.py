@@ -100,3 +100,39 @@ def test_open_run_log_redacts_argv_secrets(tmp_path: Path):
     assert "$ tt serve --token '<redacted>' 'HF_AUTH=<redacted>'" in content
 
 
+
+
+def test_two_runs_in_the_same_second_each_keep_their_own_log(tmp_path: Path):
+    """The name has one-second resolution, and runs do start together: a script that
+    folds several inputs, or one terminal per chip. The second must not truncate the
+    first."""
+    log_dir = tmp_path / "logs"
+    first = open_run_log(log_dir, "tt-bio", ["tt-bio", "predict", "one.yaml"])
+    second = open_run_log(log_dir, "tt-bio", ["tt-bio", "predict", "two.yaml"])
+    assert first is not None and second is not None
+
+    first.write("the first run\n")
+    second.write("the second run\n")
+    first.close()
+    second.close()
+
+    assert first.path != second.path
+    assert "the first run" in first.path.read_text()
+    assert "the second run" in second.path.read_text()
+
+
+def test_a_run_log_is_still_opened_when_every_name_of_the_second_is_taken(
+    tmp_path: Path, monkeypatch
+):
+    """Past the names set aside for one second, a log is still opened rather than
+    the run losing its output."""
+    monkeypatch.setattr("tenstorrent.tools.runlog._SAME_SECOND", 2)
+    log_dir = tmp_path / "logs"
+
+    held = [open_run_log(log_dir, "tt-bio", ["tt-bio", "predict"]) for _ in range(3)]
+
+    assert all(log is not None for log in held)
+    assert len({log.path for log in held}) == 3
+    assert str(os.getpid()) in held[-1].path.name
+    for log in held:
+        log.close()

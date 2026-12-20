@@ -1,0 +1,277 @@
+{
+ "version": 1,
+ "backend": "tt-bio",
+ "origin": "tt-bio model list",
+ "models": [
+  {
+   "name": "boltz2",
+   "hf_repo": "moritztng/boltz-2",
+   "model_type": "protein-structure",
+   "engines": [
+    "tt-bio"
+   ],
+   "hardware": [
+    "n150",
+    "n150x4",
+    "n300",
+    "t3k",
+    "p100",
+    "p150",
+    "p150x4",
+    "p150x8",
+    "p300",
+    "p300x2"
+   ],
+   "status": "FUNCTIONAL",
+   "summary": "Boltz-2: structure prediction with optional binding affinity.",
+   "run_command": "tt bio predict <input.yaml> --model boltz2",
+   "servable": "yes \u2014 `tt serve boltz2` starts tt-bio's controller; the command below also runs it with nothing served",
+   "after_command": "`tt bio example` writes an input to try it on, with a README saying what each one is for.",
+   "cached": null,
+   "cache_size_bytes": null
+  },
+  {
+   "name": "boltzgen",
+   "hf_repo": "moritztng/boltzgen",
+   "model_type": "protein-design",
+   "engines": [
+    "tt-bio"
+   ],
+   "hardware": [
+    "n150",
+    "n150x4",
+    "n300",
+    "t3k",
+    "p100",
+    "p150",
+    "p150x4",
+    "p150x8",
+    "p300",
+    "p300x2"
+   ],
+   "status": "FUNCTIONAL",
+   "summary": "BoltzGen: design binders against a target.",
+   "run_command": "tt bio design <binder.yaml> --model boltzgen",
+   "servable": "no \u2014 it runs as a command, below",
+   "after_command": "`tt bio example` writes an input to try it on, with a README saying what each one is for.",
+   "cached": null,
+   "cache_size_bytes": null
+  },
+  {
+   "name": "esmfold2-fast",
+   "hf_repo": "biohub/ESMFold2-Fast",
+   "model_type": "protein-structure",
+   "engines": [
+    "tt-bio"
+   ],
+   "hardware": [
+    "n150",
+    "n150x4",
+    "n300",
+    "t3k",
+    "p100",
+    "p150",
+    "p150x4",
+    "p150x8",
+    "p300",
+    "p300x2"
+   ],
+   "status": "FUNCTIONAL",
+   "summary": "ESMFold2-Fast: single-sequence folding, no MSA to search.",
+   "run_command": "tt bio predict <input.yaml> --model esmfold2-fast",
+   "servable": "yes \u2014 `tt serve esmfold2-fast` starts tt-bio's controller; the command below also runs it with nothing served",
+   "after_command": "`tt bio example` writes an input to try it on, with a README saying what each one is for.",
+   "cached": null,
+   "cache_size_bytes": null
+  },
+  {
+   "name": "nesso1",
+   "hf_repo": "recursionpharma/nesso",
+   "model_type": "binding-affinity",
+   "engines": [
+    "tt-bio"
+   ],
+   "hardware": [
+    "n150",
+    "n150x4",
+    "n300",
+    "t3k",
+    "p100",
+    "p150",
+    "p150x4",
+    "p150x8",
+    "p300",
+    "p300x2"
+   ],
+   "status": "FUNCTIONAL",
+   "summary": "Nesso-1: protein-ligand binding affinity without folding.",
+   "run_command": "tt bio affinity <ligands/>",
+   "servable": "no \u2014 it runs as a command, below",
+   "after_command": "`tt bio example` writes an input to try it on, with a README saying what each one is for.",
+   "cached": null,
+   "cache_size_bytes": null
+  },
+  {
+   "name": "esmc-300m",
+   "hf_repo": "biohub/esmc-300m-2024-12",
+   "model_type": "protein-embedding",
+   "engines": [
+    "tt-bio"
+   ],
+   "hardware": [
+    "n150",
+    "n150x4",
+    "n300",
+    "t3k",
+    "p100",
+    "p150",
+    "p150x4",
+    "p150x8",
+    "p300",
+    "p300x2"
+   ],
+   "status": "FUNCTIONAL",
+   "summary": "ESMC 300M: protein language-model embeddings.",
+   "run_command": "tt bio embed <input.fasta> --model esmc-300m",
+   "servable": "yes \u2014 `tt serve esmc-300m` starts tt-bio's controller; the command below also runs it with nothing served",
+   "after_command": "The input is a FASTA file, a directory of them, or one protein sequence typed\n  straight on the command line.",
+   "cached": null,
+   "cache_size_bytes": null
+  },
+  {
+   "name": "esmc-600m",
+   "hf_repo": "biohub/esmc-600m-2024-12",
+   "model_type": "protein-embedding",
+   "engines": [
+    "tt-bio"
+   ],
+   "hardware": [
+    "n150",
+    "n150x4",
+    "n300",
+    "t3k",
+    "p100",
+    "p150",
+    "p150x4",
+    "p150x8",
+    "p300",
+    "p300x2"
+   ],
+   "status": "FUNCTIONAL",
+   "summary": "ESMC 600M: protein language-model embeddings (the default).",
+   "run_command": "tt bio embed <input.fasta> --model esmc-600m",
+   "servable": "yes \u2014 `tt serve esmc-600m` starts tt-bio's controller; the command below also runs it with nothing served",
+   "after_command": "The input is a FASTA file, a directory of them, or one protein sequence typed\n  straight on the command line.",
+   "cached": null,
+   "cache_size_bytes": null
+  },
+  {
+   "name": "esmc-6b",
+   "hf_repo": "biohub/ESMC-6B",
+   "model_type": "protein-embedding",
+   "engines": [
+    "tt-bio"
+   ],
+   "hardware": [
+    "n150",
+    "n150x4",
+    "n300",
+    "t3k",
+    "p100",
+    "p150",
+    "p150x4",
+    "p150x8",
+    "p300",
+    "p300x2"
+   ],
+   "status": "FUNCTIONAL",
+   "summary": "ESMC 6B: the largest ESMC, and what ESMFold2 reads sequences with.",
+   "run_command": "tt bio embed <input.fasta> --model esmc-6b",
+   "servable": "yes \u2014 `tt serve esmc-6b` starts tt-bio's controller; the command below also runs it with nothing served",
+   "after_command": "The input is a FASTA file, a directory of them, or one protein sequence typed\n  straight on the command line.",
+   "cached": null,
+   "cache_size_bytes": null
+  },
+  {
+   "name": "saprot-35m",
+   "hf_repo": "westlake-repl/SaProt_35M_AF2",
+   "model_type": "protein-embedding",
+   "engines": [
+    "tt-bio"
+   ],
+   "hardware": [
+    "n150",
+    "n150x4",
+    "n300",
+    "t3k",
+    "p100",
+    "p150",
+    "p150x4",
+    "p150x8",
+    "p300",
+    "p300x2"
+   ],
+   "status": "FUNCTIONAL",
+   "summary": "SaProt 35M: structure-aware embeddings and variant-effect scoring.",
+   "run_command": "tt bio saprot <input> --model saprot-35m",
+   "servable": "yes \u2014 `tt serve saprot-35m` starts tt-bio's controller; the command below also runs it with nothing served",
+   "after_command": "The input is a FASTA file, a directory of them, or one protein sequence typed\n  straight on the command line.",
+   "cached": null,
+   "cache_size_bytes": null
+  },
+  {
+   "name": "saprot-650m",
+   "hf_repo": "westlake-repl/SaProt_650M_AF2",
+   "model_type": "protein-embedding",
+   "engines": [
+    "tt-bio"
+   ],
+   "hardware": [
+    "n150",
+    "n150x4",
+    "n300",
+    "t3k",
+    "p100",
+    "p150",
+    "p150x4",
+    "p150x8",
+    "p300",
+    "p300x2"
+   ],
+   "status": "FUNCTIONAL",
+   "summary": "SaProt 650M: structure-aware embeddings (the default).",
+   "run_command": "tt bio saprot <input> --model saprot-650m",
+   "servable": "yes \u2014 `tt serve saprot-650m` starts tt-bio's controller; the command below also runs it with nothing served",
+   "after_command": "The input is a FASTA file, a directory of them, or one protein sequence typed\n  straight on the command line.",
+   "cached": null,
+   "cache_size_bytes": null
+  },
+  {
+   "name": "saprot-1.3b",
+   "hf_repo": "westlake-repl/SaProt_1.3B_AF2",
+   "model_type": "protein-embedding",
+   "engines": [
+    "tt-bio"
+   ],
+   "hardware": [
+    "n150",
+    "n150x4",
+    "n300",
+    "t3k",
+    "p100",
+    "p150",
+    "p150x4",
+    "p150x8",
+    "p300",
+    "p300x2"
+   ],
+   "status": "FUNCTIONAL",
+   "summary": "SaProt 1.3B: the largest SaProt.",
+   "run_command": "tt bio saprot <input> --model saprot-1.3b",
+   "servable": "yes \u2014 `tt serve saprot-1.3b` starts tt-bio's controller; the command below also runs it with nothing served",
+   "after_command": "The input is a FASTA file, a directory of them, or one protein sequence typed\n  straight on the command line.",
+   "cached": null,
+   "cache_size_bytes": null
+  }
+ ]
+}
