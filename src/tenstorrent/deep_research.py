@@ -142,7 +142,8 @@ class DeepResearch:
             {
                 "recipe": recipe["name"],
                 "default": recipe["default"],
-                "serves": _serves(recipe),
+                "serves": serves(recipe),
+                "disk": _disk(recipe),
                 "about": recipe["description"],
             }
             for recipe in recipes
@@ -155,13 +156,14 @@ class DeepResearch:
 
     def model_bundles(self, bundles: list[str], executable: str | None, runner) -> list[str]:
         """Which of the running bundles are ones its recipes use."""
-        if executable is None:
+        if executable is None or not bundles:
             return []
         known = {b for recipe in self.recipes(executable, runner) for b in recipe["bundles"]}
         return [bundle for bundle in bundles if bundle in known]
 
     def served_llm(self, recipe: dict) -> RunningModel:
         """The LLM, once every model of the recipe answers."""
+        wanted = llm_of(recipe)["model"]
         llm = None
         for model in filter(_openai, recipe["models"]):
             found = probe(model["url"])
@@ -175,9 +177,10 @@ class DeepResearch:
                     exit_code=ExitCode.ERROR,
                     details={"tool": self.id, "model": model["model"], "url": model["url"]},
                 )
-            if "llm" in model["roles"]:
+            if model["model"] == wanted:
                 llm = found[0]
-        assert llm is not None
+        if llm is None:
+            raise _malformed(f"The {recipe['name']} recipe's LLM is not an OpenAI endpoint.")
         return llm
 
     def plan(
@@ -185,6 +188,7 @@ class DeepResearch:
         recipe: str,
         *,
         serves_models: bool,
+        disk_gb: int | None = None,
         aiq: bool,
         hf_home: Path | None,
         executable: str | None,
@@ -217,9 +221,10 @@ class DeepResearch:
                 "(the models keep serving)"
             )
         if serves_models:
+            fills = f", filling up to {disk_gb} GB of disk" if disk_gb else ""
             consent = (
                 f"Run `{shown}`: it serves the recipe's models (about 20 minutes "
-                "from cold, plus the first download) and starts its app containers"
+                f"from cold, plus the first download{fills}) and starts its app containers"
             )
         return Plan(rows=rows, url=url, steps=[up], consent=consent, env=env)
 
@@ -228,9 +233,10 @@ class DeepResearch:
             # Streamed: a first run builds images and waits on every endpoint.
             runner.stream(step, env={**os.environ, **plan.env}, tool=self.id)
 
-    def is_running(self, runner) -> bool:
-        """Any container `ttdr down` would stop is up."""
-        return bool(self._running(runner))
+    def is_running(self, runner) -> bool | None:
+        """Any container `ttdr down` would stop is up; None when docker can't be asked."""
+        running = self._running(runner)
+        return None if running is None else bool(running)
 
     def stop(self, executable: str, runner, keep_models: bool = False) -> None:
         """`ttdr down`: the app and its models, or with keep_models only the app."""
@@ -252,7 +258,10 @@ class DeepResearch:
         return {**os.environ, "TTDR_HOME": str(home)}
 
     def _default(self, recipes: list[dict]) -> dict:
-        return next(recipe for recipe in recipes if recipe["default"])
+        default = next((recipe for recipe in recipes if recipe["default"]), None)
+        if default is None:
+            raise _malformed("None of its recipes is the default.")
+        return default
 
     def _named(self, recipes: list[dict], wanted: str) -> dict:
         if wanted == "default":
@@ -349,11 +358,11 @@ class DeepResearch:
         return bool(tag) and engine.image.rpartition(":")[2] != tag
 
     def _running(self, runner) -> dict[str, _Container] | None:
-        """{app service: where Compose started it from and its image}, or None without
-        docker."""
+        """{app service: where Compose started it from and its image}; None when docker is
+        installed but doesn't answer."""
         docker = shutil.which("docker")
-        if docker is None:
-            return None
+        if docker is None:  # the app runs in docker: without it, nothing runs
+            return {}
         result = runner.capture(
             [
                 docker, "ps",
@@ -378,7 +387,7 @@ class DeepResearch:
         """The recipe the app was last started with: `ttdr up` records it in .env."""
         try:
             lines = (home / ".env").read_text().splitlines()
-        except OSError:  # missing or unreadable, like ttdr's own reader
+        except (OSError, UnicodeDecodeError):  # missing or unreadable, like ttdr's own reader
             return None
         for line in lines:
             key, _, value = line.partition("=")
@@ -387,12 +396,29 @@ class DeepResearch:
         return None
 
 
+def llm_of(recipe: dict) -> dict:
+    """The recipe's LLM: of its models, the one a chat client wants."""
+    llm = next((m for m in recipe["models"] if "llm" in m["roles"]), None)
+    if llm is None:
+        raise _malformed(f"The {recipe['name']} recipe has no LLM.")
+    return llm
+
+
+def _malformed(why: str) -> TTError:
+    return TTError(
+        "`ttdr recipes --json` listed a recipe tt can't start.",
+        why=why,
+        next_step="Report this with `tt report issue`.",
+        exit_code=ExitCode.TOOL_FAILED,
+    )
+
+
 def _openai(model: dict) -> bool:
     """An OpenAI-compatible endpoint, which tt can ask what it serves."""
     return model["url"].rstrip("/").endswith("/v1")
 
 
-def _serves(recipe: dict) -> str:
+def serves(recipe: dict) -> str:
     """What a recipe serves, and on which chips: "one bundle on chips 0-3: A, B, C" or
     "A (chips 0-1), B (chip 2), C (chip 3)"."""
     models = recipe["models"]
@@ -403,6 +429,12 @@ def _serves(recipe: dict) -> str:
     return ", ".join(
         f"{name} ({_chips(m['chips'])})" if m["chips"] else name for name, m in zip(names, models)
     )
+
+
+def _disk(recipe: dict) -> str:
+    """The disk a first start fills, when the recipe states it (older ttdr: never)."""
+    gb = recipe.get("disk_gb")
+    return f"{gb} GB" if gb else ""
 
 
 def _chips(chips: str) -> str:

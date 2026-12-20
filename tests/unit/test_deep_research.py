@@ -193,6 +193,14 @@ def test_deep_research_lists_each_described_recipe_and_what_it_serves():
     assert rows["cohost-ornith-35b"]["serves"].startswith("one bundle on chips 0-3: ")
 
 
+def test_deep_research_lists_the_disk_a_first_start_fills_when_the_recipe_states_it():
+    rows = {r["recipe"]: r for r in deep_research.listed(RECIPES)}
+    assert rows["cohost-qwen38-27b-dflash"]["disk"] == "195 GB"
+    assert rows["ornith-35b"]["disk"] == ""
+    older = {k: v for k, v in BY_NAME["ornith-35b"].items() if k != "disk_gb"}  # an older ttdr
+    assert deep_research.listed([older])[0]["disk"] == ""
+
+
 def test_deep_research_can_start_only_on_a_free_board(nothing_answers):
     assert deep_research.can_start(RECIPES, [])
     assert not deep_research.can_start(RECIPES, ["someone/else"])
@@ -201,6 +209,22 @@ def test_deep_research_can_start_only_on_a_free_board(nothing_answers):
 def test_deep_research_model_bundles_are_only_its_own():
     assert deep_research.model_bundles([COHOST, "someone/else"], "/usr/bin/ttdr", _Ttdr()) == [COHOST]
     assert deep_research.model_bundles([COHOST], None, None) == []
+    assert deep_research.model_bundles([], "/usr/bin/ttdr", None) == []  # ttdr not asked
+
+
+@pytest.mark.parametrize(
+    "recipes",
+    [
+        [{**RECIPES[0], "default": False}],
+        [{**RECIPES[0], "models": [m for m in RECIPES[0]["models"] if "llm" not in m["roles"]]}],
+    ],
+    ids=["no default", "no LLM"],
+)
+def test_deep_research_says_ttdr_listed_a_recipe_it_cannot_start(recipes, nothing_answers):
+    with pytest.raises(TTError) as err:
+        deep_research.served_llm(deep_research.choose(recipes, None, []).recipe)
+    assert err.value.exit_code == ExitCode.TOOL_FAILED
+    assert "listed a recipe tt can't start" in err.value.what
 
 
 def test_deep_research_home_is_ttdr_home_else_its_default(tmp_path, monkeypatch):
@@ -235,6 +259,12 @@ def test_deep_research_plans_ttdr_up_and_asks_first(ttdr_home, with_docker, monk
         ]
         assert prep.env == {"TTDR_HOME": str(ttdr_home), "HF_HOME": "/hf-cache"}
         assert ("serves the recipe's models" in prep.consent) is serves
+    with_disk = deep_research.plan(
+        "recipe.toml", serves_models=True, disk_gb=195, aiq=False, hf_home=None,
+        executable="/usr/bin/ttdr", runner=_Ttdr(),
+    )
+    assert "filling up to 195 GB of disk" in with_disk.consent
+    assert "GB" not in prep.consent  # a recipe that doesn't state its disk
     assert prep.url == "http://localhost:3000"
     assert prep.rows["home"] == str(ttdr_home)
 
@@ -285,12 +315,12 @@ def test_deep_research_counts_only_app_services_as_running(with_docker):
     do not make the app running."""
     assert not deep_research.is_running(_Ttdr("qdrant\t/x\tq\nredis\t/x\tr\n"))
     assert deep_research.is_running(_Ttdr("engine\t/x\tttdr/engine:1\n"))
-    assert not deep_research.is_running(_Ttdr("", returncode=1))
+    assert deep_research.is_running(_Ttdr("", returncode=1)) is None  # docker didn't answer
 
 
 def test_deep_research_is_not_running_without_docker(monkeypatch):
     monkeypatch.setattr("tenstorrent.deep_research.shutil.which", lambda name, **_: None)
-    assert not deep_research.is_running(None)
+    assert deep_research.is_running(None) is False
 
 
 def test_stable_startup_never_imports_it(tmp_path):

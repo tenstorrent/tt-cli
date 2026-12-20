@@ -9,7 +9,7 @@ Unlike the clients of [`tt launch`](client-launchers.md), which connect to a mod
 ```bash
 tt deep-research start                        # pick a recipe, serve its models, start the app
 tt deep-research start --recipe ornith-35b    # pick the recipe yourself
-tt deep-research recipes                      # its recipes and what each serves; on a terminal, pick one to start
+tt deep-research recipes                      # its recipes, what each serves and the disk it fills; on a terminal, pick one to start
 tt deep-research status                       # whether the app runs, where, and which recipe (or part of one) is serving
 tt deep-research stop                         # `ttdr down`: the app and its models stop, data kept
 tt deep-research stop --keep-models           # stop the app, leave its models serving
@@ -21,7 +21,7 @@ tt deep-research stop --keep-models           # stop the app, leave its models s
 
 The UI and the model servers have no login and listen on every network interface, so anyone who can reach the machine can use them. On a shared network, block their ports with a firewall and reach the UI through the `ssh -L` command `ttdr up` prints.
 
-Its recipes say which models it serves and on which chips: `tt deep-research recipes` lists them, with what each is for. tt uses the recipe whose tt-model bundles are running; with nothing running it asks which recipe to start, or starts the one `--recipe <name>` names (`default` with `--yes` or without a terminal), and `ttdr up` serves its models (tt asks first). Enter takes the default: Qwen3.8-27B, the embedder and the reranker as one cohost bundle on all four chips. Its first start downloads the bundle and takes about 20 minutes to load; later starts are quicker. `ttdr up` serves every bundle with `tt serve`. It never serves over models it didn't start: if other bundles hold the chips, or another model answers on a cohost recipe's port (`ttdr up` moves a bundle of its own to the next free port), it says what to stop (`tt model stop ...`) and which recipe fits what is running instead.
+Its recipes say which models it serves and on which chips: `tt deep-research recipes` lists them, with what each is for and, where the recipe states it, the disk its first start fills with weights and converted caches. tt uses the recipe whose tt-model bundles are running; with nothing running it asks which recipe to start, or starts the one `--recipe <name>` names (`default` with `--yes`; without a terminal it needs `--yes`), and `ttdr up` serves its models (tt asks first). Enter takes the default: Qwen3.8-27B, the embedder and the reranker as one cohost bundle on all four chips. Its first start downloads the bundle, fills up to 195 GB of disk and takes about 20 minutes to load; later starts are quicker. If Ctrl-C stops `tt deep-research start` while it serves, the models keep booting: `tt deep-research stop` stops them. `ttdr up` serves every bundle with `tt serve`. It never serves over models it didn't start: if other bundles hold the chips, or another model answers on a cohost recipe's port (`ttdr up` moves a bundle of its own to the next free port), it says what to stop (`tt model stop ...`) and which recipe fits what is running instead.
 
 | `start` option | What it does |
 |---|---|

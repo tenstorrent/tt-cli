@@ -20,7 +20,14 @@ from rich.text import Text
 from .._compat import confirm, prompt
 from ..cli import JsonFlag, NoColorFlag, QuietFlag, VerboseFlag, handle_tt_errors
 from ..context import get_app_context
-from ..deep_research import TOOL, DeepResearch, installed, running_bundles
+from ..deep_research import (
+    TOOL,
+    DeepResearch,
+    installed,
+    llm_of,
+    running_bundles,
+    serves,
+)
 from ..errors import ExitCode, TTError
 from ..launchers.base import RunningModel
 from ..modelhub.hub import hf_home_dir
@@ -34,7 +41,7 @@ APP = DeepResearch()
 # Shown with the picker when nothing is serving: picking a recipe starts it without asking again.
 SERVE_NOTE = (
     "Starting a recipe serves its models first: about 20 minutes from cold, "
-    "plus the first download."
+    "plus the first download. Its disk is what a first start downloads and builds."
 )
 
 
@@ -59,7 +66,7 @@ def _interactive(appctx) -> bool:
 
 def _ensure(appctx) -> str:
     """`ttdr`, installed at its pin first if needed."""
-    return str(appctx.registry.ensure(TOOL))
+    return str(appctx.registry.ensure(TOOL, offline=appctx.offline))
 
 
 def _ask(appctx, question: str, *, yes: bool) -> None:
@@ -146,6 +153,8 @@ def stop(
     # Never installed just to find out it is not running.
     executable = installed(appctx.registry)
     running = APP.is_running(appctx.runner)
+    if running is None:
+        raise _no_docker()
     if not running and not keep_models:  # its models may outlive the app
         running = bool(APP.model_bundles(running_bundles(appctx), executable, appctx.runner))
     if not running:
@@ -219,7 +228,7 @@ def _start(
     dry_run: bool,
 ) -> None:
     choice = APP.choose(recipes, wanted, bundles)
-    llm = next(m for m in choice.recipe["models"] if "llm" in m["roles"])
+    llm = llm_of(choice.recipe)
     # When `ttdr up` serves the models, they are not there to ask yet.
     target = (
         RunningModel(served_id=llm["model"], base_url=llm["url"])
@@ -229,6 +238,7 @@ def _start(
     plan = APP.plan(
         choice.recipe["path"],
         serves_models=choice.serves_models,
+        disk_gb=choice.recipe.get("disk_gb"),
         aiq=aiq,
         hf_home=hf_home_dir(appctx.config),
         executable=executable,
@@ -237,13 +247,25 @@ def _start(
     if not dry_run:
         if plan.consent:
             _ask(appctx, plan.consent, yes=yes)
-        APP.start(plan, appctx.runner)
-    rows = {"serve": "ttdr up serves the models"} if choice.serves_models else {}
+        try:
+            APP.start(plan, appctx.runner)
+        except KeyboardInterrupt:
+            if choice.serves_models:
+                appctx.output.status(
+                    "Its models keep booting in their containers; "
+                    "`tt deep-research stop` stops them."
+                )
+            raise
+    rows = {"serves": serves(choice.recipe)}
+    if choice.serves_models:
+        rows["serve"] = "ttdr up serves the models"
+        if choice.recipe.get("disk_gb"):
+            rows["disk"] = f"up to {choice.recipe['disk_gb']} GB on a first start"
     payload = {
         "tool": APP.id,
         "model": target.served_id,
         "base_url": target.base_url,
-        "url": plan.url,
+        "url": plan.url if dry_run else APP.url(),  # `ttdr up` may have moved the UI's port
         "env": plan.env,
         "steps": plan.steps,
         "applied": not dry_run,
@@ -254,6 +276,15 @@ def _start(
     appctx.output.emit(payload, renderer=_renderer if dry_run else lambda _: None)
     if not dry_run and not plan.steps:
         appctx.output.status(f"deep-research is already running at {plan.url}")
+
+
+def _no_docker() -> TTError:
+    return TTError(
+        "Docker did not answer, so tt can't tell whether deep-research is running.",
+        next_step="Check that `docker ps` works, then re-run.",
+        exit_code=ExitCode.TOOL_FAILED,
+        details={"tool": APP.id},
+    )
 
 
 def _pick_recipe(appctx, rows: list[dict], *, optional: bool, note: str | None = None) -> str | None:
@@ -282,7 +313,7 @@ def _pick_recipe(appctx, rows: list[dict], *, optional: bool, note: str | None =
 
 def _recipes_renderer(rows: list[dict], *, numbered: bool = False) -> Table:
     table = Table(title="deep-research recipes", show_header=True, header_style="bold")
-    columns = ("recipe", "serves", "about")
+    columns = ("recipe", "serves", "disk", "about")
     for column in ("#", *columns) if numbered else columns:
         table.add_column(column, overflow="fold")
     for i, row in enumerate(rows, start=1):
@@ -297,7 +328,7 @@ def _renderer(payload: dict) -> Group:
     table.add_column("value", overflow="fold")
     table.add_row("model", payload["model"])
     table.add_row("endpoint", payload["base_url"])
-    for key in ("serve", "recipe", "app"):
+    for key in ("serve", "recipe", "serves", "disk", "app"):
         if payload.get(key):
             table.add_row(key, payload[key])
     table.add_row("open", payload["url"])
@@ -316,7 +347,10 @@ def _status_renderer(payload: dict) -> Table:
     table = Table(title="tt deep-research", show_header=False)
     table.add_column("field", style="bold")
     table.add_column("value", overflow="fold")
-    table.add_row("app", f"running at {payload['url']}" if payload["running"] else "stopped")
+    app = "stopped" if payload["running"] is False else f"running at {payload['url']}"
+    if payload["running"] is None:
+        app = "unknown: Docker did not answer"
+    table.add_row("app", app)
     models = payload["recipe"] or "no recipe serving"
     if not payload["recipe"] and payload["bundles"]:
         models = f"part of a recipe: {', '.join(payload['bundles'])}"

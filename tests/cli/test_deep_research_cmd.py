@@ -57,8 +57,9 @@ def deep_research(monkeypatch, tmp_path, fake_docker, model_manager_bin):
     monkeypatch.setenv("FAKE_TTDR_RECIPES", str(recipes_json))
     installs: list[str] = []
 
-    def ensure(self, name, **_):
+    def ensure(self, name, *, offline=False):
         installs.append(name)
+        serve.offline = offline
         return exe
 
     # Not installed until tt installs it, which the registry records.
@@ -168,6 +169,7 @@ def test_deep_research_asks_once_and_warns_a_cold_start_is_slow(
     assert result.exit_code == 0, result.output
     assert len(asked) == 1
     assert "ttdr up --recipe recipe.toml" in asked[0] and "about 20 minutes" in asked[0]
+    assert "195 GB" in asked[0]
 
 
 @pytest.mark.fakes_only
@@ -223,7 +225,18 @@ def test_deep_research_asks_which_when_several_recipes_fit_what_is_running(
 
 
 @pytest.mark.fakes_only
-def test_deep_research_without_a_terminal_names_the_recipes_that_fit(runner, deep_research):
+def test_deep_research_without_a_terminal_refuses_without_yes(runner, deep_research, monkeypatch):
+    deep_research()
+    deep_research.answering = False
+    monkeypatch.setattr("tenstorrent.commands.deep_research._stdin_isatty", lambda: False)
+    result = runner.invoke(app, ["deep-research", "start"])
+    assert result.exit_code == ExitCode.USAGE
+    assert "Refusing to make changes without confirmation" in result.output.replace("\n", " ")
+    assert deep_research.calls() == []
+
+
+@pytest.mark.fakes_only
+def test_deep_research_yes_names_the_recipes_that_fit_instead_of_picking(runner, deep_research):
     deep_research(COHOST)
     deep_research.add_recipe("cohost-ornith-35b-variant")
     result = runner.invoke(app, ["deep-research", "start", "--yes"])
@@ -302,7 +315,8 @@ def test_deep_research_lists_its_recipes(runner, deep_research):
         "cohost-qwen38-27b-dflash", "cohost-inkling-2-mini", "cohost-ornith-35b",
         "cohost-qwen4-35b-regen", "inkling-2-mini-split", "ornith-35b", "web-search-tavily",
     ]
-    assert set(rows[0]) == {"recipe", "default", "serves", "about"}
+    assert set(rows[0]) == {"recipe", "default", "serves", "disk", "about"}
+    assert rows[0]["disk"] == "195 GB"
     assert deep_research.calls() == []
 
 
@@ -332,6 +346,8 @@ def test_deep_research_dry_run_shows_the_default_recipe(runner, deep_research):
     payload = json.loads(result.stdout)
     assert payload["recipe"] == "recipe.toml"
     assert payload["steps"][0][1:] == ["up", "--recipe", "recipe.toml"]
+    assert payload["serves"].startswith("one bundle on chips 0-3: Qwen3.8-27B")
+    assert payload["disk"] == "up to 195 GB on a first start"
     assert deep_research.installs == [] and deep_research.calls() == []
 
 
@@ -386,6 +402,56 @@ def test_deep_research_already_running_is_not_restarted(runner, deep_research):
     assert result.exit_code == 0, result.output
     assert deep_research.calls() == []
     assert "http://localhost:3000" in result.output
+
+
+@pytest.mark.fakes_only
+def test_deep_research_named_recipe_already_running_is_not_restarted(runner, deep_research):
+    deep_research(COHOST, app_running=True)
+    deep_research.started_with("recipes/cohost-ornith-35b.toml")
+    result = runner.invoke(app, ["deep-research", "start", "--recipe", "cohost-ornith-35b"])
+    assert result.exit_code == 0, result.output
+    assert deep_research.calls() == []
+    assert "already running" in result.output
+
+
+@pytest.mark.fakes_only
+def test_deep_research_start_json_reports_the_port_ttdr_up_chose(runner, deep_research, monkeypatch):
+    deep_research()
+    deep_research.answering = False
+
+    def up(self, plan, runner):  # port 3000 was taken, so `ttdr up` recorded 3002
+        (deep_research.home / "data").mkdir(parents=True)
+        (deep_research.home / "data" / "ports.json").write_text('{"ui": 3002}')
+
+    monkeypatch.setattr("tenstorrent.deep_research.DeepResearch.start", up)
+    result = runner.invoke(app, ["deep-research", "start", "--yes", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["url"] == "http://localhost:3002"
+
+
+@pytest.mark.fakes_only
+def test_deep_research_ctrl_c_while_serving_says_how_to_stop_the_models(
+    runner, deep_research, monkeypatch
+):
+    deep_research()
+    deep_research.answering = False
+
+    def interrupted(self, plan, runner):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("tenstorrent.deep_research.DeepResearch.start", interrupted)
+    result = runner.invoke(app, ["deep-research", "start", "--yes"])
+    assert result.exit_code == ExitCode.INTERRUPTED
+    assert "`tt deep-research stop` stops them" in result.output.replace("\n", " ")
+
+
+@pytest.mark.fakes_only
+def test_deep_research_installs_offline_when_asked(runner, deep_research):
+    deep_research()
+    deep_research.answering = False
+    result = runner.invoke(app, ["--offline", "deep-research", "start", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert deep_research.offline is True
 
 
 @pytest.mark.fakes_only
@@ -593,6 +659,34 @@ def test_status_shows_what_a_failed_start_left_serving(runner, deep_research):
     assert payload["recipe"] is None and payload["bundles"] == left
     human = runner.invoke(app, ["deep-research", "status"])
     assert "part of a recipe" in human.output and "no recipe serving" not in human.output
+
+
+@pytest.mark.fakes_only
+def test_status_and_stop_say_when_docker_does_not_answer(runner, deep_research, monkeypatch):
+    deep_research()
+    deep_research.installed()
+    monkeypatch.setattr(
+        "tenstorrent.deep_research.DeepResearch._running", lambda self, runner: None
+    )
+    status = runner.invoke(app, ["deep-research", "status", "--json"])
+    assert status.exit_code == 0, status.output
+    assert json.loads(status.stdout)["running"] is None
+    assert "Docker did not answer" in runner.invoke(app, ["deep-research", "status"]).output
+    stopped = runner.invoke(app, ["deep-research", "stop"])
+    assert stopped.exit_code == ExitCode.TOOL_FAILED
+    assert "Docker did not answer" in stopped.output.replace("\n", " ")
+    assert deep_research.calls() == []
+
+
+@pytest.mark.fakes_only
+def test_status_with_a_garbled_env_still_reports(runner, deep_research):
+    deep_research(COHOST, app_running=True)
+    deep_research.add_recipe("cohost-ornith-35b-variant")  # two fit, so status reads .env
+    deep_research.home.mkdir()
+    (deep_research.home / ".env").write_bytes(b"TTDR_RECIPE=\xff\xfe\n")
+    result = runner.invoke(app, ["deep-research", "status", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["running"] is True
 
 
 @pytest.mark.fakes_only
