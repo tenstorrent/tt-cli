@@ -22,7 +22,8 @@ Why use it:
 
 ## Before you start
 
-- A QuietBox with four free Blackhole chips.
+- A QuietBox with four free Blackhole chips, and up to 195 GB of free disk for the
+  default recipe's first start.
 - git and Docker with Compose. `tt` installs everything else.
 
 ## A typical journey
