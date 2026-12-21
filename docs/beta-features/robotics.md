@@ -69,7 +69,8 @@ Why use it:
 
    ```bash
    tt robotics status
-   tt robotics stop
+   tt robotics stop xvla-base-p150
+   tt robotics demo down
    ```
 
 ## Commands
