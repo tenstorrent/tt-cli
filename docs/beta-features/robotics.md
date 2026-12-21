@@ -57,8 +57,9 @@ Why use it:
    tt robotics dataset --help
    ```
 
-5. **See it all together.** Open the web UI, or start the reference app that runs
-   several models across the four chips.
+5. **See it all together.** Open the web UI, or start the reference app, which serves
+   several models on chips 0 to 2. Those chips must be free (serve the policy in step 2
+   with `--chips 3` to leave them), and its first start downloads about 98 GB.
 
    ```bash
    tt robotics ui
