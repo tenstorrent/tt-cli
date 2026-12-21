@@ -74,6 +74,37 @@ def test_mounts_under_a_group():
     assert "sample ran" in CliRunner().invoke(root, ["group", "sample"]).output
 
 
+class PassThrough(typer.core.TyperCommand):
+    """A command class that hands every token to the command unparsed."""
+
+    def parse_args(self, ctx, args):
+        ctx.args = list(args)
+        return []
+
+
+def passthrough_command(ctx: typer.Context) -> None:
+    typer.echo("got " + " ".join(ctx.args))
+
+
+def test_a_feature_mounts_with_its_command_class():
+    feature = F.Feature(
+        name="sample", command="sample", owner="tt-cli", state=F.FlagState.STABLE, target="99.0.0",
+        loader=f"{__name__}:passthrough_command", command_class=f"{__name__}:PassThrough",
+    )
+    result = CliRunner().invoke(_app(feature, Channel.STABLE), ["sample", "--help", "--", "x"])
+    assert result.exit_code == 0
+    assert "got --help -- x" in result.output
+
+
+def test_a_hidden_features_command_class_is_never_imported():
+    feature = F.Feature(
+        name="sample", command="sample", owner="tt-cli", state=F.FlagState.BETA, target="99.0.0",
+        loader=LOADER, command_class=MISSING,
+    )
+    _app(feature, Channel.STABLE)
+    assert "tenstorrent_missing_module" not in sys.modules
+
+
 def test_a_feature_without_a_loader_is_left_to_its_registry():
     root = _app(_feature(F.FlagState.STABLE, loader=None), Channel.STABLE)
     assert "sample" not in CliRunner().invoke(root, ["--help"]).output
@@ -102,10 +133,11 @@ def test_registry_entries_are_unique():
 
 def test_registry_loaders_resolve():
     for feature in F.FEATURES:
-        if feature.loader is None:
-            continue
-        module, _, attribute = feature.loader.partition(":")
-        assert hasattr(importlib.import_module(module), attribute), feature.name
+        for spec in (feature.loader, feature.command_class):
+            if spec is None:
+                continue
+            module, _, attribute = spec.partition(":")
+            assert hasattr(importlib.import_module(module), attribute), feature.name
 
 
 def _fresh_tt(*args: str, channel: Channel | None = None, tmp_path=None) -> str:

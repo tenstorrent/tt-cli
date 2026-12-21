@@ -87,6 +87,7 @@ This is not an exhaustive list. For the full list of commands and options in eac
 | `tt launch <client>` | Attach a chat UI or coding agent to the served model (`tt launch list` shows them) — see [Client launchers](/docs/client-launchers.md) |
 | `tt deep-research` | Beta channel: install and start tt-deep-research, an agent that serves its own models and writes cited reports (`start`, `stop`, `recipes`, `status`) — see [Deep research](/docs/deep-research.md) |
 | `tt secrets` | Experimental: keep API keys and service credentials in a local OpenBao that tt runs, initialises and unseals (`init`, `status`, `put`/`get`/`rm`/`ls`; `identity create NAME --prefix P` issues a token limited to one prefix) — see [Secrets](/docs/secrets.md) |
+| `tt robotics <command>` | **Beta channel only** (`tt self update --channel beta` to join). Serve robot policies, check and benchmark them, train, simulate, and run the reference app with [TT-Robotics](https://github.com/jashansinghTT/tacit/blob/v2.1.0b3/docs/robotics/GUIDE.md), installed on first use (about 3 GB on disk; `tt self remove-tool tt-robotics` frees it); every argument goes to its `tt-robotics` command (`tt robotics --help` lists them). To change a command or add a robot policy, see its [contribution guide](https://github.com/jashansinghTT/tacit/blob/v2.1.0b3/CONTRIBUTING.md) |
 
 For a comprehensive view on packaging, publishing and pulling down community models [read more here](/docs/community-models.md)
 

@@ -46,6 +46,9 @@ class Feature:
     target: str  # release the feature is meant to graduate in
     loader: str | None = None  # "module:attribute" for the command function or Typer app
     panel: str | None = None
+    # "module:attribute" for the click command class a command function needs, such as
+    # a pass-through that parses nothing itself. Imported only when the feature mounts.
+    command_class: str | None = None
 
     @property
     def parent(self) -> str:
@@ -77,6 +80,18 @@ FEATURES: tuple[Feature, ...] = (
         panel="Workloads",
         # Its models are also rows of `tt model list`, which `tt serve` and the other
         # `tt model` commands take by name: modelhub/toolmodels.py checks enabled().
+    ),
+    Feature(
+        name="robotics",
+        command="robotics",
+        owner="jashansinghTT",
+        state=FlagState.BETA,
+        target="1.4.0",
+        loader="tenstorrent.commands.robotics:robotics",
+        panel="Workloads",
+        # Everything after `robotics`, --help included, is TT-Robotics' own: Verbatim
+        # hands every token to it unparsed.
+        command_class="tenstorrent.commands.robotics:Verbatim",
     ),
 )
 
@@ -121,9 +136,14 @@ def mount(
         if feature.loader is None or not is_visible(feature, channel):
             continue
         parent = groups[feature.parent]
-        module, _, attribute = feature.loader.partition(":")
-        target = getattr(importlib.import_module(module), attribute)
+        target = _load(feature.loader)
         if isinstance(target, typer.Typer):
             parent.add_typer(target, name=feature.leaf, rich_help_panel=feature.panel)
         else:
-            parent.command(feature.leaf, rich_help_panel=feature.panel)(target)
+            cls = _load(feature.command_class) if feature.command_class else None
+            parent.command(feature.leaf, cls=cls, rich_help_panel=feature.panel)(target)
+
+
+def _load(spec: str):
+    module, _, attribute = spec.partition(":")
+    return getattr(importlib.import_module(module), attribute)

@@ -41,6 +41,20 @@ def test_a_box_with_no_chips_is_an_answer_too(runner):
     assert doc["present"] == [] and doc["problem"] == "no_chips"
 
 
+def test_chips_excludes_chips_held_by_a_bare_metal_thin_bundle(
+    runner, bio_chips, thin_bundle, fake_bin, monkeypatch
+):
+    bio_chips(4)
+    thin_bundle.serve()
+    monkeypatch.setattr(
+        "tenstorrent.tools.adapter.shutil.which",
+        lambda name: str(fake_bin / "docker") if name == "docker" else None,
+    )
+    doc = answer(runner.invoke(app, ["host", "chips"]))
+    assert doc["present"] == [0, 1, 2, 3]
+    assert doc["free"] == [2, 3]
+
+
 # -- tool -----------------------------------------------------------------------------
 def test_tool_says_where_an_installed_tool_is(runner, tmp_path, monkeypatch):
     tt_bio = tmp_path / "tt-bio"

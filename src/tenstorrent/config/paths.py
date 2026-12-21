@@ -36,6 +36,14 @@ class Paths:
         """UV_TOOL_BIN_DIR — where uv symlinks tool entry points."""
         return self.data_dir / "bin"
 
+    def tool_uv_cache(self, name: str) -> Path:
+        """UV_CACHE_DIR for uv tool `name`: tt's own cache, one per tool. uv hardlinks
+        a venv's files from its cache, so deleting the venv alone frees almost nothing;
+        removing the tool's own cache with it frees all of it (`tt self remove-tool`).
+        Beside tools_dir, so on the venv's filesystem: across filesystems uv copies
+        instead, and the tool takes its space twice."""
+        return self.data_dir / "uv-cache" / name
+
     @property
     def state_file(self) -> Path:
         return self.data_dir / "installed.toml"

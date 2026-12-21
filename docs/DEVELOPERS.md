@@ -51,8 +51,22 @@ distro-specific installer schema (.ttis) for the same release. Note that tt-inst
 
 Tools delegated to by tt-cli (tt-smi, tt-flash, tt-model) are pinned into isolated
 per-tool venvs under `~/.local/share/tenstorrent/` so they can never conflict with each
-other or with your Python environment. With `--offline`, tool pins converge from local
-caches and the system stack is skipped (tt-installer inherently needs the network).
+other or with your Python environment. Each uv tool is installed from a uv cache of its
+own there (`uv-cache/<tool>`), not from uv's shared one: uv hardlinks a venv's files from
+its cache, so the venv alone holds almost none of the tool's space. With `--offline`, tool
+pins converge from local caches and the system stack is skipped (tt-installer inherently
+needs the network).
+A new pin never replaces a tool's venv while a process runs from it (the TT-Robotics
+web app, a training run): `tt update` reports that tool as not updated, and `tt robotics`
+keeps running the installed TT-Robotics until it stops. Nor does a new pin that fails to
+install (a build that fails, a network that drops, Ctrl-C): the installed version is set
+aside while uv installs and put back if the install does not finish, so `tt update`
+reports the tool as not updated, `tt robotics` runs the installed TT-Robotics with a
+warning, and tt's record keeps naming the version that is there. `tt self remove-tool NAME`
+removes a uv tool tt installed, its venv and its uv cache, unless it is running, and
+says how much space that frees (about 3 GB for TT-Robotics). tt installs it again,
+downloading it, when a command needs it. A tool an older tt installed from uv's shared
+cache frees only what that cache does not also hold; tt says how much stays there.
 
 ## Keeping tt up to date
 
@@ -200,6 +214,7 @@ weights alone do not make a model servable.
 | `TT_SERVE_READY_TIMEOUT` | How long `tt serve` waits for a catalog model's server to answer, in seconds (default 3600). A cold boot compiles kernels and can take most of an hour |
 | `SERVICE_PORT` | Default host port for `tt serve` on the tt-inference-server path when `--port` is not given (tt's own default is 20000) |
 | `TT_TOOL_BIN_CLAUDE` / `TT_AGENT_MARKETPLACE` | How `tt agent` finds Claude Code, and where it registers the plugin marketplace from (GitHub `owner/repo`, git URL, or a local checkout path; default `tenstorrent/skills`, also `tt config set agent.marketplace_source …`) |
+| `TT_OFFLINE` | `1` is `--offline` for every tt command; `tt --offline robotics …` sets it (and `HF_HUB_OFFLINE`) for TT-Robotics, so the tt commands it runs stay offline too |
 | `TT_NO_UPDATE_CHECK` | Skip the daily "newer tt available?" lookup for this run (`tt config set update.check false` to turn it off for good) |
 | `TT_UPDATE_CHECK_URL` | Where that lookup reads PyPI-shaped project JSON from (URL or local file; default `https://pypi.org/pypi/tenstorrent/json`) |
 | `HF_TOKEN` | Hugging Face token handed to tt-inference-server, which requires one for every containerized serve. Falls back to the token `hf auth login` stores; `tt serve` refuses up front when neither exists |

@@ -1,0 +1,6 @@
+   Updating https://github.com/example/tacit (0123456789abcdef0123456789abcdef01234567)
+error: Failed to download and build `tt-robotics @ git+https://github.com/example/tacit@0123456789abcdef0123456789abcdef01234567`
+  cause: Git operation failed
+  cause: failed to clone into: cache/git-v2/db/f76ddf909a71f15e
+  cause: failed to fetch commit `0123456789abcdef0123456789abcdef01234567`
+  cause: Remote Git fetches are not allowed because network connectivity is disabled (i.e., with `--offline`)

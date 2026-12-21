@@ -85,6 +85,21 @@ def test_error_panel_shows_the_log_path_when_details_carry_one(capsys):
     assert "tt-installer.log" in err
 
 
+def test_error_panel_names_the_log_once_when_the_next_step_already_does(capsys):
+    """A streamed tool's failure points at its log as the next step; the panel said
+    "Full output: …" a second time under it (#177)."""
+    out = OutputManager()
+    out.emit_error(
+        TTError(
+            "uv (installing tt-model) exited with status 1.",
+            next_step="Full output: /tmp/logs/uv.log",
+            exit_code=ExitCode.TOOL_FAILED,
+            details={"log_path": "/tmp/logs/uv.log"},
+        )
+    )
+    assert capsys.readouterr().err.count("Full output") == 1
+
+
 def test_error_panel_omits_the_log_line_when_there_is_no_log(capsys):
     out = OutputManager()
     out.emit_error(TTError("something broke"))
