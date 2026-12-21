@@ -74,10 +74,9 @@ package = "tt-model"
 # a plain pinned version once it publishes: drop `repo`, set golden_version.
 repo = "https://github.com/tenstorrent/tt-model-manager"
 # Upstream publishes no tags yet, so the pin is a commit. Bumping it reinstalls
-# via registry.ensure() (recorded state != golden pin). Temporarily the head of
-# tenstorrent/tt-model-manager#231 (v6 deps.card / pipeline_tag); move to its
-# main merge commit once it lands.
-golden_version = "142e06baae4365109f8c92ccf23f7422cdca016f"
+# via registry.ensure() (recorded state != golden pin). tenstorrent/tt-model-manager
+# main at #231 (v6 deps.card / pipeline_tag).
+golden_version = "eaefdf7ade92a9e50b205c4756e117a37b7ce261"
 python = "3.10"
 health = ["--version"]
 
