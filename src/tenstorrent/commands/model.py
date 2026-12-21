@@ -1970,8 +1970,10 @@ def model_login(
     """Log in to the Hugging Face Hub for gated or private bundles and weights.
 
     With tt's secrets store set up (`tt secrets init`), the token is checked with the
-    Hub and kept there, encrypted, where every tt pull and serve finds it. Without
-    one, it goes to Hugging Face's own token store, so `hf auth login` and tt agree.
+    Hub and kept there, encrypted, where every tt pull and serve finds it. If the store
+    can't keep it (stopped, sealed, unreachable or refusing writes), the token goes to
+    Hugging Face's own login file instead, as it does without a store, and tt uses that
+    file until a later login reaches tt secrets or `tt model logout` removes it.
     """
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
@@ -1989,12 +1991,29 @@ def model_login(
             exit_code=ExitCode.OFFLINE,
         )
     if hub.hf_secrets_manager(appctx.config) is not None:
-        account = hub.store_hf_token(appctx.config, token if token is not None else _read_hf_token(appctx))
+        login = hub.login_hf_token(
+            appctx.config, token if token is not None else _read_hf_token(appctx)
+        )
+        if login.stored_in == "tt-secrets":
+            where = f"The token is in tt secrets ({hub.HF_TOKEN_SECRET})."
+            if login.removed_file:
+                where += f" Removed the login file tt wrote earlier: {login.removed_file}"
+        else:
+            where = (
+                f"tt secrets couldn't keep it ({login.store_error or 'unknown error'}), "
+                f"so the token is in Hugging Face's own login file instead: {login.file}"
+            )
         appctx.output.emit(
-            {"stored_in": "tt-secrets", "key": hub.HF_TOKEN_SECRET, "account": account},
+            {
+                "stored_in": login.stored_in,
+                "key": hub.HF_TOKEN_SECRET,
+                "account": login.account,
+                "file": str(login.file) if login.file else None,
+                "store_error": login.store_error,
+                "removed_file": str(login.removed_file) if login.removed_file else None,
+            },
             renderer=lambda d: Text(
-                f"Logged in to Hugging Face{' as ' + d['account'] if d['account'] else ''}. "
-                f"The token is in tt secrets ({d['key']})."
+                f"Logged in to Hugging Face{' as ' + d['account'] if d['account'] else ''}. {where}"
             ),
         )
         return
@@ -2037,19 +2056,44 @@ def model_logout(
     verbose: VerboseFlag = False,
     no_color: NoColorFlag = False,
 ) -> None:
-    """Remove the Hugging Face token `tt model login` kept in tt's secrets store."""
+    """Remove the Hugging Face token `tt model login` kept: the one in tt secrets, and
+    the login file it wrote when tt secrets couldn't keep the token."""
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
-    removed = hub.remove_hf_token(appctx.config)
+    out = hub.logout_hf_token(appctx.config)
+
+    def render(d) -> Text:
+        said = []
+        if d["removed_secret"]:
+            said.append(f"Removed the Hugging Face token from tt secrets ({d['key']}).")
+        if d["removed_file"]:
+            said.append(f"Removed the Hugging Face login file tt wrote: {d['removed_file']}")
+        if d["store_error"]:
+            said.append(
+                f"tt secrets couldn't be checked ({d['store_error']}): run `tt model logout` "
+                "again once it works, in case it still holds a token."
+            )
+        if not d["removed"]:
+            said.append("tt secrets holds no Hugging Face token.")
+            if d["other_file"]:
+                said.append(
+                    f"Hugging Face's own login file still holds one: {d['other_file']} "
+                    "tt didn't write it and leaves it alone; delete it to log out there too."
+                )
+        return Text(" ".join(said))
+
     appctx.output.emit(
-        {"removed": removed, "key": hub.HF_TOKEN_SECRET},
-        renderer=lambda d: Text(
-            f"Removed the Hugging Face token from tt secrets ({d['key']})."
-            if d["removed"]
-            else "tt secrets holds no Hugging Face token. A token in Hugging Face's own "
-            "store is removed with `hf auth logout`."
-        ),
+        {
+            "removed": out.removed_secret or out.removed_file is not None,
+            "key": hub.HF_TOKEN_SECRET,
+            "removed_secret": out.removed_secret,
+            "removed_file": str(out.removed_file) if out.removed_file else None,
+            "store_error": out.store_error,
+            "other_file": str(out.other_file) if out.other_file else None,
+        },
+        renderer=render,
     )
+
 
 def _catalog_listing(appctx, name: str, *, listed: bool, yes: bool) -> None:
     verb = "publish" if listed else "unpublish"

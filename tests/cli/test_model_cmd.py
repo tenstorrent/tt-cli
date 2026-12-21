@@ -2429,13 +2429,29 @@ class _Store:
     def __init__(self):
         self.values = {}
 
+    down = False
+
+    def get(self, path):
+        if self.down:
+            raise RuntimeError("down")
+        return self.values.get(path)
+
     def put(self, path, value):
+        if self.down:
+            from tenstorrent.errors import TTError
+
+            raise TTError("OpenBao is sealed.", why="The unseal key was refused.",
+                          reason="secrets.unseal_failed")
         self.values[path] = value
 
     def exists(self, path):
+        if self.down:
+            raise RuntimeError("down")
         return path in self.values
 
     def delete(self, path):
+        if self.down:
+            raise RuntimeError("down")
         self.values.pop(path, None)
 
 
@@ -2468,6 +2484,59 @@ def test_model_login_with_a_token_flag_uses_the_store_too(runner, fake_model_man
     assert not fake_model_manager.exists()
 
 
+@pytest.mark.fakes_only
+def test_model_login_falls_back_to_the_hf_file_when_tt_secrets_fails(
+    runner, fake_model_manager, secrets_store, isolated_dirs, monkeypatch, tmp_path
+):
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HF_TOKEN_PATH", raising=False)
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    secrets_store.down = True
+    result = runner.invoke(app, ["model", "login", "--token", "hf_abc"])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "hf" / "token").read_text() == "hf_abc"
+    assert "Hugging Face's own login" in " ".join(result.output.split())
+    assert secrets_store.values == {}
+
+
+@pytest.mark.fakes_only
+def test_model_login_fallback_says_why_and_names_the_file(
+    runner, fake_model_manager, secrets_store, isolated_dirs, monkeypatch, tmp_path
+):
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.setenv("HF_TOKEN_PATH", str(tmp_path / "custom" / "tok"))
+    secrets_store.down = True
+    result = runner.invoke(app, ["model", "login", "--token", "hf_abc"])
+    assert result.exit_code == 0, result.output
+    said = "".join(result.output.split())  # Rich wraps long lines, even inside the path
+    assert "OpenBaoissealed.Theunsealkeywasrefused." in said
+    assert "".join(str(tmp_path / "custom" / "tok").split()) in said
+    assert "hf_abc" not in result.output
+
+
+@pytest.mark.fakes_only
+def test_after_a_fallback_login_an_older_token_in_tt_secrets_no_longer_wins(
+    runner, fake_model_manager, secrets_store, isolated_dirs, monkeypatch
+):
+    from tenstorrent.config.paths import get_paths
+    from tenstorrent.config.store import ConfigStore
+    from tenstorrent.modelhub import hub
+
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HF_TOKEN_PATH", raising=False)
+    secrets_store.values["huggingface/token"] = "hf_old"
+    secrets_store.down = True
+    result = runner.invoke(app, ["model", "login", "--token", "hf_new"])
+    assert result.exit_code == 0, result.output
+    secrets_store.down = False  # `tt secrets init` brought the store back
+    assert hub.hf_token(ConfigStore(get_paths())) == ("hf_new", "hf-login")
+
+    again = runner.invoke(app, ["model", "login", "--token", "hf_newer"])
+    assert again.exit_code == 0, again.output
+    assert "Removed the login file tt wrote earlier" in " ".join(again.output.split())
+    assert hub.hf_token(ConfigStore(get_paths())) == ("hf_newer", "tt-secrets")
+
+
 def test_model_logout_removes_the_stored_token(runner, secrets_store):
     secrets_store.values["huggingface/token"] = "hf_abc"
     result = runner.invoke(app, ["model", "logout"])
@@ -2475,6 +2544,55 @@ def test_model_logout_removes_the_stored_token(runner, secrets_store):
     assert secrets_store.values == {} and "Removed" in result.output
     again = runner.invoke(app, ["model", "logout", "--json"])
     assert again.exit_code == 0 and json.loads(again.output)["removed"] is False
+
+
+@pytest.mark.fakes_only
+def test_model_logout_removes_the_file_a_fallback_login_wrote(
+    runner, fake_model_manager, secrets_store, isolated_dirs, monkeypatch
+):
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HF_TOKEN_PATH", raising=False)
+    secrets_store.values["huggingface/token"] = "hf_old"
+    secrets_store.down = True
+    assert runner.invoke(app, ["model", "login", "--token", "hf_new"]).exit_code == 0
+    token_file = isolated_dirs / "hf" / "token"
+    assert token_file.exists()
+    secrets_store.down = False
+    result = runner.invoke(app, ["model", "logout", "--json"])
+    assert result.exit_code == 0, result.output
+    out = json.loads(result.output)
+    assert out["removed"] and out["removed_secret"] and out["removed_file"] == str(token_file)
+    assert not token_file.exists() and secrets_store.values == {}
+
+
+@pytest.mark.fakes_only
+def test_model_logout_works_while_tt_secrets_is_down(
+    runner, fake_model_manager, secrets_store, isolated_dirs, monkeypatch
+):
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HF_TOKEN_PATH", raising=False)
+    secrets_store.down = True
+    assert runner.invoke(app, ["model", "login", "--token", "hf_new"]).exit_code == 0
+    result = runner.invoke(app, ["model", "logout"])
+    assert result.exit_code == 0, result.output
+    said = " ".join(result.output.split())
+    assert "Removed the Hugging Face login file tt wrote" in said
+    assert "run `tt model logout` again once it works" in said
+    assert not (isolated_dirs / "hf" / "token").exists()
+
+
+def test_model_logout_names_a_login_file_it_leaves_alone(
+    runner, secrets_store, isolated_dirs, monkeypatch
+):
+    monkeypatch.delenv("HF_TOKEN_PATH", raising=False)
+    token_file = isolated_dirs / "hf" / "token"
+    token_file.parent.mkdir(parents=True, exist_ok=True)
+    token_file.write_text("hf_theirs")
+    result = runner.invoke(app, ["model", "logout"])
+    assert result.exit_code == 0, result.output
+    assert "".join(str(token_file).split()) in "".join(result.output.split())
+    assert "hf auth logout" not in result.output
+    assert token_file.read_text() == "hf_theirs"
 
 # Stands in for a token left in the file. Deliberately not token-shaped, so secret
 # scanners do not mistake the fixture for a credential.

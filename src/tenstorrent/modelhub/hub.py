@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import configparser
 import contextlib
+import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
@@ -124,10 +126,35 @@ def hf_whoami(token: str) -> str:
     return str((info or {}).get("name") or "")
 
 
-def store_hf_token(config: ConfigStore, token: str) -> str:
-    """Check the token with the Hub and keep it in tt's secrets store, where every
-    tt pull and serve finds it (hf_token). Returns the Hub account name. Needs a
-    store tt holds the keys for (hf_secrets_manager); TTError otherwise."""
+@dataclass(frozen=True)
+class HfLogin:
+    """What `tt model login` did with a token: the Hub account it belongs to, where it
+    was kept ("tt-secrets" or "hf-login", hf_token's source names), the login file it
+    was written to (hf-login only), and why tt secrets couldn't keep it, when it was
+    there and failed."""
+
+    account: str
+    stored_in: str
+    file: Path | None = None
+    store_error: str | None = None
+    removed_file: Path | None = None  # tt's earlier fallback file, once tt secrets kept it
+
+
+def _store_error(exc: BaseException) -> str:
+    """One line on why tt secrets failed, for the user. A TTError's own words; for
+    anything else only its type, since its text is not ours to vouch for."""
+    if isinstance(exc, TTError):
+        return " ".join(str(part).strip() for part in (exc.what, exc.why) if part)
+    return type(exc).__name__
+
+
+def login_hf_token(config: ConfigStore, token: str) -> HfLogin:
+    """Check the token with the Hub and keep it: in tt's secrets store when that works,
+    else in Hugging Face's own login file, as `hf auth login` would.
+
+    The fallback covers a store that isn't set up and one that is down, sealed,
+    unreachable or refusing writes, so a broken store never leaves a valid token
+    unusable. A token the Hub refuses is not kept anywhere."""
     token = token.strip()
     if not token:
         raise TTError(
@@ -136,35 +163,176 @@ def store_hf_token(config: ConfigStore, token: str) -> str:
             exit_code=ExitCode.USAGE,
             reason="model.login.token_empty",
         )
-    manager = hf_secrets_manager(config)
-    if manager is None:
-        raise TTError(
-            "tt's secrets store isn't set up, so tt has nowhere safe to keep the token.",
-            next_step="Run `tt secrets init` first, or log in with `hf auth login`, which "
-            "keeps the token in a plain file.",
-            exit_code=ExitCode.CONFIG,
-            reason="model.login.no_store",
-        )
     name = hf_whoami(token)
-    manager.put(HF_TOKEN_SECRET, token)
-    return name
-
-
-def remove_hf_token(config: ConfigStore) -> bool:
-    """Delete the token `tt model login` kept in tt's secrets store. False when there
-    was none. A token in Hugging Face's own file is `hf auth logout`'s to remove."""
+    store_error = None
     manager = hf_secrets_manager(config)
-    if manager is None or not manager.exists(HF_TOKEN_SECRET):
-        return False
-    manager.delete(HF_TOKEN_SECRET)
-    return True
+    if manager is not None:
+        try:
+            manager.put(HF_TOKEN_SECRET, token)
+        except Exception as exc:  # noqa: BLE001 - any store trouble: keep it where HF would
+            store_error = _store_error(exc)
+        else:
+            return HfLogin(name, "tt-secrets", removed_file=_forget_fallback_file(config))
+    path = _write_hf_login_file(config, token)
+    _remember_fallback_file(config, path)
+    return HfLogin(name, "hf-login", file=path, store_error=store_error)
+
+
+# tt notes the login file its fallback wrote, so that this login, the newest, wins
+# over an older token still in tt secrets once the store answers again, and so that
+# `tt model logout` and the next login that reaches tt secrets can remove the file.
+# The note holds the file's path and stat, never the token: a file someone rewrote
+# since (`hf auth login`) no longer matches and is left alone.
+def _fallback_note(config: ConfigStore | None) -> Path | None:
+    paths = getattr(config, "paths", None)
+    return None if paths is None else Path(paths.data_dir) / "hf-login-fallback.json"
+
+
+def _remember_fallback_file(config: ConfigStore, path: Path) -> None:
+    note = _fallback_note(config)
+    if note is None:
+        return
+    try:
+        st = path.stat()
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text(json.dumps(
+            {"path": str(path.absolute()), "mtime_ns": st.st_mtime_ns, "ino": st.st_ino}
+        ))
+    except OSError:  # the token is kept and usable; only the precedence note is lost
+        pass
+
+
+def fallback_login_file(config: ConfigStore | None) -> Path | None:
+    """The login file `tt model login` wrote when tt secrets failed, while it still
+    holds what tt wrote there, else None."""
+    note = _fallback_note(config)
+    if note is None:
+        return None
+    try:
+        record = json.loads(note.read_text())
+        path = Path(record["path"])
+        st = path.stat()
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if (st.st_mtime_ns, st.st_ino) != (record.get("mtime_ns"), record.get("ino")):
+        return None
+    return path
+
+
+def _forget_fallback_file(config: ConfigStore | None) -> Path | None:
+    """Remove tt's fallback login file, if it is still tt's, and the note. Returns the
+    file removed, or None. A file that won't go keeps its note."""
+    path = fallback_login_file(config)
+    removed = None
+    if path is not None:
+        try:
+            path.unlink()
+            removed = path
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return None
+    note = _fallback_note(config)
+    if note is not None:
+        with contextlib.suppress(OSError):
+            note.unlink()
+    return removed
+
+
+def _write_hf_login_file(config: ConfigStore, token: str) -> Path:
+    """Write the token where hf_token's "hf-login" source reads it (HF_TOKEN_PATH, else
+    <hf_home>/token), owner-only, replacing the file in one step. Returns the path.
+
+    The temporary file gets a fresh random name, created 0600 with O_EXCL (mkstemp),
+    so nothing left over or planted next to the token can widen its mode or redirect
+    the write. A file that can't be written is a TTError, with no temporary file left."""
+    import tempfile
+
+    configured = os.environ.get("HF_TOKEN_PATH", "").strip()
+    path = Path(configured).expanduser() if configured else hf_home_dir(config) / "token"
+    tmp = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+        with os.fdopen(fd, "w") as f:
+            f.write(token)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError as exc:
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+        raise TTError(
+            f"Could not write the Hugging Face login file {path}.",
+            why=exc.strerror or type(exc).__name__,
+            next_step="Check `tt secrets status`, or set HF_TOKEN_PATH to a writable file.",
+            exit_code=ExitCode.ERROR,
+            reason="model.login.not_kept",
+        ) from None
+    return path
+
+
+@dataclass(frozen=True)
+class HfLogout:
+    """What `tt model logout` removed: the token in tt secrets, the login file tt's
+    fallback wrote, why tt secrets couldn't be checked (when tt removed the file but
+    the store failed), and a Hugging Face login file tt didn't write and left alone."""
+
+    removed_secret: bool
+    removed_file: Path | None = None
+    store_error: str | None = None
+    other_file: Path | None = None
+
+
+def logout_hf_token(config: ConfigStore) -> HfLogout:
+    """Remove every Hugging Face token `tt model login` kept: the one in tt secrets and
+    the login file it wrote when tt secrets failed. A store that fails is a TTError
+    unless the file was removed, so a logout while the store is down still works."""
+    removed_file = _forget_fallback_file(config)
+    removed_secret = False
+    store_error = None
+    manager = hf_secrets_manager(config)
+    if manager is not None:
+        try:
+            if manager.exists(HF_TOKEN_SECRET):
+                manager.delete(HF_TOKEN_SECRET)
+                removed_secret = True
+        except Exception as exc:  # noqa: BLE001 - reported, unless nothing was removed
+            if removed_file is None:
+                raise
+            store_error = _store_error(exc)
+    other_file = None
+    if not removed_secret and removed_file is None:
+        other_file = _hf_login_file(config)
+    return HfLogout(removed_secret, removed_file, store_error, other_file)
+
+
+def _hf_login_file(config: ConfigStore | None) -> Path | None:
+    """The Hugging Face login file hf_token would read ("hf-login"), when one holds a
+    token."""
+    candidates = []
+    token_path = os.environ.get("HF_TOKEN_PATH", "").strip()
+    if token_path:
+        candidates.append(Path(token_path).expanduser())
+    if config is not None:
+        candidates.append(hf_home_dir(config) / "token")
+    for path in candidates:
+        try:
+            if path.read_text().strip():
+                return path
+        except OSError:
+            continue
+    return None
 
 
 def hf_token(config: ConfigStore | None) -> tuple[str, str] | None:
     """(token, source) for the Hugging Face token a serving tool should inherit,
-    or None. Sources, first wins: the shell's HF_TOKEN ("env"), then tt's secrets
-    store, where `tt model login` keeps it ("tt-secrets", HF_TOKEN_SECRET), then
-    the login store written by `hf auth login` / `huggingface-cli login`
+    or None. Sources, first wins: the shell's HF_TOKEN ("env"), then the login file
+    `tt model login` wrote when tt secrets failed (fallback_login_file, "hf-login"):
+    that login is newer than anything left in the store. Then tt's secrets store,
+    where `tt model login` keeps it ("tt-secrets", HF_TOKEN_SECRET), then the login
+    store written by `hf auth login` / `huggingface-cli login`
     ("hf-login": HF_TOKEN_PATH, else <hf_home>/token). The value itself is never
     printed.
 
@@ -175,22 +343,19 @@ def hf_token(config: ConfigStore | None) -> tuple[str, str] | None:
     env_token = os.environ.get("HF_TOKEN", "").strip()
     if env_token:
         return env_token, "env"
+    fallback = fallback_login_file(config)  # a newer login than anything in tt secrets
+    if fallback is not None:
+        with contextlib.suppress(OSError):
+            stored = fallback.read_text().strip()
+            if stored:
+                return stored, "hf-login"
     secret = stored_hf_token(config)
     if secret:
         return secret, "tt-secrets"
-    candidates = []
-    token_path = os.environ.get("HF_TOKEN_PATH", "").strip()
-    if token_path:
-        candidates.append(Path(token_path).expanduser())
-    if config is not None:
-        candidates.append(hf_home_dir(config) / "token")
-    for path in candidates:
-        try:
-            stored = path.read_text().strip()
-        except OSError:
-            continue
-        if stored:
-            return stored, "hf-login"
+    path = _hf_login_file(config)
+    if path is not None:
+        with contextlib.suppress(OSError):
+            return path.read_text().strip(), "hf-login"
     return None
 
 
