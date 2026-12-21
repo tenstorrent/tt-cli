@@ -371,7 +371,7 @@ class Ui:
                 parts.append(f"[accent.bold]{GLYPH_ACTIVE} {p['title']}[/accent.bold]")
             elif status == "failed":
                 parts.append(f"[error]{GLYPH_FAIL} {p['title']}[/error]")
-            elif status == "skipped":
+            elif status in ("skipped", "interrupted"):
                 parts.append(f"[muted]{GLYPH_SKIP} {p['title']}[/muted]")
             else:
                 parts.append(f"[dim]{GLYPH_PENDING} {p['title']}[/dim]")
@@ -426,6 +426,10 @@ class Ui:
         self._in_phase = True
         try:
             yield handle
+        except KeyboardInterrupt:
+            # Ctrl-C is the user's way out, not a failure of the phase.
+            entry["status"] = "interrupted"
+            raise
         except BaseException:
             entry["status"] = "failed"
             handle.failed = True
@@ -436,14 +440,13 @@ class Ui:
             self._in_phase = False
             self.timings.add_phase(title, handle.elapsed, entry["status"])
             if self.live:
-                glyph = (
-                    f"[error]{GLYPH_FAIL}[/error]"
-                    if entry["status"] == "failed"
-                    else f"[success]{GLYPH_DONE}[/success]"
-                )
+                glyph, note = {
+                    "failed": (f"[error]{GLYPH_FAIL}[/error]", ""),
+                    "interrupted": (f"[muted]{GLYPH_SKIP}[/muted]", "  [muted]interrupted[/muted]"),
+                }.get(entry["status"], (f"[success]{GLYPH_DONE}[/success]", ""))
                 self.out.status_console.print(
                     f"{glyph} [muted]Phase {index}/{handle.total} ·[/muted] "
-                    f"[bold accent]{title}[/bold accent]  "
+                    f"[bold accent]{title}[/bold accent]{note}  "
                     f"[muted]{fmt_duration(handle.elapsed)}[/muted]"
                 )
 

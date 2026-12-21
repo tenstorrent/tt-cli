@@ -77,6 +77,21 @@ def test_an_interrupted_wait_is_marked_stopped_not_failed(make_output):
     assert "interrupted" in rendered(output)
 
 
+def test_an_aside_leaves_the_running_step_running(make_output):
+    """A note about the active step (a boot gone quiet) must not settle it:
+    note() would print it as done."""
+    output = make_output()
+    with Checklist(output) as view:
+        view.begin("opening the Tenstorrent device")
+        view.aside("no new output for 3m 0s")
+        assert view._active is not None and view._active.label == "opening the Tenstorrent device"
+        view.fail()
+    text = rendered(output)
+    assert "○ no new output for 3m 0s" in text
+    assert "✓ opening the Tenstorrent device" not in text
+    assert "✗ opening the Tenstorrent device" in text
+
+
 def test_a_placeholder_row_leaves_no_tick_for_work_that_never_happened(make_output):
     """"waiting for the model server" only exists to keep the spinner honest
     until something reports; a ✓ for it would claim a step that never ran."""

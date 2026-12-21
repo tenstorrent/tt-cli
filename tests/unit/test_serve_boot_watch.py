@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -25,6 +26,7 @@ from tenstorrent.errors import ExitCode, TTError
 from tenstorrent.output import OutputManager
 from tenstorrent.backends.serving.progress import Checklist, PhaseTracker, phases_for
 from tenstorrent.tools.runner import Runner
+from tenstorrent.ui.theme import THEME
 
 CONTAINER_LOG = """\
 INFO [__init__.py:212] Platform plugin tt is activated
@@ -70,6 +72,12 @@ FAKE_DOCKER_LOGS = textwrap.dedent(
     sys.stdout.flush()
     pathlib.Path(sys.argv[3]).touch()
     time.sleep(float(sys.argv[2]))
+    code = int(sys.argv[4])
+    if code < 0:  # die of that signal, as a docker CLI that does not handle it does
+        import os, signal
+        signal.signal(-code, signal.SIG_DFL)
+        os.kill(os.getpid(), -code)
+    sys.exit(code)
     '''
 )
 
@@ -96,7 +104,7 @@ def harness(tmp_path):
 
     def run(*, container_body=None, rc=0, probe_answers=(False, False, True), linger=0.0,
             logs_linger=0.0, prepare=None, output=None, monkeypatch=None,
-            capture=None):
+            capture=None, logs_exit=0):
         if container_body is not None:
             body.write_text(container_body)
         # A real endpoint answers after the boot, never before it; a probe that
@@ -125,7 +133,7 @@ def harness(tmp_path):
             if argv[:2] == ["docker", "logs"]:
                 followed.append(True)
                 argv = [sys.executable, str(logs_script), str(body), str(logs_linger),
-                        str(replayed)]
+                        str(replayed), str(logs_exit)]
             return subprocess.Popen(argv, **kwargs)
 
         runner = Runner(popen=popen, spawn=capture or _running_on(20000))
@@ -1001,3 +1009,384 @@ def test_liveness_does_not_stand_in_for_v1_models_outside_media(media_server, mo
     """An LLM server must answer /v1/models; a liveness route alone is not ready."""
     port, _ = media_server
     assert not _answering_media(port, monkeypatch, media=False)
+
+
+# -- Ctrl-C during the boot (tt-cli#178) --------------------------------------------------
+def _inspected(*, running=True, devices="2", port=20000):
+    """A docker whose container runs, publishes `port` and holds `devices`."""
+    published = _running_on(port)
+
+    def spawn(argv, **kwargs):
+        if argv[:2] == ["docker", "inspect"] and "{{json .}}" in argv:
+            record = {
+                "State": {"Running": running},
+                "Config": {"Labels": {"org.tenstorrent.tt-model.devices": devices}},
+                "HostConfig": {},
+            }
+            return subprocess.CompletedProcess(argv, 0, json.dumps(record), "")
+        if not running and argv[:2] == ["docker", "inspect"]:
+            return subprocess.CompletedProcess(argv, 0, "false {}", "")
+        return published(argv, **kwargs)
+
+    return spawn
+
+
+def test_a_ctrl_c_that_ended_docker_logs_stops_the_watch_not_the_serve(harness, monkeypatch):
+    """The Ctrl-C that reaches tt also reaches its `docker logs --follow`, and
+    when tt runs with SIGINT ignored (`tt robotics serve`) only that child sees
+    it. Its stream ending read as a dead container: TOOL_FAILED, exit 5, while
+    the container kept booting. docker exits 130 there; the watch stops."""
+    with pytest.raises(boot.StoppedWatching) as excinfo:
+        harness(
+            probe_answers=(False,) * 50, linger=5.0, logs_exit=130,
+            capture=_inspected(devices="2"), monkeypatch=monkeypatch,
+        )
+    stopped = excinfo.value
+    assert isinstance(stopped, KeyboardInterrupt)  # every caller that catches one still does
+    assert stopped.container == "tt-inference-server-abc123"
+    assert stopped.running is True
+    assert stopped.chips == (2,)
+
+
+def test_a_docker_logs_killed_by_sigint_also_counts_as_ctrl_c(harness, monkeypatch):
+    """An older docker CLI does not handle SIGINT and dies of it (-2)."""
+    with pytest.raises(boot.StoppedWatching):
+        harness(
+            probe_answers=(False,) * 50, linger=5.0, logs_exit=-signal.SIGINT,
+            capture=_inspected(), monkeypatch=monkeypatch,
+        )
+
+
+def test_a_container_whose_log_ends_by_itself_still_fails_the_serve(harness, monkeypatch):
+    """Only an interrupted follower is a Ctrl-C: one that ends cleanly is the
+    container exiting, and that stays a failure."""
+    with pytest.raises(TTError) as excinfo:
+        harness(
+            container_body="RuntimeError: something broke\n", probe_answers=(False,) * 50,
+            linger=5.0, logs_exit=0, capture=_inspected(), monkeypatch=monkeypatch,
+        )
+    assert excinfo.value.exit_code is ExitCode.TOOL_FAILED
+
+
+@pytest.mark.parametrize(
+    "interrupt, says, commands",
+    [
+        (boot.StoppedWatching("c", running=True, chips=(2,)),
+         "ns/m is still starting on chip 2.", ("tt model ps", "tt model logs ns/m --follow",
+                                              "tt model stop ns/m")),
+        (boot.StoppedWatching("c", running=True, chips=(0, 1)),
+         "ns/m is still starting on chips 0, 1.", ("tt model stop ns/m",)),
+        (boot.StoppedWatching("c", running=True), "ns/m is still starting.", ()),
+        (boot.StoppedWatching("c", running=False), "ns/m is not running any more.",
+         ("tt serve ns/m",)),
+        (boot.StoppedWatching(), "ns/m had not started yet.", ("tt serve ns/m",)),
+        (KeyboardInterrupt(), "ns/m may still be starting.", ("tt model stop ns/m",)),
+    ],
+)
+def test_ctrl_c_during_the_boot_is_a_notice_and_exit_130(interrupt, says, commands):
+    output = OutputManager()
+    output.status_console = Console(file=io.StringIO(), width=120, theme=THEME)
+
+    def watch():
+        raise interrupt
+
+    code = boot.report_watched(output, name="ns/m", backend="tt-model", watch=watch)
+    shown = " ".join(output.status_console.file.getvalue().split())
+    assert code == ExitCode.INTERRUPTED == 130
+    assert "Stopped watching" in shown
+    assert says in shown
+    for command in commands:
+        assert command in shown
+    assert "TOOL_FAILED" not in shown and "tt-model " not in shown
+
+
+def test_ctrl_c_is_tts_even_when_it_was_started_with_sigint_ignored():
+    """`tt robotics serve` ignores SIGINT around `tt serve` so that Ctrl-C is
+    tt's alone; Python then never raises KeyboardInterrupt on its own, and the
+    promised "Ctrl-C stops watching" did nothing at all."""
+    script = textwrap.dedent(
+        '''
+        import time
+        from tenstorrent.backends.serving import boot
+        from tenstorrent.output import OutputManager
+
+        def watch():
+            print("watching", flush=True)
+            time.sleep(20)
+
+        code = boot.report_watched(OutputManager(), name="ns/m", backend="tt-model", watch=watch)
+        print(f"exit {code}", flush=True)
+        '''
+    )
+    # As `tt robotics serve` starts tt: SIGINT ignored, which exec keeps.
+    ignoring = (
+        "import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_IGN); "
+        "os.execv(sys.executable, [sys.executable, '-c', sys.argv[1]])"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", ignoring, script], stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        assert proc.stdout.readline().strip() == "watching"
+        proc.send_signal(signal.SIGINT)
+        out, err = proc.communicate(timeout=15)
+    finally:
+        proc.kill()
+    assert "exit 130" in out
+    assert "Stopped watching" in err
+
+
+def test_sigint_is_only_taken_over_from_an_inherited_ignore():
+    before = signal.getsignal(signal.SIGINT)
+    try:
+        with boot._ctrl_c_stops_watching():
+            assert signal.getsignal(signal.SIGINT) is before  # a handler of its own: left alone
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        with boot._ctrl_c_stops_watching():
+            assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+        assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN  # and given back
+    finally:
+        signal.signal(signal.SIGINT, before)
+
+
+# -- a model that is already serving (tt-cli#176) ------------------------------------------
+#: tt-model d121c50 refusing a second serve of a running model (container_cli.py), as it
+#: prints it: after its port walk, red, on stderr, exit 1.
+ALREADY_RUNNING = textwrap.dedent(
+    '''
+    import sys
+    print("  \\u2022 port 20000 is in use; serving on 20001 instead")
+    print("tt-model-m-default is already running. Stop it first:  tt-model stop ns/m",
+          file=sys.stderr)
+    sys.exit(1)
+    '''
+)
+
+
+def test_a_model_that_is_already_serving_is_reported_where_it_runs(harness, monkeypatch):
+    """It answers: nothing is started and nothing replayed, it is ready now."""
+    harness.script.write_text(ALREADY_RUNNING)
+    output = OutputManager()
+    output.status_console = Console(file=io.StringIO(), width=200)
+    result = harness(
+        probe_answers=(True,) * 5, capture=_inspected(devices="0"), output=output,
+        prepare=ModelManagerPreparation("ns/m"), monkeypatch=monkeypatch,
+    )
+    assert result.ready and result.already
+    assert result.container == "tt-model-m-default"
+    assert result.endpoint == "http://127.0.0.1:20000/v1"
+    assert result.chips == (0,)
+    shown = output.status_console.file.getvalue()
+    assert "already running as tt-model-m-default" in shown
+    assert "following its boot" not in shown
+    assert "✓ endpoint answering" in shown
+
+
+def test_a_model_that_is_already_starting_is_followed_until_it_answers(harness, monkeypatch):
+    """Still booting (a serve before it was Ctrl-C'd at the device open): tt
+    follows that container's boot as if it had started it, and returns only
+    once the probe passes — exit 0 means `tt launch` works, here as anywhere."""
+    harness.script.write_text(ALREADY_RUNNING)
+    judged = []
+    answering = boot._answering
+
+    def spy(*args, **kwargs):
+        judged.append(answering(*args, **kwargs))
+        return judged[-1]
+
+    monkeypatch.setattr(boot, "_answering", spy)
+    output = OutputManager()
+    output.status_console = Console(file=io.StringIO(), width=200)
+    result = harness(
+        probe_answers=(False, False, False, True), logs_linger=5.0, output=output,
+        capture=_inspected(devices="2"), prepare=ModelManagerPreparation("ns/m"),
+        monkeypatch=monkeypatch,
+    )
+    assert result.ready and result.already
+    assert result.container == "tt-model-m-default"
+    assert result.chips == (2,)
+    assert judged[-1] is True and judged.count(True) == 1 and len(judged) >= 2
+    shown = output.status_console.file.getvalue()
+    assert "already running as tt-model-m-default · following its boot" in shown
+    assert "✓ Tenstorrent device opened" in shown  # its log drove the rows
+    assert shown.rstrip().endswith("✓ endpoint answering")
+
+
+def test_a_model_that_never_answers_is_not_reported_ready(harness, monkeypatch):
+    """Already up and stuck at the device open: the same bound as a fresh boot,
+    and its end is the same error — never exit 0 for a server that is not there."""
+    harness.script.write_text(ALREADY_RUNNING)
+    monkeypatch.setenv(boot.READY_TIMEOUT_ENV, "2")
+    with pytest.raises(TTError) as excinfo:
+        harness(
+            container_body="2026-12-17 18:52:00 | info | Device | Opening user mode device driver\n",
+            probe_answers=(False,) * 500, logs_linger=10.0, capture=_inspected(devices="2"),
+            prepare=ModelManagerPreparation("ns/m"), monkeypatch=monkeypatch,
+        )
+    err = excinfo.value
+    assert err.exit_code is ExitCode.TOOL_FAILED
+    assert "did not report ready" in err.what
+    assert "already running" not in (err.why or "")  # its own log, not the refusal
+
+
+def test_ctrl_c_while_following_a_model_that_was_already_starting(harness, monkeypatch):
+    harness.script.write_text(ALREADY_RUNNING)
+    with pytest.raises(boot.StoppedWatching) as excinfo:
+        harness(
+            probe_answers=(False,) * 50, logs_linger=1.0, logs_exit=130,
+            capture=_inspected(devices="2"), prepare=ModelManagerPreparation("ns/m"),
+            monkeypatch=monkeypatch,
+        )
+    stopped = excinfo.value
+    assert (stopped.container, stopped.running, stopped.chips) == ("tt-model-m-default", True, (2,))
+
+
+def test_a_model_that_was_already_starting_and_died_fails_the_serve(harness, monkeypatch):
+    harness.script.write_text(ALREADY_RUNNING)
+    with pytest.raises(TTError) as excinfo:
+        harness(
+            container_body="RuntimeError: device init failed hard\n",
+            probe_answers=(False,) * 50, logs_exit=0, capture=_inspected(devices="2"),
+            prepare=ModelManagerPreparation("ns/m"), monkeypatch=monkeypatch,
+        )
+    assert excinfo.value.exit_code is ExitCode.TOOL_FAILED
+    assert "RuntimeError: device init failed hard" in (excinfo.value.why or "")
+
+
+def test_a_refusal_naming_a_container_that_is_gone_stays_a_failure(harness, monkeypatch):
+    """tt-model's word is checked: what it names must be running. And its own
+    commands are spelled the way a tt user types them."""
+    harness.script.write_text(ALREADY_RUNNING)
+    with pytest.raises(TTError) as excinfo:
+        harness(
+            probe_answers=(True,) * 5, capture=_gone,
+            prepare=ModelManagerPreparation("ns/m"), monkeypatch=monkeypatch,
+        )
+    assert excinfo.value.exit_code is ExitCode.TOOL_FAILED
+    assert "tt model stop ns/m" in excinfo.value.why
+    assert "tt-model stop" not in excinfo.value.why
+
+
+def test_the_refusal_names_tts_stop_command():
+    said = "tt-model-m-default is already running. Stop it first:  tt-model stop ns/m"
+    assert boot._tt_spelling(said) == (
+        "tt-model-m-default is already running. Stop it first:  tt model stop ns/m"
+    )
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        # tt has `tt model pull` but not its --with-weights: respelled, tt rejects it
+        "tt-model pull ns/m --with-weights   # resumes the partial download",
+        # and `tt serve` has --offline, not --local-only (which would go to the engine)
+        "tt-model serve ns/m --local-only",
+        "tt-model ps lists them; tt-model logs ns/m -f",
+        # `tt model stop` has no --name: tt-model's own command is the one that works
+        "tt-model-m-x is already running. Stop it first:  tt-model stop ns/m --name x",
+    ],
+)
+def test_other_tt_model_commands_are_quoted_as_tt_model_wrote_them(said):
+    """Only the refusal's stop command is respelled (tt-cli#176). Every other
+    tt-model command carries tt-model's flags, which tt's commands do not take,
+    so respelling it would turn a working command into one tt rejects."""
+    assert boot._tt_spelling(said) == said
+
+
+def test_a_backend_diagnosis_is_quoted_as_the_backend_wrote_it(tmp_path):
+    err = boot._boot_error(
+        "ns/m", ModelManagerPreparation("ns/m"), raw_log=tmp_path / "serve.log",
+        exited=True, deadline_s=0,
+        diagnosis={"cause": "weights incomplete", "detail": "19 of 131 shards",
+                   "actions": ["tt-model pull ns/m --with-weights",
+                               "tt-model serve ns/m --no-weights"]},
+    )
+    assert err.why == "19 of 131 shards"
+    assert err.next_step == "tt-model pull ns/m --with-weights  tt-model serve ns/m --no-weights"
+
+
+# -- a boot that goes quiet (Nate #7) ------------------------------------------------------
+def test_a_device_that_will_not_open_gets_a_hint_with_its_last_line():
+    hint = boot.stall_hint(
+        "ns/m", "device", "| info | Device | Opening user mode device driver", 185.0, held=(2,)
+    )
+    assert hint[0].startswith("no new output for 3m 5s · last line: ")
+    assert hint[0].endswith("Opening user mode device driver")
+    assert "`tt model stop ns/m`, then `tt device reset 2`" in hint[1]
+
+
+def test_a_quiet_step_that_is_not_the_device_says_how_to_look_and_stop():
+    hint = boot.stall_hint("ns/m", "weights", "Loading layers 10/64", 600.0)
+    assert hint[0] == "no new output for 10m 0s · last line: Loading layers 10/64"
+    assert "tt model logs ns/m --follow" in hint[1]
+    assert "tt model stop ns/m" in hint[1]
+    assert "reset" not in hint[1]
+
+
+def test_the_stall_hint_never_shows_a_token():
+    hint = boot.stall_hint("ns/m", "device", "HF_TOKEN=hf_" + "a" * 34, 200.0)
+    assert "hf_aaaa" not in hint[0]
+
+
+def test_the_device_open_is_called_out_sooner_than_any_other_step():
+    """Nate #7's "a minute or two": a reset board opens in seconds, so a quiet
+    device open is called out at 90 s; a step that can compile for minutes keeps 3 min."""
+    assert 60 <= boot.stall_after("device") <= 120
+    assert boot.stall_after("device") < boot.stall_after("weights") == boot.STALL_S
+    assert boot.stall_after(None) == boot.STALL_S
+
+
+def test_a_boot_that_goes_quiet_says_so_once_with_the_reset_for_its_chip(harness, monkeypatch):
+    """Replayed: the log stops at the device open and nothing follows. The
+    endpoint stays the judge of ready; the hint is printed once and the step
+    stays active (still timed), with the chip the container holds. It is the
+    device's own threshold that applies there."""
+    monkeypatch.setattr(boot, "DEVICE_STALL_S", 0.3)
+    monkeypatch.setattr(boot, "STALL_S", 1000.0)
+    monkeypatch.setenv(boot.READY_TIMEOUT_ENV, "2")
+    output = OutputManager()
+    output.status_console = Console(file=io.StringIO(), width=200)
+    body = (
+        "INFO [__init__.py:212] Platform plugin tt is activated\n"
+        "2026-12-17 18:52:00 | info | Device | Opening user mode device driver\n"
+    )
+    with pytest.raises(TTError):  # the bound runs out: not ready, as before
+        harness(
+            container_body=body, probe_answers=(False,) * 500, linger=10.0, logs_linger=10.0,
+            capture=_inspected(devices="3"), output=output, monkeypatch=monkeypatch,
+        )
+    shown = output.status_console.file.getvalue()
+    assert shown.count("no new output for") == 1
+    assert "last line: 2026-12-17 18:52:00 | info | Device | Opening user mode device" in shown
+    assert "`tt device reset 3`" in shown
+    assert "✓ opening the Tenstorrent device" not in shown  # not settled by the aside
+
+
+def test_a_quiet_step_after_the_device_waits_for_the_longer_threshold(harness, monkeypatch):
+    """Quiet while loading weights: the device's shorter threshold does not apply."""
+    monkeypatch.setattr(boot, "DEVICE_STALL_S", 0.3)
+    monkeypatch.setattr(boot, "STALL_S", 1000.0)
+    monkeypatch.setenv(boot.READY_TIMEOUT_ENV, "2")
+    output = OutputManager()
+    output.status_console = Console(file=io.StringIO(), width=200)
+    body = (
+        "2026-12-17 18:52:00 | info | Device | Opening user mode device driver\n"
+        "INFO worker.py:786] multidevice with 1 devices and grid (1, 1) is created\n"
+        "INFO model_config:591 - Checkpoint directory: /cache_root/weights/m\n"
+    )
+    with pytest.raises(TTError):
+        harness(
+            container_body=body, probe_answers=(False,) * 500, linger=10.0, logs_linger=10.0,
+            capture=_inspected(devices="3"), output=output, monkeypatch=monkeypatch,
+        )
+    assert "no new output" not in output.status_console.file.getvalue()
+
+
+def test_a_boot_that_keeps_talking_gets_no_stall_hint(harness, monkeypatch):
+    monkeypatch.setattr(boot, "STALL_S", 30.0)
+    output = OutputManager()
+    output.status_console = Console(file=io.StringIO(), width=200)
+    result = harness(logs_linger=5.0, output=output, monkeypatch=monkeypatch)
+    assert result.ready
+    assert "no new output" not in output.status_console.file.getvalue()
