@@ -437,6 +437,22 @@ class ModelManagerBackend:
             ports |= {m.port for m in members.values() if m.chat and m.port in found}
         return sorted(ports)
 
+    def running_repos(self) -> list[str]:
+        """Bundles (Hub repo ids) tt-model's own containers are serving right now,
+        read off their labels. Best effort: no docker → nothing."""
+        docker = shutil.which("docker")
+        if docker is None:
+            return []
+        listed = self.runner.capture(
+            [
+                docker, "ps",
+                "--filter", f"label={_LABEL}",
+                "--format", f'{{{{.Label "{_LABEL}.repo"}}}}',
+            ],
+            tool="docker",
+        )
+        return sorted({line.strip() for line in listed.stdout.splitlines() if line.strip()})
+
     def bundle_serving(self, name: str) -> str | None:
         """The bundle id of the running server `name` names, by its bundle id or by
         the model id it serves (its weights repo, which is what the API reports):

@@ -33,6 +33,7 @@ from ..backends.serving.model_manager import ModelManagerBackend
 from ..cli import JsonFlag, NoColorFlag, QuietFlag, VerboseFlag, handle_tt_errors
 from ..context import get_app_context
 from ..errors import ExitCode, TTError
+from ..features import enabled
 from ..launchers import LAUNCHERS, Launcher, notebook
 from ..launchers.apps.jupyter import TOOL as TOOL_JUPYTER
 from ..launchers.apps.plugin import PluginLauncher, check_requirements, parse_caps
@@ -145,6 +146,23 @@ def _discover_local(appctx, *, refuse: bool = True) -> list[RunningModel]:
             )
         raise last_error
     return served
+
+
+def _deep_research_llm(appctx, served: list[RunningModel]) -> str | None:
+    """deep-research's LLM, when its recipe's models are the ones serving (the others
+    embed and rerank, and tt's catalog may know none)."""
+    if not enabled("deep-research"):
+        return None
+    from ..deep_research import serving_llm
+
+    try:
+        llm = serving_llm(appctx)
+    except TTError:
+        return None  # deep-research's trouble must not stop another client's launch
+    if llm not in {s.served_id for s in served}:
+        return None
+    appctx.output.status(f"Using {llm}, the LLM of the deep-research recipe that is serving.")
+    return llm
 
 
 def _select(appctx, served: list[RunningModel], wanted: str | None) -> RunningModel:
@@ -293,6 +311,8 @@ def _connect(
         )
     if url is None and port is None:
         served = _discover_local(appctx)
+        if model is None and len(served) > 1:
+            model = _deep_research_llm(appctx, served)
     else:
         served = discover(base_url_for(url, port))
     target = _select(appctx, served, model)
