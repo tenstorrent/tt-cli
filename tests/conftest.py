@@ -637,3 +637,49 @@ def answering():
     yield start
     for server in servers:
         server.shutdown()
+
+
+@pytest.fixture
+def stale_uv_tool(isolated_dirs):
+    """Lay a uv tool out as uv does (an entry point in UV_TOOL_DIR/<name>/bin, linked
+    from the tool bin dir) and record it at an old version, as after a pin change.
+    Returns the tool's venv."""
+    from tenstorrent.config.paths import get_paths
+    from tenstorrent.tools.state import ToolState
+
+    def make(name: str, version: str = "0" * 40) -> Path:
+        paths = get_paths()
+        venv = paths.tools_dir / name
+        entry = venv / "bin" / name
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.write_text(f"#!/bin/sh\necho fake {name}\n")
+        entry.chmod(0o755)
+        link = paths.tool_bin_dir / name
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(entry)
+        ToolState(paths).record(name, version=version, path=link)
+        return venv
+
+    return make
+
+
+@pytest.fixture
+def running_from_venv():
+    """Start a process that runs out of a venv, as a uv tool's entry point and its
+    Python children do: its argv[0] is the venv's `bin/python` (here a link to
+    `sleep`). Stopped at teardown."""
+    procs: list[subprocess.Popen] = []
+
+    def start(venv: Path) -> subprocess.Popen:
+        python = venv / "bin" / "python"
+        if not python.exists():
+            python.parent.mkdir(parents=True, exist_ok=True)
+            python.symlink_to(shutil.which("sleep"))
+        proc = subprocess.Popen([str(python), "120"])
+        procs.append(proc)
+        return proc
+
+    yield start
+    for proc in procs:
+        proc.kill()
+        proc.wait()

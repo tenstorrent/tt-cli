@@ -1,0 +1,2 @@
+error: Failed to download `torch @ https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl`
+  cause: Network connectivity is disabled, but the requested data wasn't found in the cache: https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl

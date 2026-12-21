@@ -42,6 +42,7 @@ def test_an_entry_gains_its_arch_and_nulls_for_unknown_fields():
         "hardware": ["p150", "p300x2"],
         "validation": "sweep",
         "validated_on": None,
+        "pipeline_tag": None,
     }
 
 
@@ -65,6 +66,11 @@ def test_validated_on_is_normalised_from_a_toml_date():
     assert bundle["validated_on"] == "2026-09-25"
 
 
+def test_a_pipeline_tag_is_carried_so_listings_can_filter_without_the_hub():
+    (bundle,) = _build(_entry(pipeline_tag="robotics"))["bundles"]
+    assert bundle["pipeline_tag"] == "robotics"
+
+
 @pytest.mark.parametrize(
     "entry, message",
     [
@@ -76,9 +82,10 @@ def test_validated_on_is_normalised_from_a_toml_date():
         (_entry(engine="sglang"), "engine 'sglang'"),
         (_entry(validation="vibes"), "validation 'vibes'"),
         (_entry(validated_on="Sep 25"), "not a YYYY-MM-DD date"),
+        (_entry(pipeline_tag="Robotics"), "not a Hub pipeline tag"),
     ],
     ids=["repo", "no-hardware", "unknown-hardware", "mixed-arch", "kind", "engine",
-         "validation", "date"],
+         "validation", "date", "pipeline-tag"],
 )
 def test_an_invalid_entry_is_refused(entry, message):
     with pytest.raises(build.BuildError, match=message):

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2025-2026 Tenstorrent USA, Inc.
 
-"""`tt self` — the CLI itself: upgrade it, inspect its managed tools and telemetry."""
+"""`tt self` — the CLI itself: upgrade it, inspect and remove its managed tools, telemetry."""
 
 from __future__ import annotations
 
@@ -13,10 +13,12 @@ from rich.table import Table
 from ..channel import Channel
 from ..cli import JsonFlag, NoColorFlag, QuietFlag, VerboseFlag, handle_tt_errors
 from ..context import get_app_context
-from ..errors import TTError
+from ..errors import ExitCode, TTError
+from ..tools.registry import disk_footprint, short_version
+from ..ui.format import fmt_bytes
 
 self_app = typer.Typer(
-    help="Manage the tt CLI itself: upgrade it, inspect its managed tools and telemetry.",
+    help="Manage the tt CLI itself: upgrade it, inspect and remove its managed tools, telemetry.",
     no_args_is_help=True,
 )
 
@@ -55,6 +57,97 @@ def tools_status(
         {
             "manifest_origin": registry.manifest.origin,
             "tools": [dataclasses.asdict(r) for r in rows],
+        },
+        renderer=render,
+    )
+
+
+@self_app.command("remove-tool")
+@handle_tt_errors
+def remove_tool(
+    ctx: typer.Context,
+    name: str = typer.Argument(
+        ..., help="The tool as `tt self tools` names it, e.g. tt-robotics."
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Say what would be removed and how much space it frees."
+    ),
+    json_mode: JsonFlag = False,
+    quiet: QuietFlag = False,
+    verbose: VerboseFlag = False,
+    no_color: NoColorFlag = False,
+) -> None:
+    """Remove a tool tt installed, and the uv cache it came from, to free its disk space.
+
+    tt installs it again when a command needs it: `tt robotics` for tt-robotics,
+    `tt update` for the rest. A tool that is running is left in place."""
+    appctx = get_app_context(ctx)
+    appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
+    registry = appctx.registry
+    spec = registry.spec(name)  # an unknown name is a CONFIG error naming `tt self tools`
+    if spec.kind != "uv-tool":
+        raise TTError(
+            f"tt removes only the tools it installs with uv; {name} is a {spec.kind} tool.",
+            exit_code=ExitCode.UNSUPPORTED,
+            reason="tool.remove_unsupported_kind",
+        )
+    installed = registry.state.get(name)
+    venv = registry.uv_tool_venv(name)
+    cache = registry.paths.tool_uv_cache(name)
+    if venv is None and installed is not None and not dry_run:
+        registry.state.forget(name)  # a record whose files are already gone
+    # The venv and the uv cache tt installed it from (its files are hardlinks into
+    # it); without a venv, a cache an install that did not finish left behind.
+    trees = [path for path in (venv, cache) if path is not None and path.is_dir()]
+    if not trees:
+        appctx.output.emit(
+            {"tool": name, "installed": False, "removed": False, "dry_run": dry_run,
+             "freed_bytes": 0, "kept_bytes": 0},
+            renderer=lambda d: f"tt has not installed {name} here; nothing to remove.",
+        )
+        return
+    registry.refuse_in_use(name)
+    freed, kept = disk_footprint(trees)
+    if not dry_run:
+        registry.remove(name)
+
+    version = short_version(installed.version) if venv is not None else ""
+
+    def render(_data: dict) -> str:
+        freeing = f"freeing {fmt_bytes(freed)}"
+        if venv is None:
+            verb = "would remove" if dry_run else "removed"
+            text = (
+                f"tt has not installed {name} here; {verb} the uv cache an unfinished "
+                f"install left ({cache}), {freeing}."
+            )
+        elif dry_run:
+            text = f"Would remove {name} {version} ({venv}), {freeing}."
+        else:
+            text = (
+                f"Removed {name} {version}, {freeing}. "
+                "tt installs it again when a command needs it."
+            )
+        if kept:
+            # A tool an older tt installed from uv's own cache, which tt does not touch.
+            text += (
+                f"\nAnother {fmt_bytes(kept)} {'would stay' if dry_run else 'stays'} on disk: "
+                "uv's own cache holds the same files, and tt leaves that cache alone "
+                "(`uv cache clean` empties it)."
+            )
+        return text
+
+    appctx.output.emit(
+        {
+            "tool": name,
+            "installed": venv is not None,
+            "version": installed.version if venv is not None else None,
+            "path": str(venv) if venv is not None else None,
+            "cache": str(cache) if cache in trees else None,
+            "removed": not dry_run,
+            "dry_run": dry_run,
+            "freed_bytes": freed,
+            "kept_bytes": kept,
         },
         renderer=render,
     )

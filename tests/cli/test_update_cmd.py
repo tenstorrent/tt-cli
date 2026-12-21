@@ -15,6 +15,7 @@ from tenstorrent.config.paths import get_paths
 from tenstorrent.commands.update import FirmwareSemVer, is_any_fw_semver_higher
 from tenstorrent.errors import ExitCode, TTError
 from tenstorrent.models.device import DeviceSnapshot, SystemSnapshot
+from tenstorrent.tools.manifest import LocalManifestSource
 from tenstorrent.tools.state import ToolState
 
 # The fake suite's golden.json (TT_GOLDEN_PATH, see conftest) — read rather than
@@ -687,3 +688,79 @@ def test_plan_summary_reads_as_a_gist():
     )
     assert _plan_summary(Plan(["up-to-date"])) == "1 up to date"
     assert _plan_summary(Plan([])) == "nothing to do"
+
+
+@pytest.mark.fakes_only
+def test_update_does_not_replace_a_tool_that_is_running(
+    runner, fake_uv, fake_installer, stale_uv_tool, running_from_venv
+):
+    """Nate #14: an upgrade is `uv tool install --force`, which deletes the venv a
+    running process (the TT-Robotics web app, a training run) loads its files from.
+    `tt update` leaves that tool alone, says why, and exits non-zero as for any tool
+    it could not update; everything else still converges."""
+    app_process = running_from_venv(stale_uv_tool("tt-robotics"))
+    result = runner.invoke(app, ["update", "--json"])
+    assert result.exit_code == ExitCode.TOOL_FAILED, result.output
+    payload = _json(result)["result"]
+    assert payload["failed"] == [
+        {"tool": "tt-robotics", "error": f"in use (pid {app_process.pid}: python 120)"}
+    ]
+    assert "tt-model" in payload["updated"]
+    assert payload["installer_ran"] is True
+    installs = [json.loads(line) for line in fake_uv.read_text().splitlines()]
+    assert not [argv for argv in installs if "tt-robotics" in " ".join(argv)]
+
+    result = runner.invoke(app, ["update"])
+    assert "tt-robotics was not updated: it is in use" in result.output
+
+
+@pytest.mark.fakes_only
+def test_update_offline_says_an_upgrade_it_cannot_fetch_leaves_the_installed_one(
+    runner, fake_uv, stale_uv_tool, monkeypatch
+):
+    """#177 review: `tt --offline update` with TT-Robotics installed and its pin moved
+    said "tt-robotics is not installed here", while the installed one still worked."""
+    stale_uv_tool("tt-robotics")
+    monkeypatch.setenv("FAKE_UV_FAIL", "offline")  # nothing in uv's cache to install from
+    result = runner.invoke(app, ["--offline", "update"])
+    assert result.exit_code == ExitCode.TOOL_FAILED, result.output
+    pin = LocalManifestSource(get_paths()).load().spec("tt-robotics").golden_version[:7]
+    text = " ".join(result.output.split())
+    assert (
+        f"tt-robotics was not updated: tt-robotics {pin} is not in the local cache, and "
+        "--offline forbids downloading it; the installed 0000000 is unchanged."
+    ) in text
+    assert "tt-robotics is not installed here" not in text
+    assert "Full output" not in text  # an expected offline miss needs no log
+    assert ToolState(get_paths()).get("tt-robotics").version == "0" * 40
+
+
+@pytest.mark.fakes_only
+@pytest.mark.parametrize("flags", [[], ["--offline"]], ids=["online", "offline"])
+def test_update_keeps_a_tool_whose_new_version_does_not_build(
+    runner, fake_uv, fake_installer, stale_uv_tool, monkeypatch, flags
+):
+    """e2e-new-2: `tt --offline update` with TT-Robotics' pin moved to a commit without
+    web/dist (fetchable offline from a local mirror): uv deleted the installed one
+    before the build failed, and tt said "tt-robotics is not installed here, and
+    --offline forbids downloading it". The installed one stays, tt says the new one
+    did not install and where uv's output is, and the record keeps naming the one
+    that is there."""
+    venv = stale_uv_tool("tt-robotics")
+    monkeypatch.setenv("FAKE_UV_FAIL", "build")
+    result = runner.invoke(app, [*flags, "update"])
+    assert result.exit_code == ExitCode.TOOL_FAILED, result.output
+    pin = LocalManifestSource(get_paths()).load().spec("tt-robotics").golden_version[:7]
+    text = " ".join(result.output.split())
+    assert (
+        f"warning: tt-robotics was not updated: tt-robotics {pin} did not install; the "
+        "installed 0000000 is unchanged. Full output: "
+    ) in text
+    assert "uv--installing-tt-robotics.log" in text
+    assert "not installed here" not in text
+    assert "--offline forbids" not in text
+    assert ToolState(get_paths()).get("tt-robotics").version == "0" * 40
+    assert (get_paths().tool_bin_dir / "tt-robotics").read_text() == (
+        "#!/bin/sh\necho fake tt-robotics\n"
+    )
+    assert (venv / "bin" / "tt-robotics").is_file()

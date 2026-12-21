@@ -349,3 +349,155 @@ def test_the_fake_suite_never_resolves_the_real_installer(registry, request):
 def test_installer_bin_still_gets_the_fake_installer(registry, installer_bin):
     path = registry.resolve("tt-installer")
     assert path.name == "install.sh" and path.exists()
+
+
+# -- a tool in use --------------------------------------------------------------------------
+def test_processes_under_reads_each_process_executable_path(tmp_path):
+    venv = tmp_path / "tools" / "tt-robotics"
+    proc = tmp_path / "proc"
+    for pid, argv in {
+        "4242": [f"{venv}/bin/python", "/data/bin/tt-robotics", "ui", "--port", "8710"],
+        "4243": [f"{venv}/bin/python", "-c", "from multiprocessing.spawn import spawn_main"],
+        # A Python of its own running a script from the venv (the simulator's player).
+        "4244": ["/home/u/.tt-robotics/venv/bin/python", "-I", f"{venv}/lib/player.py", "{}"],
+        "4245": ["vim", f"{venv}/lib/site.py"],  # a file in the venv is not a process of it
+        "4247": ["/usr/bin/python3", "/opt/other/tool", "status"],
+    }.items():
+        (proc / pid).mkdir(parents=True)
+        (proc / pid / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+    (proc / "self").mkdir()
+    (proc / "4246").mkdir()  # gone, or not ours to read
+    found = registry_module.processes_under(venv, proc=proc)
+    assert found == [
+        registry_module.ToolProcess(4242, "tt-robotics ui --port 8710"),
+        registry_module.ToolProcess(4243, "python -c from multiprocessing.spawn import spawn_main"),
+        registry_module.ToolProcess(4244, "player.py {}"),
+    ]
+    assert registry_module.describe_processes(found) == "pid 4242: tt-robotics ui --port 8710, and 2 more"
+
+
+def test_processes_using_finds_a_process_running_from_the_tools_venv(
+    registry, stale_uv_tool, running_from_venv
+):
+    venv = stale_uv_tool("tt-model")
+    assert registry.processes_using("tt-model") == []
+    proc = running_from_venv(venv)
+    assert [p.pid for p in registry.processes_using("tt-model")] == [proc.pid]
+    assert registry.processes_using("tt-smi") == []  # not installed
+
+
+def test_ensure_keeps_a_stale_tool_that_is_running_when_asked(
+    registry, stale_uv_tool, running_from_venv
+):
+    """Nate #14: after a pin change, `tt robotics` reinstalled TT-Robotics with
+    `uv tool install --force` under the web app or a training run using it."""
+    venv = stale_uv_tool("tt-model")
+    proc = running_from_venv(venv)
+    link = registry.paths.tool_bin_dir / "tt-model"
+    assert registry.ensure("tt-model", keep_in_use=True) == link
+    assert registry._fake_installer.calls == []  # not replaced under the running one
+    assert registry.state.get("tt-model").version == "0" * 40
+
+    proc.kill()
+    proc.wait()
+    registry.ensure("tt-model", keep_in_use=True)  # nothing runs it any more: the pin installs
+    assert registry._fake_installer.calls == [("tt-model", False)]
+
+
+def test_ensure_reinstalls_a_running_stale_tool_unless_asked_to_keep_it(
+    registry, stale_uv_tool, running_from_venv
+):
+    running_from_venv(stale_uv_tool("tt-model"))
+    registry.ensure("tt-model")
+    assert registry._fake_installer.calls == [("tt-model", False)]
+
+
+# -- what removing a tool frees -------------------------------------------------------------
+def test_disk_footprint_counts_a_file_as_freed_only_when_every_link_goes(tmp_path):
+    """#177 review: uv hardlinks a venv's files from its cache, so summing the venv's
+    file sizes reported 1.9 GB freed where deleting it gave back about 2 MiB."""
+    venv, cache, elsewhere = tmp_path / "venv", tmp_path / "cache", tmp_path / "uv-own"
+    for tree in (venv, cache, elsewhere):
+        tree.mkdir()
+    (cache / "torch.so").write_bytes(b"\0" * 64 * 1024)
+    (venv / "torch.so").hardlink_to(cache / "torch.so")  # from the tool's own cache
+    (elsewhere / "numpy.so").write_bytes(b"\0" * 32 * 1024)
+    (venv / "numpy.so").hardlink_to(elsewhere / "numpy.so")  # from a cache that stays
+    (venv / "own.py").write_bytes(b"\0" * 8 * 1024)
+
+    def blocks(path):
+        return path.stat().st_blocks * 512
+
+    dirs = blocks(venv) + blocks(cache)
+    freed, kept = registry_module.disk_footprint([venv, cache])
+    assert (freed, kept) == (blocks(cache / "torch.so") + blocks(venv / "own.py") + dirs,
+                             blocks(elsewhere / "numpy.so"))
+    # The venv alone: the cache still holds torch.so.
+    freed, kept = registry_module.disk_footprint([venv])
+    assert (freed, kept) == (blocks(venv / "own.py") + blocks(venv),
+                             blocks(cache / "torch.so") + blocks(elsewhere / "numpy.so"))
+    assert registry_module.disk_footprint([tmp_path / "missing"]) == (0, 0)
+
+
+# -- offline, a tool uv cannot fetch --------------------------------------------------------
+@pytest.mark.fakes_only
+def test_an_offline_upgrade_uv_cannot_fetch_says_the_installed_version_stays(
+    isolated_dirs, uv_bin, stale_uv_tool, monkeypatch
+):
+    """#177 review: every offline uv failure read "<tool> is not installed here", also
+    for an upgrade, where an older version is installed and still works."""
+    paths = get_paths()
+    registry = ToolRegistry(paths, ConfigStore(paths), runner=Runner(sudo_command=""))
+    stale_uv_tool("tt-model")  # recorded at 0000000…, the pin has moved on
+    monkeypatch.setenv("FAKE_UV_FAIL", "offline")
+    with pytest.raises(TTError) as exc:
+        registry.ensure("tt-model", offline=True)
+    pin = registry.spec("tt-model").golden_version[:7]
+    assert exc.value.what == (
+        f"tt-model {pin} is not in the local cache, and --offline forbids downloading it; "
+        "the installed 0000000 is unchanged."
+    )
+    assert exc.value.exit_code == ExitCode.OFFLINE
+    assert exc.value.reason == "tool.offline_update_not_cached"
+    assert "without --offline" in exc.value.next_step
+    assert registry.state.get("tt-model").version == "0" * 40
+    assert (paths.tool_bin_dir / "tt-model").exists()
+
+    # Not installed at all: a first install, said as one.
+    with pytest.raises(TTError) as exc:
+        registry.ensure("tt-robotics", offline=True)
+    assert exc.value.what == "tt-robotics is not installed here, and --offline forbids downloading it."
+    assert exc.value.reason == "tool.offline_not_cached"
+
+
+# -- an upgrade whose build fails ----------------------------------------------------------
+@pytest.mark.fakes_only
+@pytest.mark.parametrize("offline", [False, True])
+def test_a_failed_upgrade_leaves_the_installed_version_and_says_so(
+    isolated_dirs, uv_bin, stale_uv_tool, monkeypatch, offline
+):
+    """e2e-new-2: TT-Robotics' pin moved to a commit that does not build (no web/dist).
+    The failed build deleted the working install while installed.toml still named it,
+    and offline the error read "tt-robotics is not installed here, and --offline
+    forbids downloading it": wrong on both counts. The installed version stays, the
+    record stays true, and the error says what happened."""
+    paths = get_paths()
+    registry = ToolRegistry(paths, ConfigStore(paths), runner=Runner(sudo_command=""))
+    stale_uv_tool("tt-robotics")  # recorded at 0000000…, the pin has moved on
+    monkeypatch.setenv("FAKE_UV_FAIL", "build")
+    with pytest.raises(TTError) as exc:
+        registry.ensure("tt-robotics", offline=offline)
+    pin = registry.spec("tt-robotics").golden_version[:7]
+    err = exc.value
+    assert err.what == f"tt-robotics {pin} did not install; the installed 0000000 is unchanged."
+    assert err.exit_code == ExitCode.TOOL_FAILED
+    assert err.reason == "tool.update_failed"
+    assert "web/dist is missing" in err.why
+    assert err.next_step == err.__cause__.next_step  # where uv's full output is
+    assert err.details["tool"] == "tt-robotics"
+    assert err.details["installed"] == "0" * 40
+    assert registry.state.get("tt-robotics").version == "0" * 40
+    link = paths.tool_bin_dir / "tt-robotics"
+    assert link.read_text() == "#!/bin/sh\necho fake tt-robotics\n"
+    # The installed one still resolves, so the next call can run it.
+    assert registry.resolve("tt-robotics") == link

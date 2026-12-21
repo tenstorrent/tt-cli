@@ -9,8 +9,8 @@
 
 community_catalog.json is what tt ships and publishes with each release for
 downstream tools: the community bundles `tt model list --community` shows, with
-kind, engine, arch and hardware as plain fields. It is generated, so it must
-never be edited by hand — change community_catalog.toml instead.
+kind, engine, arch, hardware and pipeline_tag as plain fields. It is generated,
+so it must never be edited by hand — change community_catalog.toml instead.
 
 Output contract (schema_version 1): adding a field is non-breaking; renaming or
 removing one, or changing its meaning, bumps schema_version.
@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -91,6 +92,10 @@ def _bundle(raw: dict[str, Any]) -> dict[str, Any]:
         except ValueError as exc:
             raise BuildError(f"{repo}: validated_on {validated_on!r} is not a YYYY-MM-DD date") from exc
 
+    pipeline_tag = raw.get("pipeline_tag")
+    if pipeline_tag is not None and not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", str(pipeline_tag)):
+        raise BuildError(f"{repo}: pipeline_tag {pipeline_tag!r} is not a Hub pipeline tag")
+
     return {
         "repo": repo,
         "kind": kind,
@@ -99,6 +104,7 @@ def _bundle(raw: dict[str, Any]) -> dict[str, Any]:
         "hardware": hardware,
         "validation": raw["validation"],
         "validated_on": validated_on,
+        "pipeline_tag": pipeline_tag,
     }
 
 
