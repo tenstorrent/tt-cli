@@ -2433,7 +2433,10 @@ class _Store:
 
     def put(self, path, value):
         if self.down:
-            raise RuntimeError("OpenBao is sealed")
+            from tenstorrent.errors import TTError
+
+            raise TTError("OpenBao is sealed.", why="The unseal key was refused.",
+                          reason="secrets.unseal_failed")
         self.values[path] = value
 
     def exists(self, path):
@@ -2485,6 +2488,21 @@ def test_model_login_falls_back_to_the_hf_file_when_tt_secrets_fails(
     assert (tmp_path / "hf" / "token").read_text() == "hf_abc"
     assert "Hugging Face's own login" in " ".join(result.output.split())
     assert secrets_store.values == {}
+
+
+@pytest.mark.fakes_only
+def test_model_login_fallback_says_why_and_names_the_file(
+    runner, fake_model_manager, secrets_store, isolated_dirs, monkeypatch, tmp_path
+):
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.setenv("HF_TOKEN_PATH", str(tmp_path / "custom" / "tok"))
+    secrets_store.down = True
+    result = runner.invoke(app, ["model", "login", "--token", "hf_abc"])
+    assert result.exit_code == 0, result.output
+    said = "".join(result.output.split())  # Rich wraps long lines, even inside the path
+    assert "OpenBaoissealed.Theunsealkeywasrefused." in said
+    assert "".join(str(tmp_path / "custom" / "tok").split()) in said
+    assert "hf_abc" not in result.output
 
 
 def test_model_logout_removes_the_stored_token(runner, secrets_store):

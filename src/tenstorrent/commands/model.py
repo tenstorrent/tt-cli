@@ -1989,17 +1989,24 @@ def model_login(
             exit_code=ExitCode.OFFLINE,
         )
     if hub.hf_secrets_manager(appctx.config) is not None:
-        account, stored_in = hub.login_hf_token(
+        login = hub.login_hf_token(
             appctx.config, token if token is not None else _read_hf_token(appctx)
         )
-        where = (
-            f"The token is in tt secrets ({hub.HF_TOKEN_SECRET})."
-            if stored_in == "tt-secrets"
-            else "tt secrets isn't working, so the token is in Hugging Face's own login "
-            "file instead (`tt secrets status` says why)."
-        )
+        if login.stored_in == "tt-secrets":
+            where = f"The token is in tt secrets ({hub.HF_TOKEN_SECRET})."
+        else:
+            where = (
+                f"tt secrets couldn't keep it ({login.store_error or 'unknown error'}), "
+                f"so the token is in Hugging Face's own login file instead: {login.file}"
+            )
         appctx.output.emit(
-            {"stored_in": stored_in, "key": hub.HF_TOKEN_SECRET, "account": account},
+            {
+                "stored_in": login.stored_in,
+                "key": hub.HF_TOKEN_SECRET,
+                "account": login.account,
+                "file": str(login.file) if login.file else None,
+                "store_error": login.store_error,
+            },
             renderer=lambda d: Text(
                 f"Logged in to Hugging Face{' as ' + d['account'] if d['account'] else ''}. {where}"
             ),

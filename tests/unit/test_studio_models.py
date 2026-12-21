@@ -281,7 +281,7 @@ def test_login_keeps_the_token_in_tt_secrets(monkeypatch, tmp_path):
     store = _FakeStore()
     monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: store)
     monkeypatch.setattr(hub, "hf_whoami", lambda token: "ada")
-    assert hub.login_hf_token(_Config(), " hf_abc\n") == ("ada", "tt-secrets")
+    assert hub.login_hf_token(_Config(), " hf_abc\n") == hub.HfLogin("ada", "tt-secrets")
     assert store.values == {hub.HF_TOKEN_SECRET: "hf_abc"}
     assert not (tmp_path / "token").exists()
 
@@ -290,8 +290,10 @@ def test_login_falls_back_to_the_hf_file_when_the_store_is_down(monkeypatch, tmp
     _no_shell_token(monkeypatch, tmp_path)
     monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: _FakeStore(down=True))
     monkeypatch.setattr(hub, "hf_whoami", lambda token: "ada")
-    assert hub.login_hf_token(_Config(), "hf_abc") == ("ada", "hf-login")
     token_file = tmp_path / "token"
+    assert hub.login_hf_token(_Config(), "hf_abc") == hub.HfLogin(
+        "ada", "hf-login", file=token_file, store_error="down"
+    )
     assert token_file.read_text() == "hf_abc"
     assert token_file.stat().st_mode & 0o777 == 0o600
     # ...and every tt pull and serve finds it there.
@@ -303,7 +305,7 @@ def test_login_falls_back_to_the_hf_file_without_a_store(monkeypatch, tmp_path):
     _no_shell_token(monkeypatch, tmp_path)
     monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: None)
     monkeypatch.setattr(hub, "hf_whoami", lambda token: "ada")
-    assert hub.login_hf_token(_Config(), "hf_abc") == ("ada", "hf-login")
+    assert hub.login_hf_token(_Config(), "hf_abc").stored_in == "hf-login"
     assert (tmp_path / "token").read_text() == "hf_abc"
 
 
@@ -366,3 +368,16 @@ def test_a_login_file_that_cannot_be_written_is_a_clean_error(monkeypatch, tmp_p
     assert err.value.reason == "model.login.not_kept"
     assert "hf_abc" not in str(err.value.what) + str(err.value.why)
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".")]  # no stray temp file
+
+
+def test_the_store_error_is_reported_but_only_by_type_when_it_is_not_ours(monkeypatch, tmp_path):
+    _no_shell_token(monkeypatch, tmp_path)
+    monkeypatch.setattr(hub, "hf_whoami", lambda token: "ada")
+
+    class Odd:
+        def put(self, path, value):
+            raise RuntimeError(f"text we can't vouch for: {value}")
+
+    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: Odd())
+    login = hub.login_hf_token(_Config(), "hf_abc")
+    assert login.stored_in == "hf-login" and login.store_error == "RuntimeError"

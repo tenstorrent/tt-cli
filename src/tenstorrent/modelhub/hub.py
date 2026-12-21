@@ -8,6 +8,7 @@ from __future__ import annotations
 import configparser
 import contextlib
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
@@ -150,14 +151,34 @@ def store_hf_token(config: ConfigStore, token: str) -> str:
     return name
 
 
-def login_hf_token(config: ConfigStore, token: str) -> tuple[str, str]:
-    """Check the token with the Hub and keep it: in tt's secrets store when that works,
-    else in Hugging Face's own login file, as `hf auth login` would. Returns
-    (account, where) with where "tt-secrets" or "hf-login" (hf_token's source names).
+@dataclass(frozen=True)
+class HfLogin:
+    """What `tt model login` did with a token: the Hub account it belongs to, where it
+    was kept ("tt-secrets" or "hf-login", hf_token's source names), the login file it
+    was written to (hf-login only), and why tt secrets couldn't keep it, when it was
+    there and failed."""
 
-    The fallback covers a store that isn't set up and one that is down, sealed or
-    unreachable, so a broken store never leaves a valid token unusable. A token the
-    Hub refuses is not kept anywhere."""
+    account: str
+    stored_in: str
+    file: Path | None = None
+    store_error: str | None = None
+
+
+def _store_error(exc: BaseException) -> str:
+    """One line on why tt secrets failed, for the user. A TTError's own words; for
+    anything else only its type, since its text is not ours to vouch for."""
+    if isinstance(exc, TTError):
+        return " ".join(str(part).strip() for part in (exc.what, exc.why) if part)
+    return type(exc).__name__
+
+
+def login_hf_token(config: ConfigStore, token: str) -> HfLogin:
+    """Check the token with the Hub and keep it: in tt's secrets store when that works,
+    else in Hugging Face's own login file, as `hf auth login` would.
+
+    The fallback covers a store that isn't set up and one that is down, sealed,
+    unreachable or refusing writes, so a broken store never leaves a valid token
+    unusable. A token the Hub refuses is not kept anywhere."""
     token = token.strip()
     if not token:
         raise TTError(
@@ -167,15 +188,17 @@ def login_hf_token(config: ConfigStore, token: str) -> tuple[str, str]:
             reason="model.login.token_empty",
         )
     name = hf_whoami(token)
+    store_error = None
     manager = hf_secrets_manager(config)
     if manager is not None:
         try:
             manager.put(HF_TOKEN_SECRET, token)
-            return name, "tt-secrets"
-        except Exception:  # noqa: BLE001 - any store trouble: keep it where HF would
-            pass
-    _write_hf_login_file(config, token)
-    return name, "hf-login"
+        except Exception as exc:  # noqa: BLE001 - any store trouble: keep it where HF would
+            store_error = _store_error(exc)
+        else:
+            return HfLogin(name, "tt-secrets")
+    path = _write_hf_login_file(config, token)
+    return HfLogin(name, "hf-login", file=path, store_error=store_error)
 
 
 def _write_hf_login_file(config: ConfigStore, token: str) -> Path:
