@@ -17,6 +17,17 @@ tag = "v4.0.0"
 sha256 = "6aa32fd0f8f66200e07272aaf419033a1823cf75c1e08369e481e20bf1a1e4a9"
 url_template = "https://github.com/tenstorrent/tt-sw-manifest/releases/download/{tag}/golden.json"
 
+[studio]
+# TT Studio's server (tenstorrent/studio2), installed on the card host by its own installer,
+# which also installs the tt Studio runs against and makes it the box's tt. `tt update` keeps
+# an installed Studio at this release (backends/studio_server.py): it downloads the release
+# bundle, checks it against `sha256` (the release's SHA256SUMS entry for the .tar.gz), and
+# reruns its installer with --update, which keeps the box's install options. It never
+# installs Studio where there is none and never moves it to an older release.
+version = "2.0.0-alpha.59"
+url_template = "https://github.com/tenstorrent/studio2/releases/download/v{version}/tt-studio2-{version}.tar.gz"
+sha256 = "9c273d46d5954b050617c28615836bb7a095da25522e8233f7b434f31ac10f7e"
+
 [tools.tt-installer]
 kind = "script"
 # Supports --versions=<channel|.ttis path>; the older --import-schema flag is gone.

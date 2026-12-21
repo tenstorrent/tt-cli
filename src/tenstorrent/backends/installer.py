@@ -18,6 +18,8 @@ import dataclasses
 import hashlib
 import os
 import re
+import shutil
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -34,6 +36,7 @@ from ..tools.manifest import (
 )
 from ..tools.registry import ToolRegistry, describe_processes
 from ..tools.runner import Runner
+from . import studio_server
 
 INSTALLER_TOOL = "tt-installer"
 
@@ -73,6 +76,7 @@ class UpdateResult:
     skipped: list[str] = field(default_factory=list)  # lazy, not installed
     failed: list[dict] = field(default_factory=list)  # {"tool", "error"}
     installer_ran: bool = False
+    studio_ran: bool = False  # TT Studio's server was updated to the pinned release
 
 
 # Oldest tt-installer release `tt update <semver>` can drive. Every flag we pass
@@ -220,6 +224,9 @@ class InstallerBackend:
             else:
                 action, current = "up-to-date", installed.version
             items.append(PlanItem(name, spec.kind, current, spec.golden_version, action))
+        studio = self.studio_plan_item()
+        if studio is not None:
+            items.append(studio)
         system_target = ", ".join(f"{k} {v}" for k, v in sorted(manifest.system.items()))
         if manifest.firmware:
             system_target += f", firmware {manifest.firmware}"
@@ -468,8 +475,8 @@ class InstallerBackend:
         skipped: list[str] = []
         failed: list[dict] = []
         for item in plan.items:
-            if item.kind == "system":
-                continue  # apply_system handles it
+            if item.kind in ("system", "studio"):
+                continue  # apply_system / apply_studio handle these
             if item.action == "external":
                 external.append(item.name)
                 ui.note(f"{item.name}: managed outside tt (override in effect), skipping")
@@ -533,6 +540,47 @@ class InstallerBackend:
             skipped=skipped,
             failed=failed,
         )
+
+    # -- TT Studio's server -----------------------------------------------------------
+    def studio_pin(self) -> studio_server.StudioPin | None:
+        manifest = self.registry.manifest
+        if not (manifest.studio_version and manifest.studio_url_template):
+            return None
+        return studio_server.StudioPin(
+            manifest.studio_version, manifest.studio_url_template, manifest.studio_sha256
+        )
+
+    def studio_plan_item(self, env_path: Path | None = None) -> PlanItem | None:
+        """Studio's row in the plan: kept at the pinned release once installed."""
+        pin = self.studio_pin()
+        if pin is None:
+            return None
+        installed = studio_server.installed_version(env_path or studio_server.STUDIO_ENV)
+        action = studio_server.plan_action(installed, pin.version)
+        return PlanItem(studio_server.STUDIO_COMPONENT, "studio", installed, pin.version, action)
+
+    def apply_studio(self, *, fetch: Callable[[str], bytes] | None = None) -> bool:
+        """Update an installed Studio to the pinned release. Returns whether it ran.
+
+        Its installer manages services, the firewall and /opt/studio2, so it runs under
+        sudo (which asks on a terminal, like tt-installer). It keeps the box's install
+        options (--update) and installs the tt that release pins as the box's tt."""
+        pin = self.studio_pin()
+        item = self.studio_plan_item()
+        if pin is None or item is None or item.action != "upgrade":
+            return False
+        ui = self.output.ui
+        with ui.step(f"Downloading TT Studio {pin.version}") as step:
+            data = studio_server.download_bundle(pin, fetch or fetch_https)
+            step.detail(f"{len(data) // (1024 * 1024)} MB, checksum verified" if pin.sha256 else "unpinned")
+        workdir = self.paths.data_dir / "studio" / pin.version
+        if workdir.exists():
+            shutil.rmtree(workdir)
+        root = studio_server.extract_bundle(data, workdir)
+        self.output.status(f"Updating TT Studio {item.current} → {pin.version} (its installer asks for sudo) …")
+        with ui.prompting():
+            self.runner.stream(studio_server.update_argv(root), tool="tt-studio", cwd=str(root))
+        return True
 
     def apply_system(
         self,

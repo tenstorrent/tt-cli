@@ -107,6 +107,11 @@ class Manifest:
     golden_sha256: str | None = None
     golden_url_template: str | None = None  # a {tag} slot
     golden_data: dict[str, str] | None = None  # raw golden.json map (debugging/provenance)
+    # The [studio] table: the TT Studio server release `tt update` keeps an installed
+    # Studio at (backends/studio_server.py). None when the supplement has none.
+    studio_version: str | None = None
+    studio_url_template: str | None = None  # a {version} slot
+    studio_sha256: str | None = None
 
     def spec(self, name: str) -> ToolSpec:
         try:
@@ -181,7 +186,11 @@ def _parse_supplement(text: str, origin: str) -> tuple[dict[str, ToolSpec], dict
             tools[name] = ToolSpec(name=name, **entry)
         except TypeError as exc:
             raise _config_error(origin, f"Bad supplement entry for tool {name!r}", str(exc)) from exc
-    return tools, dict(doc.get("golden", {}))
+    meta = dict(doc.get("golden", {}))
+    # [studio] rides along with the golden metadata under its own key.
+    if doc.get("studio"):
+        meta["studio"] = dict(doc["studio"])
+    return tools, meta
 
 
 def build_manifest(
@@ -212,6 +221,9 @@ def build_manifest(
         golden_sha256=golden_meta.get("sha256") or None,
         golden_url_template=golden_meta.get("url_template") or None,
         golden_data=golden or None,
+        studio_version=(golden_meta.get("studio") or {}).get("version") or None,
+        studio_url_template=(golden_meta.get("studio") or {}).get("url_template") or None,
+        studio_sha256=(golden_meta.get("studio") or {}).get("sha256") or None,
     )
 
 
