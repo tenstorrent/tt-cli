@@ -193,6 +193,9 @@ class BundleInfo:
     weights_bytes: int | None = None
     verified: bool = False  # in the curated community catalog, or a Tenstorrent copy
     copy_of: str | None = None  # for a Tenstorrent copy: the bundle it was copied from
+    # The Hub task its manifest's card declares (text-generation, text-to-image, …);
+    # like weights_repo, known only once installed. None means "not declared".
+    pipeline_tag: str | None = None
 
 
 def _cache_root() -> Path:
@@ -281,6 +284,25 @@ def engine_of(manifest: dict | None) -> str | None:
         if kind:
             return str(kind)
     return None
+
+
+def pipeline_tag_of(manifest: dict | None) -> str | None:
+    """The task a manifest's card declares: a container's `container.card`, a thin
+    bundle's `deps.card`. Only what the author stated — no per-kind guess."""
+    for section in ("container", "deps"):
+        card = ((manifest or {}).get(section) or {}).get("card") or {}
+        tag = card.get("pipeline_tag") if isinstance(card, dict) else None
+        if isinstance(tag, str) and tag.strip():
+            return tag.strip()
+    return None
+
+
+def installed_pipeline_tag(repo_id: str) -> str | None:
+    """The declared task of an installed bundle, or None."""
+    entry = installed_bundles().get(repo_id.lower())
+    if entry is None:
+        return None
+    return pipeline_tag_of(_manifest_for(str(entry.get("repo_id") or repo_id), entry))
 
 
 def kind_of(manifest: dict | None) -> str | None:
@@ -554,6 +576,7 @@ def local_bundles(config: ConfigStore | None = None) -> list[BundleInfo]:
                 weights_repo=weights_repo,
                 weights_bytes=weights_bytes,
                 verified=is_verified(repo_id, verified),
+                pipeline_tag=pipeline_tag_of(_manifest_for(repo_id, entry)),
             )
         )
     return found
@@ -743,9 +766,10 @@ def _enrich(
     for repo in repos:
         repo_id, engine, hardware = repo.id, repo.engine, repo.hardware
         entry = installed.get(repo_id.lower())
-        weights_repo = weights_bytes = None
+        weights_repo = weights_bytes = task = None
         if entry is not None:
             weights_repo, weights_bytes = _weights_state(repo_id, entry, sizes)
+            task = pipeline_tag_of(_manifest_for(repo_id, entry))
             # The manifest is authoritative; the tag is only a hint.
             engine = engine_for(repo_id, entry) or engine
             pulled = hardware_for(repo_id, entry)
@@ -768,6 +792,7 @@ def _enrich(
                 weights_bytes=weights_bytes,
                 verified=verified,
                 copy_of=repo.copy_of,
+                pipeline_tag=task,
             )
         )
     return bundles
