@@ -2445,9 +2445,13 @@ class _Store:
         self.values[path] = value
 
     def exists(self, path):
+        if self.down:
+            raise RuntimeError("down")
         return path in self.values
 
     def delete(self, path):
+        if self.down:
+            raise RuntimeError("down")
         self.values.pop(path, None)
 
 
@@ -2540,6 +2544,55 @@ def test_model_logout_removes_the_stored_token(runner, secrets_store):
     assert secrets_store.values == {} and "Removed" in result.output
     again = runner.invoke(app, ["model", "logout", "--json"])
     assert again.exit_code == 0 and json.loads(again.output)["removed"] is False
+
+
+@pytest.mark.fakes_only
+def test_model_logout_removes_the_file_a_fallback_login_wrote(
+    runner, fake_model_manager, secrets_store, isolated_dirs, monkeypatch
+):
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HF_TOKEN_PATH", raising=False)
+    secrets_store.values["huggingface/token"] = "hf_old"
+    secrets_store.down = True
+    assert runner.invoke(app, ["model", "login", "--token", "hf_new"]).exit_code == 0
+    token_file = isolated_dirs / "hf" / "token"
+    assert token_file.exists()
+    secrets_store.down = False
+    result = runner.invoke(app, ["model", "logout", "--json"])
+    assert result.exit_code == 0, result.output
+    out = json.loads(result.output)
+    assert out["removed"] and out["removed_secret"] and out["removed_file"] == str(token_file)
+    assert not token_file.exists() and secrets_store.values == {}
+
+
+@pytest.mark.fakes_only
+def test_model_logout_works_while_tt_secrets_is_down(
+    runner, fake_model_manager, secrets_store, isolated_dirs, monkeypatch
+):
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HF_TOKEN_PATH", raising=False)
+    secrets_store.down = True
+    assert runner.invoke(app, ["model", "login", "--token", "hf_new"]).exit_code == 0
+    result = runner.invoke(app, ["model", "logout"])
+    assert result.exit_code == 0, result.output
+    said = " ".join(result.output.split())
+    assert "Removed the Hugging Face login file tt wrote" in said
+    assert "run `tt model logout` again once it works" in said
+    assert not (isolated_dirs / "hf" / "token").exists()
+
+
+def test_model_logout_names_a_login_file_it_leaves_alone(
+    runner, secrets_store, isolated_dirs, monkeypatch
+):
+    monkeypatch.delenv("HF_TOKEN_PATH", raising=False)
+    token_file = isolated_dirs / "hf" / "token"
+    token_file.parent.mkdir(parents=True, exist_ok=True)
+    token_file.write_text("hf_theirs")
+    result = runner.invoke(app, ["model", "logout"])
+    assert result.exit_code == 0, result.output
+    assert "".join(str(token_file).split()) in "".join(result.output.split())
+    assert "hf auth logout" not in result.output
+    assert token_file.read_text() == "hf_theirs"
 
 # Stands in for a token left in the file. Deliberately not token-shaped, so secret
 # scanners do not mistake the fixture for a credential.

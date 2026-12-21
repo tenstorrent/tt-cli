@@ -2054,19 +2054,44 @@ def model_logout(
     verbose: VerboseFlag = False,
     no_color: NoColorFlag = False,
 ) -> None:
-    """Remove the Hugging Face token `tt model login` kept in tt's secrets store."""
+    """Remove the Hugging Face token `tt model login` kept: the one in tt secrets, and
+    the login file it wrote when tt secrets couldn't keep the token."""
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)
-    removed = hub.remove_hf_token(appctx.config)
+    out = hub.logout_hf_token(appctx.config)
+
+    def render(d) -> Text:
+        said = []
+        if d["removed_secret"]:
+            said.append(f"Removed the Hugging Face token from tt secrets ({d['key']}).")
+        if d["removed_file"]:
+            said.append(f"Removed the Hugging Face login file tt wrote: {d['removed_file']}")
+        if d["store_error"]:
+            said.append(
+                f"tt secrets couldn't be checked ({d['store_error']}): run `tt model logout` "
+                "again once it works, in case it still holds a token."
+            )
+        if not d["removed"]:
+            said.append("tt secrets holds no Hugging Face token.")
+            if d["other_file"]:
+                said.append(
+                    f"Hugging Face's own login file still holds one: {d['other_file']} "
+                    "tt didn't write it and leaves it alone; delete it to log out there too."
+                )
+        return Text(" ".join(said))
+
     appctx.output.emit(
-        {"removed": removed, "key": hub.HF_TOKEN_SECRET},
-        renderer=lambda d: Text(
-            f"Removed the Hugging Face token from tt secrets ({d['key']})."
-            if d["removed"]
-            else "tt secrets holds no Hugging Face token. A token in Hugging Face's own "
-            "store is removed with `hf auth logout`."
-        ),
+        {
+            "removed": out.removed_secret or out.removed_file is not None,
+            "key": hub.HF_TOKEN_SECRET,
+            "removed_secret": out.removed_secret,
+            "removed_file": str(out.removed_file) if out.removed_file else None,
+            "store_error": out.store_error,
+            "other_file": str(out.other_file) if out.other_file else None,
+        },
+        renderer=render,
     )
+
 
 def _catalog_listing(appctx, name: str, *, listed: bool, yes: bool) -> None:
     verb = "publish" if listed else "unpublish"

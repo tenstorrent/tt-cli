@@ -252,11 +252,26 @@ def test_store_hf_token_needs_a_store(monkeypatch):
     assert err.value.reason == "model.login.no_store"
 
 
-def test_remove_hf_token(monkeypatch):
+def test_logout_hf_token(monkeypatch, tmp_path):
+    _no_shell_token(monkeypatch, tmp_path)
     store = _FakeStore({hub.HF_TOKEN_SECRET: "hf_abc"})
     monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: store)
-    assert hub.remove_hf_token(_Config()) is True and store.values == {}
-    assert hub.remove_hf_token(_Config()) is False
+    assert hub.logout_hf_token(_Config()) == hub.HfLogout(True)
+    assert store.values == {}
+    assert hub.logout_hf_token(_Config()) == hub.HfLogout(False)
+
+
+def test_logout_with_the_store_down_and_nothing_else_to_remove_is_an_error(monkeypatch, tmp_path):
+    _no_shell_token(monkeypatch, tmp_path)
+
+    class Down(_FakeStore):
+        def exists(self, path):
+            raise TTError("down", reason="secrets.unreachable")
+
+    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: Down())
+    with pytest.raises(TTError) as err:
+        hub.logout_hf_token(_Config())
+    assert err.value.reason == "secrets.unreachable"
 
 
 def test_a_pull_passes_the_token_huggingface_hub_cannot_find(monkeypatch, tmp_path):

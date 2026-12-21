@@ -299,14 +299,57 @@ def _write_hf_login_file(config: ConfigStore, token: str) -> Path:
     return path
 
 
-def remove_hf_token(config: ConfigStore) -> bool:
-    """Delete the token `tt model login` kept in tt's secrets store. False when there
-    was none. A token in Hugging Face's own file is `hf auth logout`'s to remove."""
+@dataclass(frozen=True)
+class HfLogout:
+    """What `tt model logout` removed: the token in tt secrets, the login file tt's
+    fallback wrote, why tt secrets couldn't be checked (when tt removed the file but
+    the store failed), and a Hugging Face login file tt didn't write and left alone."""
+
+    removed_secret: bool
+    removed_file: Path | None = None
+    store_error: str | None = None
+    other_file: Path | None = None
+
+
+def logout_hf_token(config: ConfigStore) -> HfLogout:
+    """Remove every Hugging Face token `tt model login` kept: the one in tt secrets and
+    the login file it wrote when tt secrets failed. A store that fails is a TTError
+    unless the file was removed, so a logout while the store is down still works."""
+    removed_file = _forget_fallback_file(config)
+    removed_secret = False
+    store_error = None
     manager = hf_secrets_manager(config)
-    if manager is None or not manager.exists(HF_TOKEN_SECRET):
-        return False
-    manager.delete(HF_TOKEN_SECRET)
-    return True
+    if manager is not None:
+        try:
+            if manager.exists(HF_TOKEN_SECRET):
+                manager.delete(HF_TOKEN_SECRET)
+                removed_secret = True
+        except Exception as exc:  # noqa: BLE001 - reported, unless nothing was removed
+            if removed_file is None:
+                raise
+            store_error = _store_error(exc)
+    other_file = None
+    if not removed_secret and removed_file is None:
+        other_file = _hf_login_file(config)
+    return HfLogout(removed_secret, removed_file, store_error, other_file)
+
+
+def _hf_login_file(config: ConfigStore | None) -> Path | None:
+    """The Hugging Face login file hf_token would read ("hf-login"), when one holds a
+    token."""
+    candidates = []
+    token_path = os.environ.get("HF_TOKEN_PATH", "").strip()
+    if token_path:
+        candidates.append(Path(token_path).expanduser())
+    if config is not None:
+        candidates.append(hf_home_dir(config) / "token")
+    for path in candidates:
+        try:
+            if path.read_text().strip():
+                return path
+        except OSError:
+            continue
+    return None
 
 
 def hf_token(config: ConfigStore | None) -> tuple[str, str] | None:
@@ -335,19 +378,10 @@ def hf_token(config: ConfigStore | None) -> tuple[str, str] | None:
     secret = stored_hf_token(config)
     if secret:
         return secret, "tt-secrets"
-    candidates = []
-    token_path = os.environ.get("HF_TOKEN_PATH", "").strip()
-    if token_path:
-        candidates.append(Path(token_path).expanduser())
-    if config is not None:
-        candidates.append(hf_home_dir(config) / "token")
-    for path in candidates:
-        try:
-            stored = path.read_text().strip()
-        except OSError:
-            continue
-        if stored:
-            return stored, "hf-login"
+    path = _hf_login_file(config)
+    if path is not None:
+        with contextlib.suppress(OSError):
+            return path.read_text().strip(), "hf-login"
     return None
 
 
