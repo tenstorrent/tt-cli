@@ -16,9 +16,13 @@ folding a BundleInfo into a ModelInfo.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import os
 import re
+import warnings
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
@@ -347,6 +351,41 @@ def hardware_for(repo_id: str, entry: dict) -> list[str]:
     return _hardware_from_manifest(_manifest_for(repo_id, entry) or {})
 
 
+@contextlib.contextmanager
+def _quiet_hub() -> Iterator[None]:
+    """No progress bar and no Hub warning from huggingface_hub for the duration.
+
+    hf_hub_download draws a tqdm bar for every file, and logs the Hub's
+    X-HF-Warning header ("You are sending unauthenticated requests ..." when
+    there is no token) straight to stderr. For a manifest of a few kB that is
+    noise, and in `tt serve` it lands above the checklist, broken at the
+    terminal's edge. tt-model hides its bars for its own manifest fetch the same
+    way (hub.progress_bridge)."""
+    from huggingface_hub.utils import (
+        are_progress_bars_disabled,
+        disable_progress_bars,
+        enable_progress_bars,
+    )
+
+    log = logging.getLogger("huggingface_hub")
+    level = log.level
+    # Bars someone else turned off stay off; only the ones hidden here come back.
+    hide_bars = not are_progress_bars_disabled()
+    if hide_bars:
+        with warnings.catch_warnings():
+            # HF_HUB_DISABLE_PROGRESS_BARS=0 keeps the bars on, and says so in a
+            # warning of its own.
+            warnings.simplefilter("ignore")
+            disable_progress_bars()
+    log.setLevel(max(level, logging.ERROR))
+    try:
+        yield
+    finally:
+        log.setLevel(level)
+        if hide_bars:
+            enable_progress_bars()
+
+
 def hub_manifest(repo_id: str) -> dict | None:
     """A bundle's manifest fetched from the Hub, or None on any failure."""
     try:
@@ -355,7 +394,9 @@ def hub_manifest(repo_id: str) -> dict | None:
         # A private bundle's manifest needs the token, which may be in tt's secrets
         # store, where huggingface_hub doesn't look.
         token = (hub.hf_token(ConfigStore(get_paths())) or (None,))[0]
-        manifest = json.loads(Path(hf_hub_download(repo_id, MANIFEST_NAME, token=token)).read_text())
+        with _quiet_hub():
+            path = hf_hub_download(repo_id, MANIFEST_NAME, token=token)
+        manifest = json.loads(Path(path).read_text())
     except Exception:  # noqa: BLE001 — network/404/auth/malformed all mean "unknown"
         return None
     return manifest if isinstance(manifest, dict) else None
