@@ -70,8 +70,8 @@ This is not an exhaustive list. For the full list of commands and options in eac
 | `tt model check [PROMPT]` | Send the served model a request suited to its task (chat, tool call, image, embedding); unknown options go into the request body (`--max-tokens 40`), `--print` shows the curl instead |
 | `tt model stop NAME...` | Stop running model servers; when studio deployed one, studio stops the model and then its own containers and services (`--profile` to stop only one profile of a bundle; `tt model stop $(tt model ps --names)` stops everything) |
 | `tt model rm NAME` | Remove a model's local artifacts, keeping its weights unless `--include-weights` (`--dry-run`, `--yes`) |
-| `tt model login` | Log in to the Hugging Face Hub for gated or private bundles and weights (`--token`, or piped/prompted). With `tt secrets` set up, the token is kept there, encrypted, instead of Hugging Face's plain token file |
-| `tt model logout` | Remove the Hugging Face token `tt model login` kept in `tt secrets` |
+| `tt model login` | Log in to the Hugging Face Hub for gated or private bundles and weights (`--token`, or piped/prompted). With `tt secrets` set up, the token is kept there, encrypted, instead of Hugging Face's plain token file; if the store can't keep it, the token goes to that file and tt says which file and why |
+| `tt model logout` | Remove the Hugging Face token `tt model login` kept: the one in `tt secrets`, and the login file it wrote when `tt secrets` couldn't keep the token |
 | `tt model publish` / `unpublish` | List or delist your pushed bundle in the community catalog; `tt model package` / `package-thin` / `push` forward to tt-model's authoring commands unchanged |
 | `tt model ps` | Model servers running on this machine: name, backend, port, health, uptime (`--all` includes stopped containers; `--no-probe` skips the HTTP health check; `--names`/`-n` prints only the names) |
 | `tt model logs NAME` | Output of a served model: the newest tt-inference-server log file for a catalog model, or `tt-model logs` for a bundle (`--follow`; `--tail N`; `--since` needs a running container; `--profile` for bundles) |
@@ -144,7 +144,7 @@ tt launch jupyter                      # a notebook here — the one client need
 
 `tt model info` shows the paths a model is served by (`inference-server, studio` for a model both offer). `--inference-server`, `--studio` or `--model-manager` forces a path and refuses one the model does not offer. With no model, `tt serve --studio` (or `--inference-server`, `--model-manager`) lists what that path serves on this machine and asks for a number; the picker needs a terminal and is off under `--json`/`--quiet`.
 
-Every path inherits a Hugging Face token: `HF_TOKEN` from the shell if set, else the token `tt model login` kept in `tt secrets` (`huggingface/token`), else the token `hf auth login` stored (`HF_TOKEN_PATH`, then `<HF_HOME>/token`). `tt serve --dry-run` names the source without printing the token.
+Every path inherits a Hugging Face token: `HF_TOKEN` from the shell if set, else the token `tt model login` kept (in `tt secrets` as `huggingface/token`, or in the login file it wrote when `tt secrets` couldn't keep it, which then comes first), else the token `hf auth login` stored (`HF_TOKEN_PATH`, then `<HF_HOME>/token`). `tt serve --dry-run` names the source without printing the token.
 
 ## Coding agents with `tt agent`
 

@@ -224,34 +224,6 @@ def test_no_store_means_no_secrets_lookup(monkeypatch, tmp_path):
     assert hub.stored_hf_token(None) is None
 
 
-def test_store_hf_token_checks_the_token_before_keeping_it(monkeypatch):
-    store = _FakeStore()
-    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: store)
-    monkeypatch.setattr(hub, "hf_whoami", lambda token: "ada")
-    assert hub.store_hf_token(_Config(), "  hf_abc\n") == "ada"
-    assert store.values == {hub.HF_TOKEN_SECRET: "hf_abc"}
-
-
-def test_a_refused_token_is_not_stored(monkeypatch):
-    store = _FakeStore()
-    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: store)
-
-    def refuse(token):
-        raise TTError("refused", reason="model.login.token_invalid")
-
-    monkeypatch.setattr(hub, "hf_whoami", refuse)
-    with pytest.raises(TTError) as err:
-        hub.store_hf_token(_Config(), "hf_bad")
-    assert err.value.reason == "model.login.token_invalid" and store.values == {}
-
-
-def test_store_hf_token_needs_a_store(monkeypatch):
-    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: None)
-    with pytest.raises(TTError) as err:
-        hub.store_hf_token(_Config(), "hf_abc")
-    assert err.value.reason == "model.login.no_store"
-
-
 def test_logout_hf_token(monkeypatch, tmp_path):
     _no_shell_token(monkeypatch, tmp_path)
     store = _FakeStore({hub.HF_TOKEN_SECRET: "hf_abc"})

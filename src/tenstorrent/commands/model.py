@@ -1970,8 +1970,10 @@ def model_login(
     """Log in to the Hugging Face Hub for gated or private bundles and weights.
 
     With tt's secrets store set up (`tt secrets init`), the token is checked with the
-    Hub and kept there, encrypted, where every tt pull and serve finds it. Without
-    one, it goes to Hugging Face's own token store, so `hf auth login` and tt agree.
+    Hub and kept there, encrypted, where every tt pull and serve finds it. If the store
+    can't keep it (stopped, sealed, unreachable or refusing writes), the token goes to
+    Hugging Face's own login file instead, as it does without a store, and tt uses that
+    file until a later login reaches tt secrets or `tt model logout` removes it.
     """
     appctx = get_app_context(ctx)
     appctx.output.apply_flags(json_mode=json_mode, quiet=quiet, verbose=verbose, no_color=no_color)

@@ -126,32 +126,6 @@ def hf_whoami(token: str) -> str:
     return str((info or {}).get("name") or "")
 
 
-def store_hf_token(config: ConfigStore, token: str) -> str:
-    """Check the token with the Hub and keep it in tt's secrets store, where every
-    tt pull and serve finds it (hf_token). Returns the Hub account name. Needs a
-    store tt holds the keys for (hf_secrets_manager); TTError otherwise."""
-    token = token.strip()
-    if not token:
-        raise TTError(
-            "No token was given.",
-            next_step="Pass the token, or run `tt model login` at a terminal to be prompted.",
-            exit_code=ExitCode.USAGE,
-            reason="model.login.token_empty",
-        )
-    manager = hf_secrets_manager(config)
-    if manager is None:
-        raise TTError(
-            "tt's secrets store isn't set up, so tt has nowhere safe to keep the token.",
-            next_step="Run `tt secrets init` first, or log in with `hf auth login`, which "
-            "keeps the token in a plain file.",
-            exit_code=ExitCode.CONFIG,
-            reason="model.login.no_store",
-        )
-    name = hf_whoami(token)
-    manager.put(HF_TOKEN_SECRET, token)
-    return name
-
-
 @dataclass(frozen=True)
 class HfLogin:
     """What `tt model login` did with a token: the Hub account it belongs to, where it
