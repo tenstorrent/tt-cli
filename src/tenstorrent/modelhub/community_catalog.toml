@@ -18,6 +18,8 @@
 #               derived from these.
 # validation    sweep (the QuietBox 2 sweep) | separate (validated on its own).
 # validated_on  YYYY-MM-DD, when known.
+# pipeline_tag  The Hub's pipeline_tag ("robotics", ...), so listings can filter
+#               on it without a Hub call. Omit when unknown.
 
 schema_version = 1
 
@@ -67,6 +69,7 @@ engine = "tt-dit-server"
 hardware = ["p150"]
 validation = "sweep"
 validated_on = "2026-09-25"
+pipeline_tag = "robotics"
 
 [[bundle]]
 repo = "changh95/GR00T-N1.6-3B-p150"
@@ -75,6 +78,7 @@ engine = "tt-dit-server"
 hardware = ["p150"]
 validation = "sweep"
 validated_on = "2026-09-25"
+pipeline_tag = "robotics"
 
 [[bundle]]
 repo = "changh95/GR00T-N1.7-3B-p150"
@@ -83,6 +87,7 @@ engine = "tt-dit-server"
 hardware = ["p150"]
 validation = "sweep"
 validated_on = "2026-09-25"
+pipeline_tag = "robotics"
 
 [[bundle]]
 repo = "changh95/hamer-p150"
@@ -155,6 +160,7 @@ engine = "tt-dit-server"
 hardware = ["p150"]
 validation = "sweep"
 validated_on = "2026-09-25"
+pipeline_tag = "robotics"
 
 [[bundle]]
 repo = "changh95/RLDX-1-PT-p150"
@@ -163,6 +169,7 @@ engine = "tt-dit-server"
 hardware = ["p150"]
 validation = "sweep"
 validated_on = "2026-09-25"
+pipeline_tag = "robotics"
 
 [[bundle]]
 repo = "changh95/sam3-p150"
@@ -195,6 +202,7 @@ engine = "tt-dit-server"
 hardware = ["p150"]
 validation = "sweep"
 validated_on = "2026-09-25"
+pipeline_tag = "robotics"
 
 [[bundle]]
 repo = "jashansinghTT/gpt-oss-120b-blackhole-fast"

@@ -32,7 +32,7 @@ from ..tools.manifest import (
     golden_cache_write,
     parse_golden,
 )
-from ..tools.registry import ToolRegistry
+from ..tools.registry import ToolRegistry, describe_processes
 from ..tools.runner import Runner
 
 INSTALLER_TOOL = "tt-installer"
@@ -488,6 +488,17 @@ class InstallerBackend:
                     ui.note(f"{item.name} {item.current} is up to date", marker="✓")
                 self._after_install(item.name, offline=offline)
                 continue
+            # An upgrade replaces the tool's venv: never under a process running from it
+            # (the TT-Robotics web app, a training run), whose files would vanish.
+            users = self.registry.processes_using(item.name) if item.action == "upgrade" else []
+            if users:
+                who = describe_processes(users)
+                failed.append({"tool": item.name, "error": f"in use ({who})"})
+                self.output.warn(
+                    f"{item.name} was not updated: it is in use ({who}). "
+                    "Run `tt update` again once that stops."
+                )
+                continue
             spec = self.registry.spec(item.name)
             # The error is carried out of the block rather than handled inside it:
             # a `continue` in a `with` body exits the context manager and skips
@@ -502,8 +513,16 @@ class InstallerBackend:
             if error is not None:
                 failed.append({"tool": item.name, "error": error.what})
                 # Actionable, so never folded — and rendered after the step
-                # collapses, not inside it.
-                self.output.warn(f"{item.name} was not updated: {error.what}")
+                # collapses, not inside it. The warning is all a failed tool gets, so
+                # when the tool itself failed (a build, say) it names the log that
+                # says why; "--offline forbids downloading it" needs no log.
+                log = error.details.get("log_path")
+                if error.exit_code != ExitCode.TOOL_FAILED:
+                    log = None
+                self.output.warn(
+                    f"{item.name} was not updated: {error.what}"
+                    + (f" Full output: {log}" if log else "")
+                )
                 continue
             updated.append(item.name)
             self._after_install(item.name, offline=offline)

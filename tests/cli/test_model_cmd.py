@@ -1416,6 +1416,36 @@ def test_model_list_community_only_skips_the_catalog(
     assert {m["name"] for m in payload["models"]} == {"ns/alpha"}
 
 
+ROBOTICS_BUNDLES = {
+    "changh95/GR00T-N1.5-3B-p150",
+    "changh95/GR00T-N1.6-3B-p150",
+    "changh95/GR00T-N1.7-3B-p150",
+    "changh95/RLDX-1-PT-p150",
+    "changh95/RLDX-1-PT-IMG-p150",
+    "changh95/xvla-base-p150",
+}
+
+
+def test_model_list_json_tags_the_shipped_robotics_bundles_without_the_hub(
+    runner, monkeypatch, isolated_dirs
+):
+    """How `tt robotics list` picks its policies: the Hub's pipeline_tag, carried by
+    the shipped catalog so the curated rows need no Hub call."""
+    from tenstorrent.modelhub import bundles
+
+    def hub(*args, **kw):  # pragma: no cover - the Hub must not be reached
+        raise AssertionError("the Hub was queried for curated rows")
+
+    monkeypatch.delenv("TT_COMMUNITY_CATALOG_PATH")  # the shipped catalog, not the fixture's
+    monkeypatch.setattr(bundles, "search_community", _real_community)
+    monkeypatch.setattr("huggingface_hub.HfApi.list_models", hub)
+    monkeypatch.setattr(bundles, "hub_manifest", hub)
+    result = runner.invoke(app, ["model", "list", "--community", "--json", "--hw", "p300x2"])
+    assert result.exit_code == 0, result.output
+    tags = {m["name"]: m["pipeline_tag"] for m in _json_payload(result.output)["models"]}
+    assert {name for name, tag in tags.items() if tag == "robotics"} == ROBOTICS_BUNDLES
+
+
 def test_model_list_catalog_only_skips_the_hub(runner, monkeypatch, isolated_dirs):
     """--catalog must never query the Hub — it is the fast, network-free path."""
     def boom(**kw):  # pragma: no cover - the Hub must not be reached

@@ -298,7 +298,8 @@ class OutputManager:
         if err.next_step:
             body.append(f"\n→ {err.next_step}", style="bold cyan")
         log_path = err.details.get("log_path")
-        if log_path:
+        # A streamed tool's failure already names the log as its next step.
+        if log_path and str(log_path) not in (err.next_step or ""):
             body.append(f"\nFull output: {log_path}", style="dim")
         self.status_console.print(
             Panel(body, title=f"error [{err.exit_code.name}]", border_style="red", expand=False)

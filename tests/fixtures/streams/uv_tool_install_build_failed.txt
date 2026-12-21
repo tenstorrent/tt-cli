@@ -1,0 +1,21 @@
+   Updating file:///work/tacit (3e6898a80017e123abc6b26d90392dd488d31b52)
+    Updated file:///work/tacit (3e6898a80017e123abc6b26d90392dd488d31b52)
+Resolved 1 package in 97ms
+   Building fakebot @ git+file:///work/tacit@3e6898a80017e123abc6b26d90392dd488d31b52
+error: Failed to build `fakebot @ git+file:///work/tacit@3e6898a80017e123abc6b26d90392dd488d31b52`
+  cause: The build backend returned an error
+  cause: Call to `hatchling.build.build_wheel` failed (exit status: 1)
+
+         [stderr]
+         Traceback (most recent call last):
+           File "<string>", line 11, in <module>
+           File "/work/cache/builds-v0/.tmpy6DbGz/lib/python3.12/site-packages/hatchling/build.py", line 58, in build_wheel
+             return os.path.basename(next(builder.build(directory=wheel_directory, versions=["standard"])))
+                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+           File "/work/cache/builds-v0/.tmpy6DbGz/lib/python3.12/site-packages/hatchling/builders/plugin/interface.py", line 158, in build
+             build_hook.initialize(version, build_data)
+           File "/work/cache/git-v2/checkouts/cbeeb7a80d554df6/3e6898a/hatch_build.py", line 6, in initialize
+             raise RuntimeError("web/dist is missing")
+         RuntimeError: web/dist is missing
+
+hint: Build failures usually indicate a problem with the package or the build environment
