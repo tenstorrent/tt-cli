@@ -10,6 +10,8 @@ tt launch list              # 2. see which clients are available here
 tt launch openwebui         # 3. connect one
 ```
 
+`tt launch` never serves a model: every client connects to one that is already running. An app that serves its own models has a command of its own instead, such as [`tt deep-research`](deep-research.md) (beta channel).
+
 There are three kinds of client. For the first two the difference is **who installs it**; the third, a notebook, is the one that does not need a model at all.
 
 ## Web UIs: tt pulls and runs them for you

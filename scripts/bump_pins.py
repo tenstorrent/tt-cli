@@ -21,6 +21,7 @@ What it does, per upstream:
 * **tt-inference-server** — latest release; the bundled release_model_spec.json is
   replaced verbatim from that tag, after checking it parses under our catalog code.
 * **tt-model-manager** — head of the default branch (upstream publishes no tags).
+* **tt-deep-research** — head of the default branch, the same way.
 * **tt-studio** — latest version on PyPI, the package `uv tool install` pins.
 * **OpenBao ([images.openbao])** — latest GitHub release of openbao/openbao; the tag's
   multi-arch index digest is read from Docker Hub, so the pin stays immutable.
@@ -65,6 +66,7 @@ INSTALLER_REPO = "tenstorrent/tt-installer"
 MANIFEST_REPO = "tenstorrent/tt-sw-manifest"
 INFERENCE_REPO = "tenstorrent/tt-inference-server"
 MODEL_MANAGER_REPO = "tenstorrent/tt-model-manager"
+DEEP_RESEARCH_REPO = "rnabeelTT/tt-deep-research"
 STUDIO_PACKAGE = "tt-studio"
 OPENBAO_REPO = "openbao/openbao"
 
@@ -318,20 +320,29 @@ def bump_studio(plan: Plan, gh: GitHub) -> None:
     plan.changes.append(Change("tt-studio", old, version))
 
 
-def bump_model_manager(plan: Plan, gh: GitHub) -> None:
-    tool = plan.supplement["tools"]["tt-model"]
+def _bump_to_branch_head(plan: Plan, gh: GitHub, tool_name: str, repo: str, component: str) -> None:
+    """A tool pinned to a commit: move it to the head of its repo's default branch."""
+    tool = plan.supplement["tools"][tool_name]
     old = str(tool["golden_version"])
-    branch, sha, date = gh.default_branch_head(MODEL_MANAGER_REPO)
-    tags = gh.tags(MODEL_MANAGER_REPO)
+    branch, sha, date = gh.default_branch_head(repo)
+    tags = gh.tags(repo)
     if tags:
         plan.notes.append(
-            f"tt-model-manager now publishes tags ({', '.join(tags[:3])}); the pin is still a "
+            f"{repo.split('/')[1]} now publishes tags ({', '.join(tags[:3])}); the pin is still a "
             f"`{branch}` commit — consider switching supplement.toml to a tagged release."
         )
     if sha == old:
         return
     tool["golden_version"] = sha
-    plan.changes.append(Change("tt-model (tt-model-manager)", old[:12], sha[:12], [f"`{branch}` head as of {date}."]))
+    plan.changes.append(Change(component, old[:12], sha[:12], [f"`{branch}` head as of {date}."]))
+
+
+def bump_model_manager(plan: Plan, gh: GitHub) -> None:
+    _bump_to_branch_head(plan, gh, "tt-model", MODEL_MANAGER_REPO, "tt-model (tt-model-manager)")
+
+
+def bump_deep_research(plan: Plan, gh: GitHub) -> None:
+    _bump_to_branch_head(plan, gh, "tt-deep-research", DEEP_RESEARCH_REPO, "tt-deep-research")
 
 
 def bump_openbao(plan: Plan, gh: GitHub) -> None:
@@ -370,6 +381,7 @@ def build_plan(supplement_text: str, tests_workflow: str, gh: GitHub) -> Plan:
     bump_inference_server(plan, gh)
     bump_studio(plan, gh)
     bump_model_manager(plan, gh)
+    bump_deep_research(plan, gh)
     bump_openbao(plan, gh)
     if plan.changed:
         plan.files[SUPPLEMENT] = tomlkit.dumps(plan.supplement).encode("utf-8")
@@ -402,6 +414,11 @@ _REVIEW_ITEMS = {
         "Re-check the `.serve.pid` file and `[vLLM self-contained: ` line a bare-metal bundle "
         "serve leaves (upstream src/tt_kernel/cli.py), which `tt model ps` and the boot "
         "watcher read.",
+    ],
+    "tt-deep-research": [
+        "Re-check the `ttdr up --recipe <recipe>` / `ttdr down` / `ttdr recipes --json` / "
+        "`ttdr image-tag` / $TTDR_HOME contract that src/tenstorrent/deep_research.py reads, "
+        "against the new commit.",
     ],
     "tt-studio": [
         "Re-check the `tt-studio` command's `run <model>`, `--stop-model <model>` and `--stop` "

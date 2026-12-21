@@ -377,7 +377,7 @@ validation = "separate"
 repo = "raahemnabeel/inkling-2-mini"
 kind = "container"
 engine = "vllm-plugin"
-hardware = ["p150", "p150x2", "p150x4", "p300", "p300x2"]
+hardware = ["p100", "p150", "p150x2", "p150x4", "p300", "p300x2"]
 validation = "separate"
 
 [[bundle]]
@@ -407,21 +407,21 @@ validated_on = "2026-10-06"
 repo = "raahemnabeel/qwen3-reranker-4b"
 kind = "container"
 engine = "tt-dit-server"
-hardware = ["p150", "p150x2", "p150x4", "p300", "p300x2"]
+hardware = ["p100", "p150", "p150x2", "p150x4", "p300", "p300x2"]
 validation = "separate"
 
 [[bundle]]
 repo = "raahemnabeel/qwen3-vl-embedding-8b"
 kind = "container"
 engine = "tt-dit-server"
-hardware = ["p150", "p150x2", "p150x4", "p300", "p300x2"]
+hardware = ["p100", "p150", "p150x2", "p150x4", "p300", "p300x2"]
 validation = "separate"
 
 [[bundle]]
 repo = "raahemnabeel/qwen3-vl-reranker-8b"
 kind = "container"
 engine = "tt-dit-server"
-hardware = ["p150", "p150x2", "p150x4", "p300", "p300x2"]
+hardware = ["p100", "p150", "p150x2", "p150x4", "p300", "p300x2"]
 validation = "separate"
 
 [[bundle]]
