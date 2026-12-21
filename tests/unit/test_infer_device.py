@@ -39,6 +39,7 @@ def test_empty_and_unknown_are_none():
         ("n150 L", ["a", "b", "c", "d"], "n150x4"),
         ("n300 R", ["a", "a"], "n300"),  # 2 asic entries sharing 1 board_id = 1 board
         ("n300 L", ["a", "a", "b", "b", "c", "c", "d", "d"], "t3k"),
+        ("p150a", ["a", "b"], "p150x2"),  # two p150 cards (a QuietBox-class desktop)
         ("p150b", ["a", "b", "c", "d"], "p150x4"),
         ("p300c", ["a", "a", "b", "b", "c", "c"], None),  # 3x p300: unmapped count
     ],

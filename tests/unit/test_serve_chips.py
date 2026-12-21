@@ -54,6 +54,7 @@ def _model(model_type, *devices, mesh=None):
         (_model("audio", "p150", "p300x2", mesh="p150.textproto"), "p300x2", "p150"),
         (_model("llm", "p150", "p300x2"), "p300x2", "p300x2"),
         (_model("llm", "p150", "p150x4"), "p150x4", "p150"),
+        (_model("llm", "p150"), "p150x2", "p150"),  # two p150 cards: one chip of them
         (_model("image", "p300x2"), "p300x2", "p300x2"),
         (_model("llm", "n300", "t3k"), "t3k", "t3k"),
         (_model("cnn", "n300", "t3k"), "t3k", "n300"),
