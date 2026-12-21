@@ -328,3 +328,41 @@ def test_a_refused_token_is_kept_nowhere(monkeypatch, tmp_path):
     with pytest.raises(TTError):
         hub.login_hf_token(_Config(), "hf_bad")
     assert not (tmp_path / "token").exists() and store.values == {}
+
+
+def test_the_login_file_stays_owner_only_with_a_leftover_temp_file(monkeypatch, tmp_path):
+    _no_shell_token(monkeypatch, tmp_path)
+    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: None)
+    monkeypatch.setattr(hub, "hf_whoami", lambda token: "ada")
+    leftover = tmp_path / ".token.tmp"
+    leftover.write_text("")
+    leftover.chmod(0o644)
+    hub.login_hf_token(_Config(), "hf_abc")
+    assert (tmp_path / "token").stat().st_mode & 0o777 == 0o600
+
+
+def test_the_login_file_is_not_written_through_a_planted_link(monkeypatch, tmp_path):
+    _no_shell_token(monkeypatch, tmp_path)
+    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: None)
+    monkeypatch.setattr(hub, "hf_whoami", lambda token: "ada")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_text("")
+    (tmp_path / ".token.tmp").symlink_to(elsewhere)
+    hub.login_hf_token(_Config(), "hf_abc")
+    assert elsewhere.read_text() == ""
+    token_file = tmp_path / "token"
+    assert not token_file.is_symlink() and token_file.read_text() == "hf_abc"
+
+
+def test_a_login_file_that_cannot_be_written_is_a_clean_error(monkeypatch, tmp_path):
+    _no_shell_token(monkeypatch, tmp_path)
+    target = tmp_path / "custom"
+    target.mkdir()  # HF_TOKEN_PATH names a directory
+    monkeypatch.setenv("HF_TOKEN_PATH", str(target))
+    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: None)
+    monkeypatch.setattr(hub, "hf_whoami", lambda token: "ada")
+    with pytest.raises(TTError) as err:
+        hub.login_hf_token(_Config(), "hf_abc")
+    assert err.value.reason == "model.login.not_kept"
+    assert "hf_abc" not in str(err.value.what) + str(err.value.why)
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".")]  # no stray temp file

@@ -178,17 +178,38 @@ def login_hf_token(config: ConfigStore, token: str) -> tuple[str, str]:
     return name, "hf-login"
 
 
-def _write_hf_login_file(config: ConfigStore, token: str) -> None:
+def _write_hf_login_file(config: ConfigStore, token: str) -> Path:
     """Write the token where hf_token's "hf-login" source reads it (HF_TOKEN_PATH, else
-    <hf_home>/token), owner-only, replacing the file in one step."""
+    <hf_home>/token), owner-only, replacing the file in one step. Returns the path.
+
+    The temporary file gets a fresh random name, created 0600 with O_EXCL (mkstemp),
+    so nothing left over or planted next to the token can widen its mode or redirect
+    the write. A file that can't be written is a TTError, with no temporary file left."""
+    import tempfile
+
     configured = os.environ.get("HF_TOKEN_PATH", "").strip()
     path = Path(configured).expanduser() if configured else hf_home_dir(config) / "token"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(token)
-    os.replace(tmp, path)
+    tmp = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+        with os.fdopen(fd, "w") as f:
+            f.write(token)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError as exc:
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+        raise TTError(
+            f"Could not write the Hugging Face login file {path}.",
+            why=exc.strerror or type(exc).__name__,
+            next_step="Check `tt secrets status`, or set HF_TOKEN_PATH to a writable file.",
+            exit_code=ExitCode.ERROR,
+            reason="model.login.not_kept",
+        ) from None
+    return path
 
 
 def remove_hf_token(config: ConfigStore) -> bool:
