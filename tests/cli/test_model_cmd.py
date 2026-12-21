@@ -2431,6 +2431,11 @@ class _Store:
 
     down = False
 
+    def get(self, path):
+        if self.down:
+            raise RuntimeError("down")
+        return self.values.get(path)
+
     def put(self, path, value):
         if self.down:
             from tenstorrent.errors import TTError
@@ -2503,6 +2508,29 @@ def test_model_login_fallback_says_why_and_names_the_file(
     assert "OpenBaoissealed.Theunsealkeywasrefused." in said
     assert "".join(str(tmp_path / "custom" / "tok").split()) in said
     assert "hf_abc" not in result.output
+
+
+@pytest.mark.fakes_only
+def test_after_a_fallback_login_an_older_token_in_tt_secrets_no_longer_wins(
+    runner, fake_model_manager, secrets_store, isolated_dirs, monkeypatch
+):
+    from tenstorrent.config.paths import get_paths
+    from tenstorrent.config.store import ConfigStore
+    from tenstorrent.modelhub import hub
+
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HF_TOKEN_PATH", raising=False)
+    secrets_store.values["huggingface/token"] = "hf_old"
+    secrets_store.down = True
+    result = runner.invoke(app, ["model", "login", "--token", "hf_new"])
+    assert result.exit_code == 0, result.output
+    secrets_store.down = False  # `tt secrets init` brought the store back
+    assert hub.hf_token(ConfigStore(get_paths())) == ("hf_new", "hf-login")
+
+    again = runner.invoke(app, ["model", "login", "--token", "hf_newer"])
+    assert again.exit_code == 0, again.output
+    assert "Removed the login file tt wrote earlier" in " ".join(again.output.split())
+    assert hub.hf_token(ConfigStore(get_paths())) == ("hf_newer", "tt-secrets")
 
 
 def test_model_logout_removes_the_stored_token(runner, secrets_store):

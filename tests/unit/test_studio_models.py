@@ -3,6 +3,7 @@
 
 """The studio catalog source and its merge with the support list."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -172,8 +173,10 @@ class _FakeStore:
             raise TTError("down", reason="secrets.unreachable")
         return self.values.get(path)
 
+    read_only = False
+
     def put(self, path, value):
-        if self.down:
+        if self.down or self.read_only:
             raise TTError("down", reason="secrets.unreachable")
         self.values[path] = value
 
@@ -381,3 +384,65 @@ def test_the_store_error_is_reported_but_only_by_type_when_it_is_not_ours(monkey
     monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: Odd())
     login = hub.login_hf_token(_Config(), "hf_abc")
     assert login.stored_in == "hf-login" and login.store_error == "RuntimeError"
+
+
+
+# -- a fallback login is newer than whatever tt secrets still holds ------------------------
+class _ConfigWithData(_Config):
+    def __init__(self, data_dir):
+        self.paths = type("P", (), {"data_dir": data_dir})()
+
+
+def test_a_fallback_login_wins_over_an_older_token_in_tt_secrets(monkeypatch, tmp_path):
+    """The store was down for the login, then came back with an older token."""
+    _no_shell_token(monkeypatch, tmp_path)
+    config = _ConfigWithData(tmp_path / "data")
+    store = _FakeStore({hub.HF_TOKEN_SECRET: "hf_old"}, down=True)
+    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: store)
+    monkeypatch.setattr(hub, "hf_whoami", lambda token: "ada")
+    assert hub.login_hf_token(config, "hf_new").stored_in == "hf-login"
+    store.down = False
+    assert hub.hf_token(config) == ("hf_new", "hf-login")
+
+
+def test_a_fallback_login_wins_when_the_store_reads_but_will_not_write(monkeypatch, tmp_path):
+    _no_shell_token(monkeypatch, tmp_path)
+    config = _ConfigWithData(tmp_path / "data")
+    store = _FakeStore({hub.HF_TOKEN_SECRET: "hf_old"})
+    store.read_only = True
+    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: store)
+    monkeypatch.setattr(hub, "hf_whoami", lambda token: "ada")
+    hub.login_hf_token(config, "hf_new")
+    assert hub.hf_token(config) == ("hf_new", "hf-login")
+
+
+def test_a_login_that_reaches_tt_secrets_removes_the_fallback_file(monkeypatch, tmp_path):
+    _no_shell_token(monkeypatch, tmp_path)
+    config = _ConfigWithData(tmp_path / "data")
+    store = _FakeStore(down=True)
+    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: store)
+    monkeypatch.setattr(hub, "hf_whoami", lambda token: "ada")
+    hub.login_hf_token(config, "hf_one")
+    store.down = False
+    login = hub.login_hf_token(config, "hf_two")
+    assert login.stored_in == "tt-secrets" and login.removed_file == tmp_path / "token"
+    assert not (tmp_path / "token").exists()
+    assert hub.hf_token(config) == ("hf_two", "tt-secrets")
+
+
+def test_a_login_file_rewritten_since_is_not_treated_as_tts(monkeypatch, tmp_path):
+    """After the fallback, `hf auth login` rewrote the file: it is the user's now."""
+    _no_shell_token(monkeypatch, tmp_path)
+    config = _ConfigWithData(tmp_path / "data")
+    store = _FakeStore({hub.HF_TOKEN_SECRET: "hf_old"}, down=True)
+    monkeypatch.setattr(hub, "hf_secrets_manager", lambda config: store)
+    monkeypatch.setattr(hub, "hf_whoami", lambda token: "ada")
+    hub.login_hf_token(config, "hf_new")
+    token_file = tmp_path / "token"
+    token_file.write_text("hf_theirs")
+    os.utime(token_file, ns=(1, 1))
+    store.down = False
+    assert hub.fallback_login_file(config) is None
+    assert hub.hf_token(config) == ("hf_old", "tt-secrets")  # the order before any fallback
+    assert hub.login_hf_token(config, "hf_newer").removed_file is None
+    assert token_file.read_text() == "hf_theirs"

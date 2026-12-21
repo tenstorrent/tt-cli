@@ -1994,6 +1994,8 @@ def model_login(
         )
         if login.stored_in == "tt-secrets":
             where = f"The token is in tt secrets ({hub.HF_TOKEN_SECRET})."
+            if login.removed_file:
+                where += f" Removed the login file tt wrote earlier: {login.removed_file}"
         else:
             where = (
                 f"tt secrets couldn't keep it ({login.store_error or 'unknown error'}), "
@@ -2006,6 +2008,7 @@ def model_login(
                 "account": login.account,
                 "file": str(login.file) if login.file else None,
                 "store_error": login.store_error,
+                "removed_file": str(login.removed_file) if login.removed_file else None,
             },
             renderer=lambda d: Text(
                 f"Logged in to Hugging Face{' as ' + d['account'] if d['account'] else ''}. {where}"
