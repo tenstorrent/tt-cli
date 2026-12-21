@@ -46,6 +46,17 @@ def handoff(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def beta_channel(isolated_dirs):
+    """`tt robotics` is a beta feature. This process mounts it (conftest puts the suite
+    on the beta channel); the `tt` processes these tests start read the channel from
+    the isolated config, so it says beta there too."""
+    from tenstorrent.config.paths import get_paths
+    from tenstorrent.config.store import ConfigStore
+
+    ConfigStore(get_paths()).set("update.channel", "beta")
+
+
+@pytest.fixture(autouse=True)
 def no_robotics_env(monkeypatch):
     """The developer's own TT-Robotics variables and token must not decide what tt sets."""
     for name in ("TT_ROBOTICS_TT_MODEL", "TT_ROBOTICS_TT", "TT_ROBOTICS_FRONTEND", "HF_TOKEN"):
