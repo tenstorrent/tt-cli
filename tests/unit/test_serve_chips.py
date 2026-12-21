@@ -153,3 +153,13 @@ def test_galaxy_t3k_gets_the_first_tray_with_every_chip_free(monkeypatch):
     monkeypatch.setattr(backend, "container_runtime", lambda: "docker")
     placed = backend._place(_model("chat", "galaxy_t3k"), None, "galaxy_t3k")
     assert placed == list(range(8, 16))
+
+
+def test_claimed_and_free_exclude_chips_held_by_a_bare_metal_thin_bundle(thin_bundle, fake_bin):
+    from tenstorrent.tools.runner import Runner
+
+    thin_bundle.serve()
+    runtime = str(fake_bin / "docker")
+    runner = Runner()
+    assert chips.claimed(runner, runtime, IDS) == {0, 1}
+    assert chips.free(runner, runtime, IDS) == [2, 3]

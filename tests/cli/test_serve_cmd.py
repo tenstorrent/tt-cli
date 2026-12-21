@@ -2105,9 +2105,9 @@ def test_serve_refuses_the_whole_board_while_a_chip_is_held(
 
 @pytest.mark.fakes_only
 def test_serve_counts_the_chips_a_thin_bundle_server_holds(
-    runner, docker_present, fake_server, four_chips, thin_bundle, monkeypatch
+    runner, fake_docker, fake_server, bio_chips, thin_bundle, monkeypatch
 ):
-    four_chips()
+    bio_chips(4)
     thin_bundle.serve()
     monkeypatch.setattr(
         "tenstorrent.backends.serving.chips.held_by_process", lambda pid: {1}
