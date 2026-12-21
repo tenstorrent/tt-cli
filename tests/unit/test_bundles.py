@@ -382,6 +382,21 @@ def test_search_unverified_lists_hub_bundles_outside_the_curated_catalog(
     assert (found.downloads, found.verified) == (7, False)
 
 
+def test_pipeline_tag_comes_from_the_curated_entry_or_the_hub_listing(
+    curated_catalog, monkeypatch
+):
+    """`tt robotics list` picks its policies by it, so the curated rows carry it
+    without a Hub call."""
+    curated_catalog({"repo": "ns/arm", "hardware": ["p150"], "pipeline_tag": "robotics"}, "ns/llm")
+    assert [b.pipeline_tag for b in search_community()] == ["robotics", None]
+
+    listed = _HubRepo("ns/hub-arm", ["p150"])
+    listed.pipeline_tag = " Robotics "
+    monkeypatch.setattr("huggingface_hub.HfApi.list_models", lambda self, **kw: iter([listed]))
+    (found,) = bundles.search_unverified()
+    assert found.pipeline_tag == "robotics"
+
+
 def test_search_community_rows_are_verified(curated_catalog):
     curated_catalog({"repo": "ns/v", "hardware": ["p150"]})
     assert [b.verified for b in search_community()] == [True]
