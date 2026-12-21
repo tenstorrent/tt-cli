@@ -76,10 +76,17 @@ class ToolSpec:
     entry: str | None = None  # git-venv: entry script relative to repo root
     bin: str | None = None  # executable name (defaults to package/name)
     python: str | None = None  # interpreter constraint for isolated venvs
-    deps: tuple[str, ...] = ()  # git-venv: PyPI requirements the entry script needs
+    # git-venv: PyPI requirements the entry script needs.
+    # uv-tool: extra distributions installed into the tool's own venv (`--with`),
+    # for a command that has to import the tool and something else from one interpreter.
+    deps: tuple[str, ...] = ()
     health: tuple[str, ...] = ()  # argv suffix for a health check
     needs_sudo: bool = False
     lazy: bool = False  # Installed on first use by registry.ensure() instead of by `tt update`.
+    # uv-tool: install this same tt into the tool's environment as a library. For
+    # a tool that implements a tt command (tools/adapter.py) and prints with tt's
+    # own output and error code, so that its lines look like tt's.
+    host_library: bool = False
 
     @property
     def bin_name(self) -> str:

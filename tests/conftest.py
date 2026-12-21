@@ -18,18 +18,30 @@ Two run modes, selected on the pytest command line:
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
+import tarfile
 import threading
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
+
+from tenstorrent import features
+from tenstorrent.channel import Channel
+
+# The suite runs on the beta channel, so beta features are mounted and tested.
+# test_features checks that the stable channel hides them, in fresh processes.
+features.startup_channel = lambda: Channel.BETA
 
 from tenstorrent.backends.serving import boot as serving_boot
 from tenstorrent.backends.serving.bare_metal import SERVE_PID_FILE
@@ -102,7 +114,10 @@ def _resolve_real_tool(binary: str) -> Path | None:
 @pytest.fixture(scope="session")
 def real_tools() -> dict[str, Path | None]:
     """Real binary paths for the tools tests may drive on hardware, resolved once."""
-    return {name: _resolve_real_tool(name) for name in ("tt-smi", "tt-flash", "uv")}
+    return {
+        name: _resolve_real_tool(name)
+        for name in ("tt-smi", "tt-flash", "uv", "tt-bio")
+    }
 
 
 def _require_real(real_tools: dict[str, Path | None], name: str) -> Path:
@@ -178,6 +193,22 @@ def studio_bin(isolated_dirs, hardware_mode, monkeypatch, tmp_path) -> Path | No
 
 
 @pytest.fixture
+def bio_adapter(isolated_dirs, monkeypatch, tmp_path) -> Path:
+    """tt-bio-adapter as installed: `tt bio` and the tt-bio models hand over to it.
+
+    The fake records how it was started (argv, and the host document tt gave it)
+    in the returned file, one JSON object per line. FAKE_TT_BIO_ADAPTER_EXIT and
+    FAKE_TT_BIO_ADAPTER_REASON make it fail the way the real one reports a failure.
+    Without this fixture the adapter is not installed, which is a fresh machine.
+    """
+    log = tmp_path / "tt-bio-adapter-argv.jsonl"
+    monkeypatch.setenv("TT_TOOL_BIN_TT_BIO_ADAPTER", str(FAKE_BIN / "tt-bio-adapter"))
+    monkeypatch.setenv("FAKE_TT_BIO_ADAPTER_LOG", str(log))
+    return log
+
+
+
+@pytest.fixture
 def model_manager_bin(isolated_dirs, hardware_mode, real_tools, monkeypatch, tmp_path) -> Path | None:
     if hardware_mode:
         monkeypatch.setenv("TT_TOOL_BIN_TT_MODEL", str(_require_real(real_tools, "tt-model")))
@@ -208,6 +239,10 @@ def isolated_dirs(request, tmp_path, monkeypatch):
         # `tt launch` writes third-party client configs under $XDG_CONFIG_HOME, so
         # without this a test would edit the developer's own opencode.json.
         ("XDG_CONFIG_HOME", "xdg-config"),
+        # Jupyter keeps a file per running server under $XDG_DATA_HOME/jupyter, and
+        # `tt launch list` reads that directory, so without this a listing would
+        # report the developer's own notebooks (under --hardware, where HOME is real).
+        ("XDG_DATA_HOME", "xdg-data"),
     ):
         monkeypatch.setenv(var, str(tmp_path / sub))
     # Never inherit manifest/golden/catalog overrides from the outer shell, nor the
@@ -218,8 +253,25 @@ def isolated_dirs(request, tmp_path, monkeypatch):
         "TT_COMMUNITY_CATALOG_PATH",
         "HF_TOKEN",
         "HF_TOKEN_PATH",
+        "TT_BIO_LEASE_HOST",
+        # Any of these three moves Jupyter's runtime directory out of the redirected
+        # XDG_DATA_HOME above, back onto the developer's own machine.
+        "JUPYTER_RUNTIME_DIR",
+        "JUPYTER_DATA_DIR",
+        "JUPYTER_PLATFORM_DIRS",
+        # A shell opened inside `tt bio start` carries a grant, and the bio tests
+        # assert on whether tt set one.
+        "TT_BIO_LEASE_CARDS",
+        "TT_BIO_SFPI_ARCHIVE",
+        "TT_BIO_SFPI_DISTRO",
+        # tt-metal's "use this tree instead": a developer who has it set would turn
+        # every compiler check in the suite into "not checked".
+        "TT_METAL_RUNTIME_ROOT",
     ):
         monkeypatch.delenv(var, raising=False)
+    # tt-bio's chip leases are read from a shared directory (/tmp by default), so a
+    # tt-bio run on the developer's box would otherwise show up as a held chip.
+    monkeypatch.setenv("TT_BIO_LEASE_DIR", str(tmp_path / "tt-bio-leases"))
     # The registry's last-resort probe of tt-installer's venv (~/.tenstorrent-venv) is
     # redirected in BOTH modes. Under --hardware HOME stays real (below), so without
     # this a runner provisioned by the installer would make every "nothing installed"
@@ -237,6 +289,9 @@ def isolated_dirs(request, tmp_path, monkeypatch):
         # tt serve places models on the chips under /dev/tenstorrent; the fake
         # suite must not see the developer's own board.
         monkeypatch.setenv("TT_DEVICE_ROOT", str(tmp_path / "dev-tenstorrent"))
+        # `tt bio` reports the system SFPI compiler; the fake suite must not describe
+        # (or depend on) whichever one this machine has under /opt/tenstorrent.
+        monkeypatch.setenv("TT_SFPI_ROOT", str(tmp_path / "opt-tenstorrent-sfpi"))
         monkeypatch.setenv("TT_GOLDEN_PATH", str(FAKES_DIR / "data" / "golden.json"))
         # Redirect HOME too: tt reports on paths install.sh hardcodes under
         # ~/.local/lib, so without this the suite would describe the developer's own
@@ -399,6 +454,20 @@ def bundle_docker_is_fake(hardware_mode, monkeypatch):
 
 
 @pytest.fixture
+def bio_chips(monkeypatch, tmp_path):
+    """present(n) — show `tt bio` n chips under a redirected /dev/tenstorrent."""
+
+    def present(count: int) -> None:
+        root = tmp_path / "dev-tenstorrent"
+        root.mkdir(parents=True, exist_ok=True)
+        for index in range(count):
+            (root / str(index)).write_text("")
+        monkeypatch.setenv("TT_DEVICE_ROOT", str(root))
+
+    return present
+
+
+@pytest.fixture
 def fake_docker(monkeypatch, tmp_path):
     """Point the serving backends' runtime lookup at tests/fakes/bin/docker.
 
@@ -417,6 +486,46 @@ def fake_docker(monkeypatch, tmp_path):
         monkeypatch.setenv("FAKE_DOCKER_CONTAINERS", json.dumps(entries))
 
     return set_containers, stop_log
+
+
+_LEASE_HOLDER = (
+    "import fcntl, os, sys\n"
+    "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o664)\n"
+    "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+    "print('held', flush=True)\n"
+    "sys.stdin.read()\n"
+)
+
+
+@pytest.fixture
+def tt_bio_lease():
+    """Hold tt-bio's per-card lease the way tt-bio does: a real exclusive flock on
+    `$TT_BIO_LEASE_DIR/<host>-card<N>.json`, from another process.
+
+    Returns hold(card, host=None) -> Popen; the lock lasts until the process ends
+    (kill it to simulate a crashed run, or leave it to the fixture's teardown).
+    """
+    procs: list[subprocess.Popen] = []
+
+    def hold(card: int, host: str | None = None) -> subprocess.Popen:
+        directory = Path(os.environ["TT_BIO_LEASE_DIR"])
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{host or socket.gethostname()}-card{card}.json"
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _LEASE_HOLDER, str(path)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        procs.append(proc)
+        assert proc.stdout.readline().strip() == "held"
+        return proc
+
+    yield hold
+    for proc in procs:
+        proc.stdin.close()
+        proc.wait(timeout=10)
+        proc.stdout.close()
 
 
 @pytest.fixture
@@ -479,6 +588,22 @@ def served():
     yield start
     for server in servers:
         server.shutdown()
+
+
+@pytest.fixture
+def served_catalog_only(monkeypatch):
+    """The model catalogue with its tt-bio entries dropped.
+
+    `tt model list` carries ten tt-bio models (`modelhub/toolmodels.py`) that
+    no support list produces and `tt serve` cannot start. A test pinning what the
+    *served* catalogue holds is not about them, and naming all ten in every such
+    assertion would make each one break the next time that table gains a row.
+
+    Tests that are about the tt-bio entries do not take this fixture.
+    """
+    monkeypatch.setattr(
+        "tenstorrent.modelhub.toolmodels.listing", lambda appctx=None: {"models": []}
+    )
 
 
 @pytest.fixture

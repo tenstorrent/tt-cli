@@ -425,6 +425,34 @@ class InstallerBackend:
         ran = self.apply_system(offline=offline, version=version, force=force)
         return dataclasses.replace(result, installer_ran=ran)
 
+    def _after_install(self, name: str, *, offline: bool) -> None:
+        """What a tool needs beyond its environment before it can run.
+
+        Only tt-bio has anything (the compiler its kernels build with), and
+        setting that up is tt-bio-adapter's: it is asked to, if it is installed. If
+        it is not, nobody has run `tt bio` here yet, and the first run does it.
+
+        Its failure is a warning it prints itself, never a failed update.
+        """
+        from types import SimpleNamespace
+
+        from ..tools import adapter
+
+        # As much of an AppContext as starting an adapter takes.
+        appctx = SimpleNamespace(
+            registry=self.registry,
+            runner=self.runner,
+            paths=self.paths,
+            output=self.output,
+            offline=offline,
+        )
+        if name != adapter.BIO.wraps or adapter.locate(appctx, adapter.BIO) is None:
+            return
+        try:
+            adapter.run(appctx, adapter.BIO, ["host", "after-update"])
+        except TTError as err:
+            self.output.warn(f"tt-bio's compiler was not checked: {err.what}")
+
     def apply_tools(self, plan: UpdatePlan, *, offline: bool = False) -> UpdateResult:
         """Install or upgrade the managed tools, one step per plan item.
 
@@ -458,6 +486,7 @@ class InstallerBackend:
                 # Routine: the phase line is the confirmation. `-v` unfolds it.
                 if ui.show_detail():
                     ui.note(f"{item.name} {item.current} is up to date", marker="✓")
+                self._after_install(item.name, offline=offline)
                 continue
             spec = self.registry.spec(item.name)
             # The error is carried out of the block rather than handled inside it:
@@ -477,6 +506,7 @@ class InstallerBackend:
                 self.output.warn(f"{item.name} was not updated: {error.what}")
                 continue
             updated.append(item.name)
+            self._after_install(item.name, offline=offline)
         return UpdateResult(
             updated=updated,
             up_to_date=up_to_date,

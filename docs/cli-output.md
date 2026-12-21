@@ -133,9 +133,10 @@ run_streamed(runner, ui, argv, label=progress.label, parser=progress, tool="uv")
 
 - A parser is **pure**: `feed(line) -> milestone | None` and `activity() -> str`,
   no terminal, no I/O. That is what makes it testable against captured output.
-- **Capture real output as a fixture** (`tests/fixtures/streams/`). The wording a
-  parser must survive is the wording the tool prints, not the wording you
-  imagined.
+- **Capture real output as a fixture** (`tests/fixtures/streams/`, or
+  `tests/fakes/data/<tool>/` when a fake replays the same capture the test reads).
+  The wording a parser must survive is the wording the tool prints, not the wording
+  you imagined.
 - Under `-v` the raw lines are echoed into the phase body — the escape hatch when
   a parser is wrong or a tool's format has drifted.
 - On failure the `TTError` carries `details["log_path"]`, which the error panel
