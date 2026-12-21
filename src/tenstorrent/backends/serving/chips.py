@@ -2,9 +2,10 @@
 # SPDX-FileCopyrightText: 2025-2026 Tenstorrent USA, Inc.
 
 """Which Tenstorrent chips are held: by running containers, read the way tt-model reads
-it (tt_kernel/container.py: _claimed_from_container), and by tt-bio runs, read from
-tt-bio's own per-card leases (tt_bio/device_lease.py) — so tt, tt-model, tt-studio
-deployments and tt-bio all see each other."""
+it (tt_kernel/container.py: _claimed_from_container), by v6 bare-metal thin bundle
+servers (bare_metal.held_chips()), and by tt-bio runs, read from tt-bio's own
+per-card leases (tt_bio/device_lease.py) — so tt, tt-model, tt-studio deployments
+and tt-bio all see each other."""
 
 from __future__ import annotations
 
@@ -52,12 +53,15 @@ def held_by_process(pid: int) -> set[int]:
 
 
 def claimed(runner: Runner, runtime: str, ids: list[int]) -> set[int] | None:
-    """The chips a running container or a live tt-bio run holds, or None when the
-    container side cannot be read (a chip tt could not check is never reported free)."""
+    """The chips a running container, bare-metal thin bundle, or live tt-bio run
+    holds, or None when the container side cannot be read (a chip tt could not
+    check is never reported free)."""
     taken = _container_claims(runner, runtime, ids)
     if taken is None:
         return None
-    return taken | leased(ids)
+    from . import bare_metal
+
+    return taken | leased(ids) | (bare_metal.held_chips() & set(ids))
 
 
 # How the runtimes say "not you" and "nobody home". Docker 29: "permission denied
@@ -207,7 +211,8 @@ def _flock_held(path: Path) -> bool:
 
 
 def free(runner: Runner, runtime: str, ids: list[int] | None = None) -> list[int] | None:
-    """The chips no running container or tt-bio run holds, or None when that cannot be determined.
+    """The chips no running container, bare-metal thin bundle, or tt-bio run holds,
+    or None when that cannot be determined.
 
     `claimed` already answers "which are taken"; this is the complement, which is
     what a placement decision actually wants. None (runtime unreachable, inspect
