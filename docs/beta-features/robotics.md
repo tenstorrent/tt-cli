@@ -48,8 +48,8 @@ Why use it:
    tt robotics bench -n 20
    ```
 
-4. **Go further.** Train a task on a chip, drive a simulated arm with the served policy,
-   or check your recordings against the policy.
+4. **Go further.** Train a task on a chip, drive a simulated arm with a policy the scene
+   can feed (X-VLA's base checkpoint is refused), or check your recordings against the policy.
 
    ```bash
    tt robotics train --help
