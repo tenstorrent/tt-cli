@@ -208,6 +208,23 @@ def test_update_installs_the_newest_set(runner, newest, uv_bin, installer_bin):
     assert any('"tt-smi==9.9.0"' in line for line in uv_bin.read_text().splitlines())
 
 
+def test_update_runs_again_only_for_a_newer_set(runner, newest, uv_bin, installer_bin):
+    assert runner.invoke(app, ["update", "--yes"]).exit_code == 0
+    assert _state().load()["applied_set"] == NEWEST
+    installer_bin.unlink()
+    again = runner.invoke(app, ["update", "--yes"])
+    assert again.exit_code == 0, again.output
+    assert f"Already on tested set {NEWEST}: nothing to update." in again.output
+    assert not installer_bin.exists()  # the installer did not run a second time
+    assert _json(runner.invoke(app, ["update", "--yes", "--json"]))["result"]["installer_ran"] is False
+    newest["tag"] = "v100.0.0"  # tt-sw-manifest publishes a newer set
+    assert runner.invoke(app, ["update", "--yes"]).exit_code == 0
+    assert installer_bin.exists() and _state().load()["applied_set"] == "v100.0.0"
+    installer_bin.unlink()
+    assert runner.invoke(app, ["update", "--yes", "--force"]).exit_code == 0
+    assert installer_bin.exists()  # --force converges regardless
+
+
 def test_update_stays_on_the_pinned_set_when_the_newest_needs_a_newer_tt(runner, newest, uv_bin, installer_bin):
     newest["golden"]["installer"] = "99.0.0"
     result = runner.invoke(app, ["update"])
