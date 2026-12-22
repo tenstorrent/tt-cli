@@ -212,7 +212,7 @@ class InstallerBackend:
                 golden_cache_write(self.paths, tag, golden, file=self.paths.golden_latest_file)
             self.registry.reload_manifest()
             loaded = self.registry.manifest.golden_loaded_tag
-            step.detail(f"tested set {loaded or tag}")
+            step.detail(f"tested set {loaded or manifest.golden_tag}")
         if loaded != tag and is_newer(tag, manifest.golden_tag):
             self.output.warn(
                 f"Tested set {tag} needs a newer tt, so this tt stays on "
