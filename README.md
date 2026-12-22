@@ -79,6 +79,7 @@ This is not an exhaustive list. For the full list of commands and options in eac
 | Other | Functionality |
 |---|---|
 | `tt update [VERSION]` | Converge system software + tools onto the latest tested "golden" set (`--dry-run` to preview; `--yes` to skip the confirmation; `--force` to allow downgrades to golden; a tt-installer VERSION runs that release instead and implies `--force`) |
+| `tt status` | Beta channel (`tt self update --channel beta`): what is behind the newest tested set (`tt`, firmware, driver, tools), from the last update check; `tt update --check` looks now. See [Update nudge](/docs/DEVELOPERS.md) |
 | `tt config` | Open the config file in your editor; `list`/`get`/`set`/`path` for scripting, `sync`/`reset` to maintain the file |
 | `tt report issue` | Open a prefilled GitHub issue on tt-cli (environment details auto-collected; `--no-browser` to just print the URL) |
 | `tt report bundle` | Collect a redacted support bundle (environment, tt-smi snapshot, config, tt and inference-server logs, container logs) and open a pre-filled email to support@tenstorrent.com with it attached (`--title` for the subject, `--no-open` to only write the files, `--mailto` for webmail, `--output` to choose the path) |

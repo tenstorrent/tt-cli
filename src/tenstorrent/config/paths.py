@@ -55,6 +55,12 @@ class Paths:
         return self.data_dir / "golden.json"
 
     @property
+    def golden_latest_file(self) -> Path:
+        """The newest tt-sw-manifest golden.json an update check has seen, in the same
+        {"tag": ..., "data": {...}} wrapper. Used only while this tt can install it."""
+        return self.data_dir / "golden-latest.json"
+
+    @property
     def telemetry_file(self) -> Path:
         """Anonymous install id + answered-once opt-in-prompt flag for usage telemetry."""
         return self.data_dir / "telemetry.toml"

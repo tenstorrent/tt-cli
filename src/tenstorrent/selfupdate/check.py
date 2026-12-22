@@ -39,6 +39,7 @@ from .. import __version__
 from ..channel import Channel, current_channel
 from ..config.paths import Paths
 from ..config.store import ConfigStore
+from ..errors import TTError
 from ..telemetry.env import env_flag, is_ci
 from .layout import PACKAGE, InstallLayout, detect_layout
 
@@ -48,13 +49,19 @@ DEFAULT_SOURCE = f"https://pypi.org/pypi/{PACKAGE}/json"
 SOURCE_ENV = "TT_UPDATE_CHECK_URL"
 DISABLE_ENV = "TT_NO_UPDATE_CHECK"
 CONFIG_KEY = "update.check"
+INTERVAL_KEY = "update.interval"
 CHECK_INTERVAL_S = 24 * 60 * 60
 NOTICE_INTERVAL_S = 24 * 60 * 60
+INTERVALS_S = {"daily": CHECK_INTERVAL_S, "weekly": 7 * CHECK_INTERVAL_S}
 FETCH_TIMEOUT_S = 10
+# How long a question after a command waits for an answer before taking it as a no.
+ASK_TIMEOUT_S = 30
 # Leaves that manage the check themselves, or must not trigger one (a background
 # `check-update` spawning another check would be the telemetry drainer's feedback
 # loop all over again).
-_EXEMPT_COMMANDS = frozenset({"tt update", "tt self update", "tt self check-update"})
+_EXEMPT_COMMANDS = frozenset(
+    {"tt update", "tt self update", "tt self check-update", "tt status"}
+)
 
 
 def check_enabled(config: ConfigStore, *, offline: bool = False) -> bool:
@@ -67,12 +74,51 @@ def check_enabled(config: ConfigStore, *, offline: bool = False) -> bool:
         return False
 
 
+def check_interval(config: ConfigStore) -> float:
+    """Seconds between checks, and between reminders: `update.interval`."""
+    try:
+        return INTERVALS_S.get(str(config.get(INTERVAL_KEY)), CHECK_INTERVAL_S)
+    except (TTError, OSError):  # an unreadable config must not stop the command
+        return CHECK_INTERVAL_S
+
+
 def _interactive() -> bool:
     """A notice on stderr is only worth printing when a person will see it."""
     try:
         return sys.stderr.isatty()
     except Exception:
         return False
+
+
+def _can_ask() -> bool:
+    """A question needs a person at both ends: typing on stdin, reading the terminal."""
+    try:
+        return sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()
+    except (AttributeError, ValueError):  # a closed or replaced stream
+        return False
+
+
+def _ended_cleanly() -> bool:
+    """Whether the command this follows worked. Read from the exception in flight,
+    because the hook runs in the command wrapper's `finally`."""
+    exc = sys.exc_info()[1]
+    return exc is None or getattr(exc, "exit_code", getattr(exc, "code", 1)) in (0, None)
+
+
+def _read_answer(timeout: float = ASK_TIMEOUT_S) -> str | None:
+    """One typed line, lower-cased, or None when nobody answers in time: a script
+    that runs tt in a terminal must never wait on a question forever."""
+    import select
+
+    ready, _, _ = select.select([sys.stdin], [], [], timeout)
+    if ready:
+        return sys.stdin.readline().strip().lower()
+    with contextlib.suppress(Exception):
+        import termios
+
+        # Half-typed text would otherwise land on the shell prompt that follows.
+        termios.tcflush(sys.stdin, termios.TCIFLUSH)
+    return None
 
 
 # -- version selection ---------------------------------------------------------------
@@ -237,12 +283,22 @@ class UpdateState:
     def _channel_of(data: dict) -> str:
         return str(data.get("channel", Channel.STABLE.value))
 
-    def is_stale(self, now: float | None = None, *, channel: Channel = Channel.STABLE) -> bool:
+    def update(self, **fields: Any) -> None:
+        """Merge `fields` into the state file."""
+        self.save({**self.load(), **fields})
+
+    def is_stale(
+        self,
+        now: float | None = None,
+        *,
+        channel: Channel = Channel.STABLE,
+        interval: float | None = None,
+    ) -> bool:
         data = self.load()
         checked_at = data.get("checked_at")
         if not isinstance(checked_at, (int, float)) or self._channel_of(data) != channel.value:
             return True
-        return (now if now is not None else time.time()) - checked_at >= CHECK_INTERVAL_S
+        return (now if now is not None else time.time()) - checked_at >= (interval or CHECK_INTERVAL_S)
 
     def record(
         self,
@@ -262,17 +318,22 @@ class UpdateState:
             data["latest"] = latest
         self.save(data)
 
-    def notice_due(self, latest: str, now: float | None = None) -> bool:
+    def notice_due(
+        self, latest: str, now: float | None = None, *, interval: float | None = None
+    ) -> bool:
         """Show the notice for `latest` at most once a day — a user who has chosen not
         to upgrade should not be told again on every command. A *different* newer
         version is news, and is announced at once."""
-        data = self.load()
-        if data.get("notified_latest") != latest:
+        if self.load().get("notified_latest") != latest:
             return True
-        notified_at = data.get("notified_at")
+        return self.nudge_due(interval or NOTICE_INTERVAL_S, now)
+
+    def nudge_due(self, interval: float, now: float | None = None) -> bool:
+        """Whether one `interval` has passed since the last reminder was shown."""
+        notified_at = self.load().get("notified_at")
         if not isinstance(notified_at, (int, float)):
             return True
-        return (now if now is not None else time.time()) - notified_at >= NOTICE_INTERVAL_S
+        return (now if now is not None else time.time()) - notified_at >= interval
 
     def mark_notified(self, latest: str, now: float | None = None) -> None:
         data = self.load()
@@ -431,11 +492,17 @@ def after_command(appctx: Any, click_ctx: Any) -> None:
         # (same rule as gh: no check where nobody could read the result).
         if output.quiet or output.json_mode:
             return
+        from ..features import enabled
+
+        if enabled("update-nudge"):
+            _nudge_after_command(appctx)
+            return
         state = UpdateState(appctx.paths)
         current = __version__
         channel = current_channel(appctx.config)
+        interval = check_interval(appctx.config)
         pending = state.pending(current, channel=channel)
-        stale = state.is_stale(channel=channel)
+        stale = state.is_stale(channel=channel, interval=interval)
         if not pending and not stale:
             return
         # Layout detection costs a metadata scan, so it only runs on the two paths
@@ -444,7 +511,7 @@ def after_command(appctx: Any, click_ctx: Any) -> None:
         layout = detect_layout()
         if not layout.notice_applies:
             return
-        if pending and _interactive() and state.notice_due(pending):
+        if pending and _interactive() and state.notice_due(pending, interval=interval):
             output.status(notice_text(pending, current, layout), style="yellow")
             state.mark_notified(pending)
         if stale:
@@ -456,3 +523,88 @@ def after_command(appctx: Any, click_ctx: Any) -> None:
             spawn_check(appctx.paths, on_debug=output.debug)
     except Exception:
         pass
+
+
+# -- the beta-channel nudge ("update-nudge" in features.py) ------------------------------
+def _nudge_after_command(appctx: Any) -> None:
+    """What after_command does on the beta channel: when the last check found something
+    behind and a reminder is due, say what and ask; then refresh a stale check in the
+    background. Until a reminder is due it reads the config and the state file only."""
+    output = appctx.output
+    state = UpdateState(appctx.paths)
+    interval = check_interval(appctx.config)
+    if (
+        state.load().get("behind")
+        and _interactive()
+        and _ended_cleanly()
+        and state.nudge_due(interval)
+    ):
+        from .status import components
+
+        behind = [row for row in components(appctx) if row["behind"]]
+        if behind:
+            _nudge(appctx, state, behind)  # a yes hands over to `tt update` and never returns
+        else:
+            state.update(behind=False)  # updated since the check: nothing to say
+    if state.is_stale(channel=current_channel(appctx.config), interval=interval):
+        if state.check_in_progress():
+            output.debug("update check: a background check is already running")
+            return
+        spawn_check(appctx.paths, on_debug=output.debug)
+
+
+def _ask(output: Any, question: str) -> str | None:
+    output.status_console.print(question, end="", markup=False, highlight=False)
+    answer = _read_answer()
+    if answer is None:
+        output.status_console.print("\nNo answer, so not now.")
+    return answer
+
+
+def _nudge(appctx: Any, state: UpdateState, behind: list[dict]) -> None:
+    from .status import nudge_text
+
+    output = appctx.output
+    output.status(nudge_text(behind), style="yellow")
+    state.update(notified_at=time.time())
+    if not _can_ask():
+        output.status("  Run `tt update` to install, or `tt status` for details.", style="yellow")
+        return
+    try:
+        with output.ui.prompting():
+            answer = _ask(output, "Update now? [y/N]: ")
+            if answer in ("y", "yes"):
+                # `tt update` as if it had been typed: it shows the plan and asks again
+                # before anything changes.
+                appctx.runner.exec_tty([sys.executable, "-m", "tenstorrent", "update"])
+            if answer is not None and not state.load().get("interval_asked"):
+                _ask_interval(appctx, state)
+    except KeyboardInterrupt:
+        # Ctrl-C at the question is a no. The command before it already succeeded.
+        output.status_console.print()
+
+
+def _ask_interval(appctx: Any, state: UpdateState) -> None:
+    """Asked once, the first time someone says not now. Enter keeps the current setting."""
+    output = appctx.output
+    current = str(appctx.config.get(INTERVAL_KEY))
+    choices = (*INTERVALS_S, "never")
+    answer = _ask(output, f"How often should tt remind you? [{'/'.join(choices)}] ({current}): ")
+    if answer is None:
+        return
+    # "never" turns every check off, so it has to be typed in full: n is not it.
+    choice = next((c for c in INTERVALS_S if c.startswith(answer)), None) if answer else current
+    if answer == "never":
+        choice = "never"
+    if choice is None:
+        return  # not one of the choices: ask again with the next reminder
+    if choice == "never":
+        appctx.config.set(CONFIG_KEY, False)
+        output.status("OK, no more reminders. `tt update --check` still looks when you ask.")
+        output.status("To change this later: tt config set update.check true", style="dim")
+    else:
+        appctx.config.set(INTERVAL_KEY, choice)
+        other = next(c for c in INTERVALS_S if c != choice)
+        output.status(f"OK, {choice}. Run `tt update` whenever you are ready.")
+        output.status(f"To change this later: tt config set update.interval {other}", style="dim")
+    state.update(interval_asked=True)

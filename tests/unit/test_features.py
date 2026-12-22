@@ -132,6 +132,8 @@ def test_registry_entries_are_unique():
 
 
 def test_registry_loaders_resolve():
+    import tenstorrent.cli  # noqa: F401 - a command module imports the root app, so the app goes first
+
     for feature in F.FEATURES:
         for spec in (feature.loader, feature.command_class):
             if spec is None:

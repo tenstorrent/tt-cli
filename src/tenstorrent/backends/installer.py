@@ -24,12 +24,17 @@ from pathlib import Path
 from ..config.paths import Paths
 from ..errors import ExitCode, TTError
 from ..output import OutputManager
+from ..selfupdate.check import DISABLE_ENV, is_newer
+from ..telemetry.env import env_flag
 from ..tools.installers import fetch_https
 from ..tools.manifest import (
     GOLDEN_PATH_ENV,
+    INSTALLER_VERSION_FLAGS,
     ToolSpec,
+    fetch_latest_golden,
     golden_cache_read,
     golden_cache_write,
+    latest_usable,
     parse_golden,
 )
 from ..tools.registry import ToolRegistry, describe_processes
@@ -175,6 +180,44 @@ class InstallerBackend:
             golden_cache_write(self.paths, tag, golden)
             self.registry.reload_manifest()  # make the fresh pins visible to plan()
             step.detail(tag)
+
+    def latest_blocked(self, *, offline: bool = False) -> str | None:
+        """Why tt will not look for a golden set newer than its pin, or None if it may.
+        Beta channel only: callers check features.enabled("update-nudge") first."""
+        if os.environ.get(GOLDEN_PATH_ENV):
+            return f"{GOLDEN_PATH_ENV} supplies the tested versions."
+        if not self.registry.manifest.golden_latest_url:
+            return "The tool supplement does not say where the newest tested set is."
+        if offline:
+            return "--offline forbids the lookup."
+        if env_flag(DISABLE_ENV):
+            return f"{DISABLE_ENV} is set, which keeps tt on the tested set it shipped with."
+        return None
+
+    def refresh_latest(self, *, timeout: float = 10) -> None:
+        """Cache tt-sw-manifest's newest golden set; the manifest prefers it while this
+        tt can install it (see manifest.latest_usable). Raises if the lookup fails:
+        the caller decides whether that stops anything."""
+        manifest = self.registry.manifest
+        with self.output.ui.step("Checking for updates") as step:
+            try:
+                tag, golden = fetch_latest_golden(manifest.golden_latest_url, timeout=timeout)
+            except Exception:
+                step.fail()
+                raise
+            pin = self.registry.spec(INSTALLER_TOOL).golden_version
+            if latest_usable(tag, golden, pinned_tag=manifest.golden_tag, installer_pin=pin):
+                # An unusable newer set must not replace one this tt already installs:
+                # the box would fall back to the pinned set and be downgraded.
+                golden_cache_write(self.paths, tag, golden, file=self.paths.golden_latest_file)
+            self.registry.reload_manifest()
+            loaded = self.registry.manifest.golden_loaded_tag
+            step.detail(f"tested set {loaded or manifest.golden_tag}")
+        if loaded != tag and is_newer(tag, manifest.golden_tag):
+            self.output.warn(
+                f"Tested set {tag} needs a newer tt, so this tt stays on "
+                f"{loaded or manifest.golden_tag}. Upgrade tt to get it: tt self update"
+            )
 
     # -- planning -------------------------------------------------------------------
     def plan(
@@ -351,6 +394,19 @@ class InstallerBackend:
             # `tt update` downgrades the tt that is running it. Older tags reject
             # the flag, hence the probe.
             argv.append("--no-install-tt-cli")
+        manifest = self.registry.manifest
+        if manifest.golden_loaded_tag not in (None, manifest.golden_tag) and normalized in (
+            None,
+            self.registry.spec(INSTALLER_TOOL).golden_version,
+        ):
+            # The loaded set is newer than the one this install.sh was cut with, so
+            # name each version: install.sh lets these win over its release channel.
+            golden = manifest.golden_data or {}
+            argv += [
+                f"{flag}={golden[key]}"
+                for key, flag in INSTALLER_VERSION_FLAGS.items()
+                if golden.get(key)
+            ]
         python_pin = self._python_pin(version)
         if python_pin:
             # install.sh warns and ignores --python-version unless --use-uv is on:

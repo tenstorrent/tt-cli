@@ -12,8 +12,9 @@ from collections.abc import Iterable
 import typer
 from rich.table import Table
 
+from .. import features
 from ..backends.device import get_device_backend
-from ..backends.installer import InstallerBackend, UpdatePlan
+from ..backends.installer import InstallerBackend, UpdatePlan, UpdateResult
 from ..cli import JsonFlag, NoColorFlag, QuietFlag, VerboseFlag, handle_tt_errors
 from ..context import get_app_context
 from ..errors import ExitCode, TTError
@@ -145,10 +146,90 @@ def _confirm_reset(appctx, notice: str, *, yes: bool) -> None:
         raise typer.Exit(int(ExitCode.OK))
 
 
+def _refresh_latest(appctx, backend: InstallerBackend, *, offline: bool) -> None:
+    """Beta channel: move to tt-sw-manifest's newest tested set before planning. A
+    failed lookup is a warning, and the update carries on with the set tt has."""
+    if not features.enabled("update-nudge") or backend.latest_blocked(offline=offline):
+        return
+    try:
+        backend.refresh_latest()
+    except Exception as exc:
+        appctx.output.warn(
+            f"Could not look for a newer tested set ({type(exc).__name__}: {exc}). "
+            "Continuing with the one tt already has."
+        )
+
+
+def _plan_payload(appctx, plan: UpdatePlan) -> dict:
+    """The plan as `--json` prints it. The beta channel adds two keys and changes none."""
+    payload = dataclasses.asdict(plan)
+    if features.enabled("update-nudge"):
+        from ..selfupdate.status import components
+
+        payload["tested_set"] = appctx.registry.manifest.golden_loaded_tag
+        payload["components"] = components(appctx, plan)
+    return payload
+
+
+def _check_now(appctx, *, offline: bool) -> None:
+    """`tt update --check`: look now, whatever `update.check` says, and change nothing."""
+    from ..channel import current_channel
+    from ..selfupdate import status
+    from ..selfupdate.check import run_check
+
+    backend = InstallerBackend(appctx.registry, appctx.runner, appctx.paths, appctx.output)
+    problem = backend.latest_blocked(offline=offline)
+    if problem is None:
+        release = run_check(appctx.paths, channel=current_channel(appctx.config))
+        problem = release.error or status.refresh(appctx)
+    if problem:
+        raise TTError(
+            "Could not check for updates.",
+            why=problem,
+            next_step="`tt status` shows what the last check found.",
+            exit_code=ExitCode.OFFLINE,
+        )
+    appctx.output.emit(status.payload(appctx), renderer=status.render)
+
+
+def _already_on(appctx, payload: dict) -> str | None:
+    """Beta channel: the tested set this machine is already on, when the last `tt update`
+    applied that same set and nothing has fallen behind since; else None. tt cannot read
+    every version install.sh converges, so the record of what was applied is what says a
+    new set is new. TT_NO_UPDATE_CHECK=1 keeps the always-converge behaviour."""
+    from ..selfupdate.check import DISABLE_ENV, UpdateState
+    from ..telemetry.env import env_flag
+
+    tag = payload.get("tested_set")
+    if not tag or env_flag(DISABLE_ENV):
+        return None
+    if UpdateState(appctx.paths).load().get("applied_set") != tag:
+        return None
+    if any(item["action"] in ("install", "upgrade") for item in payload["items"]):
+        return None
+    if any(row["behind"] for row in payload["components"] if row["component"] != "tt"):
+        return None
+    return tag
+
+
 def _plan_table(payload: dict) -> Table:
-    table = Table(title=f"Update plan (goldens: {payload['manifest_origin']})")
-    for column in ("component", "kind", "installed", "golden", "action"):
+    tested = "components" in payload  # the beta channel's plan
+    origin = f"goldens: {payload['manifest_origin']}"
+    if tested and payload["tested_set"]:
+        origin = f"tested set {payload['tested_set']}"
+    table = Table(title=f"Update plan ({origin})")
+    for column in ("component", "kind", "installed", "tested" if tested else "golden", "action"):
         table.add_column(column)
+    for row in payload.get("components", ()):
+        # What install.sh converges, with what is on the machine now next to it.
+        if row["component"] in ("firmware", "kmd"):
+            table.add_row(
+                row["component"],
+                "system",
+                row["installed"] or "—",
+                row["available"] or "—",
+                "upgrade" if row["behind"] else "up-to-date",
+            )
     for item in payload["items"]:
         table.add_row(
             item["name"],
@@ -209,6 +290,12 @@ def update(
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Show what would change without changing it."
     ),
+    check: bool = typer.Option(
+        False,
+        "--check",
+        help="Look for updates now and report what is behind; change nothing.",
+        hidden=not features.enabled("update-nudge"),
+    ),
     offline: bool = typer.Option(
         False, "--offline", help="Use only pre-seeded local caches; never download."
     ),
@@ -223,6 +310,16 @@ def update(
     offline = offline or appctx.offline
     force = force or version is not None  # an explicit version means "I know what I'm doing"
     ui = appctx.output.ui
+    nudge = features.enabled("update-nudge")
+    if check:
+        if not nudge:
+            raise TTError(
+                "`tt update --check` is on the beta channel for now.",
+                next_step="Join it with `tt self update --channel beta`.",
+                exit_code=ExitCode.USAGE,
+            )
+        _check_now(appctx, offline=offline)
+        return
     # A newer tt may carry newer tool pins, so it goes first: on a TTY, offer to
     # upgrade tt and stop (the new tt runs the update); otherwise just say so.
     if offer_before_update(appctx, offline=offline, dry_run=dry_run):
@@ -235,10 +332,11 @@ def update(
     # describe work being done, and a dry run does none.
     if dry_run:
         backend.refresh_goldens(offline=offline)
+        _refresh_latest(appctx, backend, offline=offline)
         plan = backend.plan(version=version, force=force, include_lazy=include_lazy)
         backend.warn_unmanaged_app_clones()
         appctx.output.emit(
-            {"dry_run": True, **dataclasses.asdict(plan)}, renderer=_plan_table
+            {"dry_run": True, **_plan_payload(appctx, plan)}, renderer=_plan_table
         )
         return
 
@@ -252,7 +350,9 @@ def update(
         # makes this a no-op, so only the very first update (per tag) needs the
         # network for it.
         backend.refresh_goldens(offline=offline)
-        with ui.step("Comparing installed versions to the goldens") as step:
+        _refresh_latest(appctx, backend, offline=offline)
+        compared_to = "the tested set" if nudge else "the goldens"
+        with ui.step(f"Comparing installed versions to {compared_to}") as step:
             plan: UpdatePlan = backend.plan(
                 version=version, force=force, include_lazy=include_lazy
             )
@@ -261,9 +361,25 @@ def update(
         # this is never folded.
         backend.warn_unmanaged_app_clones()
 
-    plan_payload = dataclasses.asdict(plan)
+    plan_payload = _plan_payload(appctx, plan)
     if not appctx.output.json_mode:  # in JSON mode everything lands in one document
         appctx.output.emit(plan_payload, renderer=_plan_table)
+
+    current_set = _already_on(appctx, plan_payload) if nudge and not force else None
+    if current_set:
+        # Nothing newer to install: do not run the installer (or flash) again.
+        reason = f"already on tested set {current_set}"
+        ui.skip_phase("Tools", reason)
+        ui.skip_phase("System", reason)
+        ui.final_stepper()
+        appctx.output.emit(
+            {**plan_payload, "result": dataclasses.asdict(UpdateResult()), **ui.timings.as_payload()},
+            renderer=lambda _: (
+                f"Already on tested set {current_set}: nothing to update. "
+                "`tt update --force` runs the installer anyway."
+            ),
+        )
+        return
 
     # The prompt lives between phases, never inside one: a live row would repaint
     # over it and the CLI would look hung rather than merely wrong.
@@ -271,6 +387,17 @@ def update(
     if reset_notice is not None:
         with ui.prompting():
             _confirm_reset(appctx, reset_notice, yes=yes)
+    elif (
+        nudge
+        and not yes
+        and _stdin_is_interactive()
+        and not (appctx.output.json_mode or appctx.output.quiet)
+    ):
+        # Beta channel: a person at a terminal is asked once before anything changes,
+        # reset or not. Scripts are unaffected: they have no terminal, or pass --yes.
+        with ui.prompting():
+            if not typer.confirm("Continue with tt update?"):
+                raise typer.Exit(int(ExitCode.OK))
 
     with ui.phase("Tools") as phase:
         result = backend.apply_tools(plan, offline=offline)
@@ -292,6 +419,10 @@ def update(
                 offline=offline, version=version, force=force
             )
     result = dataclasses.replace(result, installer_ran=installer_ran)
+    if nudge and installer_ran and not result.failed and plan_payload["tested_set"]:
+        from ..selfupdate.check import UpdateState
+
+        UpdateState(appctx.paths).update(applied_set=plan_payload["tested_set"])
 
     ui.final_stepper()
     appctx.output.emit(

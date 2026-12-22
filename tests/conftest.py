@@ -289,6 +289,8 @@ def isolated_dirs(request, tmp_path, monkeypatch):
         # tt serve places models on the chips under /dev/tenstorrent; the fake
         # suite must not see the developer's own board.
         monkeypatch.setenv("TT_DEVICE_ROOT", str(tmp_path / "dev-tenstorrent"))
+        # ... nor its driver and firmware versions, which `tt status` reads from sysfs.
+        monkeypatch.setenv("TT_SYSFS_ROOT", str(tmp_path / "sys"))
         # `tt bio` reports the system SFPI compiler; the fake suite must not describe
         # (or depend on) whichever one this machine has under /opt/tenstorrent.
         monkeypatch.setenv("TT_SFPI_ROOT", str(tmp_path / "opt-tenstorrent-sfpi"))
@@ -356,6 +358,12 @@ def isolated_dirs(request, tmp_path, monkeypatch):
             "TT_TOOL_BIN_TT_INSTALLER", str(tmp_path / "no-installer-fixture-requested")
         )
     return tmp_path
+
+
+@pytest.fixture
+def stable_channel(monkeypatch):
+    """Run a test as the stable channel does: beta features off."""
+    monkeypatch.setattr(features, "startup_channel", lambda: Channel.STABLE)
 
 
 @pytest.fixture

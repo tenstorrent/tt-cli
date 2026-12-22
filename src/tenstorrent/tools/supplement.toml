@@ -16,6 +16,11 @@ schema_version = 1
 tag = "v4.0.0"
 sha256 = "6aa32fd0f8f66200e07272aaf419033a1823cf75c1e08369e481e20bf1a1e4a9"
 url_template = "https://github.com/tenstorrent/tt-sw-manifest/releases/download/{tag}/golden.json"
+# The newest release's golden.json. GitHub redirects this to the release's own URL,
+# which is where tt reads the tag from. Beta channel only for now: `tt update` uses
+# that set when it is newer than `tag` and was validated with an installer no newer
+# than the one pinned below. Remove the line to stay on `tag`.
+latest_url = "https://github.com/tenstorrent/tt-sw-manifest/releases/latest/download/golden.json"
 
 [tools.tt-installer]
 kind = "script"

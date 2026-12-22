@@ -93,6 +93,17 @@ FEATURES: tuple[Feature, ...] = (
         # hands every token to it unparsed.
         command_class="tenstorrent.commands.robotics:Verbatim",
     ),
+    # `tt status`, plus what enabled("update-nudge") gates: the newest golden set in
+    # `tt update` (and its --check), and the "Update now?" nudge after a command.
+    Feature(
+        name="update-nudge",
+        command="status",
+        loader="tenstorrent.commands.status:status",
+        owner="anirudTT",
+        state=FlagState.BETA,
+        target="1.4.0",
+        panel="Software",
+    ),
 )
 
 
