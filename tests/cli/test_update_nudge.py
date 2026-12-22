@@ -234,6 +234,15 @@ def test_update_stays_on_the_pinned_set_when_the_newest_needs_a_newer_tt(runner,
     assert _manifest().golden_loaded_tag == newest["pinned"]
 
 
+def test_a_set_this_tt_cannot_install_does_not_replace_one_it_can(runner, newest, uv_bin, installer_bin):
+    assert runner.invoke(app, ["update", "--yes"]).exit_code == 0  # on v99 now
+    newest["tag"], newest["golden"] = "v100.0.0", {**newest["golden"], "installer": "99.0.0", "smi": "9.9.9"}
+    result = runner.invoke(app, ["update", "--check"])
+    assert f"needs a newer tt, so this tt stays on {NEWEST}" in result.output
+    assert _manifest().golden_loaded_tag == NEWEST  # not back on the pinned set
+    assert f"Already on tested set {NEWEST}" in runner.invoke(app, ["update", "--yes"]).output
+
+
 @pytest.mark.parametrize("pin", ["env", "stable"])
 def test_the_pinned_set_stays_when_asked(runner, behind, monkeypatch, request, pin):
     """TT_NO_UPDATE_CHECK=1 (what Studio's units set) and the stable channel both keep
@@ -369,6 +378,12 @@ def test_nudge_asks_and_remembers_how_often(runner, behind, terminal):
     terminal += [""]
     again = runner.invoke(app, ["config", "path"]).output
     assert "Update now? [y/N]: " in again and "How often" not in again
+
+
+def test_n_twice_does_not_mean_never(runner, behind, terminal):
+    terminal += ["n", "n"]
+    assert "OK," not in runner.invoke(app, ["config", "path"]).output
+    assert ConfigStore(get_paths()).get(C.CONFIG_KEY) is True
 
 
 def test_never_turns_the_reminders_off(runner, behind, terminal):

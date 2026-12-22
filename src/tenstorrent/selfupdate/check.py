@@ -592,7 +592,10 @@ def _ask_interval(appctx: Any, state: UpdateState) -> None:
     answer = _ask(output, f"How often should tt remind you? [{'/'.join(choices)}] ({current}): ")
     if answer is None:
         return
-    choice = next((c for c in choices if c.startswith(answer)), None) if answer else current
+    # "never" turns every check off, so it has to be typed in full: n is not it.
+    choice = next((c for c in INTERVALS_S if c.startswith(answer)), None) if answer else current
+    if answer == "never":
+        choice = "never"
     if choice is None:
         return  # not one of the choices: ask again with the next reminder
     if choice == "never":

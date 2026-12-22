@@ -34,6 +34,7 @@ from ..tools.manifest import (
     fetch_latest_golden,
     golden_cache_read,
     golden_cache_write,
+    latest_usable,
     parse_golden,
 )
 from ..tools.registry import ToolRegistry, describe_processes
@@ -204,7 +205,11 @@ class InstallerBackend:
             except Exception:
                 step.fail()
                 raise
-            golden_cache_write(self.paths, tag, golden, file=self.paths.golden_latest_file)
+            pin = self.registry.spec(INSTALLER_TOOL).golden_version
+            if latest_usable(tag, golden, pinned_tag=manifest.golden_tag, installer_pin=pin):
+                # An unusable newer set must not replace one this tt already installs:
+                # the box would fall back to the pinned set and be downgraded.
+                golden_cache_write(self.paths, tag, golden, file=self.paths.golden_latest_file)
             self.registry.reload_manifest()
             loaded = self.registry.manifest.golden_loaded_tag
             step.detail(f"tested set {loaded or tag}")
