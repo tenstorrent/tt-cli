@@ -91,7 +91,9 @@ def test_check_reports_an_available_release(runner, source, uv_tool_layout):
     assert data["layout"]["kind"] == "uv-tool"
 
 
-def test_up_to_date_exits_zero_and_changes_nothing(runner, source, uv_tool_layout, fake_bin):
+def test_up_to_date_exits_zero_and_changes_nothing(runner, source, uv_tool_layout, fake_bin, monkeypatch):
+    # A stable build: on the stable channel a beta build is offered the way back down.
+    monkeypatch.setattr(U, "__version__", "1.0.0")
     source("0.0.1")
     result = runner.invoke(app, ["self", "update", "--yes", "--json"])
     assert result.exit_code == 0, result.output
@@ -499,7 +501,9 @@ def _channel():
     return ConfigStore(get_paths()).get("update.channel")
 
 
-def test_stable_channel_ignores_pre_releases(runner, source, uv_tool_layout):
+def test_stable_channel_ignores_pre_releases(runner, source, uv_tool_layout, monkeypatch):
+    # A stable build: on the stable channel a beta build is offered the way back down.
+    monkeypatch.setattr(U, "__version__", "1.0.0")
     source("0.0.1", BETA)
     result = runner.invoke(app, ["self", "update", "--check", "--json"])
     assert result.exit_code == 0, result.output
