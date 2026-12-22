@@ -6,9 +6,10 @@ Id/Name/Config.Image/Config.Labels/Mounts/State/HostConfig.PortBindings/
 NetworkSettings.Ports/Labels/Ports — the last a raw `docker ps --format {{.Ports}}`
 string, e.g. "0.0.0.0:20000->20000/tcp". `ps` lists running records only — one with
 no State at all counts as running — unless --all/-a is passed, like the real thing;
---filter label=k[=v] narrows by top-level Labels, `--format {{.Label "k"}}` prints
-that label, a `--format` naming `{{.Ports}}` prints it with the Ports string (and any
-`{{.Label "k"}}`) filled in, everything else prints one 12-char id per line (what tt
+--filter label=k[=v] narrows by top-level Labels, a `--format` naming `{{.Label "k"}}`
+or `{{.Ports}}` placeholders prints it with each label, the Ports string and any
+`{{.Image}}` (Config.Image) filled in
+(any text between is kept), everything else prints one 12-char id per line (what tt
 asks for).
 FAKE_DOCKER_GONE names a file of container names (one per line) that no longer
 exist — the fake tt-studio's `--stop-model` appends to it, the way studio's own
@@ -17,6 +18,14 @@ line in FAKE_DOCKER_ARGV_LOG and prints a marker line plus a fake HF token, so t
 can assert exactly which flags tt forwarded and that tt redacts what comes back.
 FAKE_DOCKER_LOGS, a JSON object {"<12-char id>": {"stdout": "...", "stderr": "..."}},
 adds a container's own output after the marker.
+FAKE_DOCKER_DAEMON makes every command fail the way Docker 29 does when the daemon
+cannot be asked: `denied` (this user may not use the socket), `down` (nothing is
+listening). Any other value is printed as the error itself. FAKE_DOCKER_INSPECT
+fails `inspect` alone with that text, which is what a container that exited between
+the two queries looks like.
+
+`podman` beside this file is the same program under the other name, for the places
+where tt names the runtime it asked.
 """
 
 import json
@@ -46,21 +55,37 @@ _LABEL_RE = re.compile(r'\{\{\.Label "([^"]+)"\}\}')
 
 
 def _row_format(args: list) -> str | None:
-    """The `--format` template, when it is one label or names the ports."""
+    """The `--format` template, when it names labels or the ports."""
     for a in args:
-        if _LABEL_RE.fullmatch(a) or "{{.Ports}}" in a:
+        if _LABEL_RE.search(a) or "{{.Ports}}" in a:
             return a
     return None
+
+
+SOCKET = "unix:///var/run/docker.sock"
+DAEMON_ERRORS = {
+    "denied": f"permission denied while trying to connect to the docker API at {SOCKET}",
+    "down": (
+        f"failed to connect to the docker API at {SOCKET}; check if the path is correct "
+        "and if the daemon is running: dial unix /var/run/docker.sock: connect: no such "
+        "file or directory"
+    ),
+}
 
 
 def _render(template: str, entry: dict) -> str:
     labels = entry.get("Labels") or {}
     row = _LABEL_RE.sub(lambda m: str(labels.get(m.group(1), "")), template)
-    return row.replace("{{.Ports}}", str(entry.get("Ports", "")))
+    image = (entry.get("Config") or {}).get("Image", "")
+    return row.replace("{{.Ports}}", str(entry.get("Ports", ""))).replace("{{.Image}}", image)
 
 
 def main() -> int:
     args = sys.argv[1:]
+    daemon = os.environ.get("FAKE_DOCKER_DAEMON")
+    if daemon:
+        print(DAEMON_ERRORS.get(daemon, daemon), file=sys.stderr)
+        return 1
     if args[:1] == ["ps"]:
         label = _label_filter(args)
         show_all = bool({"--all", "-a"} & set(args[1:]))
@@ -86,11 +111,23 @@ def main() -> int:
             print(str(entry.get("Id", ""))[:12])
         return 0
     if args[:1] == ["inspect"]:
+        gone = os.environ.get("FAKE_DOCKER_INSPECT")
+        if gone:
+            print(gone, file=sys.stderr)
+            return 1
         # `--format {{json .}}` is an option value, so only bare ids are targets
         wanted = [a for a in args[1:] if not a.startswith("-") and not a.startswith("{{")]
         found = [e for e in _containers() if str(e.get("Id", ""))[:12] in wanted]
-        for entry in found:
-            print(json.dumps(entry))
+        # Two output shapes, as the real thing has: with `--format {{json .}}` one
+        # object per line, and without any format a single JSON array. Callers read
+        # whichever they asked for — ps.py parses the lines, chips.py the array — so
+        # collapsing them to one shape makes the fake disagree with docker for one
+        # of them.
+        if "--format" in args or any(a.startswith("{{") for a in args):
+            for entry in found:
+                print(json.dumps(entry))
+        else:
+            print(json.dumps(found))
         # Like docker: an unknown target is an error.
         return 0 if len(found) == len(wanted) else 1
     if args[:1] == ["stop"]:

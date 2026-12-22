@@ -34,7 +34,7 @@ from ...modelhub.hub import (
 from ...output import OutputManager
 from ...tools.registry import ToolRegistry
 from ...tools.runner import Runner
-from . import bare_metal, boot, chips
+from . import boot, chips
 from .preparation import RunPyPreparation
 
 TOOL = "tt-inference-server"
@@ -819,7 +819,6 @@ class InferenceServerBackend:
         taken = chips.claimed(self.runner, self.container_runtime(), ids) if ids else None
         if taken is None:
             return None
-        taken |= bare_metal.held_chips()
         sent = (support.serve_as or device) if support else device
         if sent in _ONE_CHIP_DEVICES and len(ids) > 1:
             free = [i for i in ids if i not in taken]
@@ -846,7 +845,7 @@ class InferenceServerBackend:
     def _in_use(model: ModelInfo, what: str) -> TTError:
         return TTError(
             what,
-            why="Another served model holds them.",
+            why="Another served model or a running tt-bio job holds them.",
             next_step=f"`tt model ps` to see what is running, `tt model stop <model>` "
             f"to free them, then re-run `tt serve {model.name}`.",
             exit_code=ExitCode.TOOL_FAILED,

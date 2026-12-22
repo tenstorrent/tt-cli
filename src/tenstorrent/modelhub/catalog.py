@@ -167,13 +167,17 @@ class CatalogSource(Protocol):
     def entries(self) -> list[ModelInfo]: ...
 
 
-def scan_hf_cache() -> dict[str, int]:
-    """repo_id → size on disk, for models present in the HuggingFace cache."""
+def scan_hf_cache(cache_dir: Path | None = None) -> dict[str, int]:
+    """repo_id → size on disk, for models present in a HuggingFace cache.
+
+    `cache_dir` names one other than the ordinary one — tt-bio puts its hub cache
+    under `$TT_BIO_CACHE`.
+    """
     from huggingface_hub import scan_cache_dir
     from huggingface_hub.errors import CacheNotFound
 
     try:
-        info = scan_cache_dir()
+        info = scan_cache_dir(cache_dir)
     except CacheNotFound:
         return {}
     return {
@@ -184,8 +188,10 @@ def scan_hf_cache() -> dict[str, int]:
 
 
 # The order `backends` is reported in, which is also the order `tt serve` prefers
-# with no path flag: tt-inference-server first, then studio.
-BACKEND_ORDER = ("inference-server", "studio")
+# with no path flag: tt-inference-server first, then studio. "tt-bio" is last and
+# is never a serving path — `tt serve` refuses it and says which `tt bio` command
+# runs the model instead (modelhub/toolmodels.py).
+BACKEND_ORDER = ("inference-server", "studio", "tt-bio")
 
 
 def merge_backends(*groups: Sequence[str]) -> list[str]:
@@ -201,6 +207,18 @@ def merge_backends(*groups: Sequence[str]) -> list[str]:
 
 
 def unknown_model_error(name: str, origin: str) -> TTError:
+    from . import toolmodels
+
+    if toolmodels.beta_only(name):
+        # Not a typo: a model `tt bio` runs, on a tt that does not have `tt bio`.
+        return TTError(
+            f"Unknown model {name!r}.",
+            why=f"It is one of the models `tt bio` runs, and `tt bio` is a beta "
+            f"feature. {toolmodels.BETA_WHY}",
+            next_step=toolmodels.BETA_NEXT_STEP,
+            exit_code=ExitCode.USAGE,
+            reason="feature.beta_only",
+        )
     return TTError(
         f"Unknown model {name!r}.",
         why=f"It is not in the model catalog ({origin}).",
@@ -217,15 +235,29 @@ class ModelCatalog:
         # can override the released spec's entry of the same name. tt-model
         # bundles are kept out of this list on purpose — see modelhub/bundles.py.
         if sources is None:
+            from . import toolmodels
             from .studio import StudioModelsSource
 
             support = ModelSupportSource()
             sources = [StudioModelsSource(support), support]
+            # tt-bio last: its models share no name with the served catalogue, so
+            # the order only decides where a future collision would land, and the
+            # entry that can actually be served should win it. Only where `tt bio`
+            # is on (a beta feature): without it there is nothing to run them with.
+            if toolmodels.available():
+                sources.append(toolmodels.ToolModelsSource())
         self.sources: list[CatalogSource] = list(sources)
         self.origin = " + ".join(s.origin for s in self.sources)
 
     def list(self, *, cached_sizes: dict[str, int] | None = None) -> list[ModelInfo]:
-        cached_sizes = cached_sizes if cached_sizes is not None else scan_hf_cache()
+        if cached_sizes is None:
+            cached_sizes = scan_hf_cache()
+            # A source that keeps weights where that scan does not look, or that
+            # needs more than one repo per model, corrects it for its own models.
+            for source in self.sources:
+                correct = getattr(source, "on_disk", None)
+                if correct is not None:
+                    cached_sizes = correct(cached_sizes)
         merged: dict[str, ModelInfo] = {}
         for source in self.sources:
             for entry in source.entries():

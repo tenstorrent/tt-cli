@@ -51,8 +51,22 @@ distro-specific installer schema (.ttis) for the same release. Note that tt-inst
 
 Tools delegated to by tt-cli (tt-smi, tt-flash, tt-model) are pinned into isolated
 per-tool venvs under `~/.local/share/tenstorrent/` so they can never conflict with each
-other or with your Python environment. With `--offline`, tool pins converge from local
-caches and the system stack is skipped (tt-installer inherently needs the network).
+other or with your Python environment. Each uv tool is installed from a uv cache of its
+own there (`uv-cache/<tool>`), not from uv's shared one: uv hardlinks a venv's files from
+its cache, so the venv alone holds almost none of the tool's space. With `--offline`, tool
+pins converge from local caches and the system stack is skipped (tt-installer inherently
+needs the network).
+A new pin never replaces a tool's venv while a process runs from it (the TT-Robotics
+web app, a training run): `tt update` reports that tool as not updated, and `tt robotics`
+keeps running the installed TT-Robotics until it stops. Nor does a new pin that fails to
+install (a build that fails, a network that drops, Ctrl-C): the installed version is set
+aside while uv installs and put back if the install does not finish, so `tt update`
+reports the tool as not updated, `tt robotics` runs the installed TT-Robotics with a
+warning, and tt's record keeps naming the version that is there. `tt self remove-tool NAME`
+removes a uv tool tt installed, its venv and its uv cache, unless it is running, and
+says how much space that frees (about 3 GB for TT-Robotics). tt installs it again,
+downloading it, when a command needs it. A tool an older tt installed from uv's shared
+cache frees only what that cache does not also hold; tt says how much stays there.
 
 ## Keeping tt up to date
 
@@ -98,6 +112,24 @@ Experimental features are declared in `src/tenstorrent/features.py`, each with a
 of `off`, `beta` (beta channel only) or `stable`. Existing commands are not in the
 registry; they are registered in `cli._register_commands()` as always.
 
+Registering a beta feature takes one entry in `FEATURES`, plus one check wherever else
+the feature shows:
+
+- **A new command:** give the entry a `loader` (`"module:attribute"` for the command
+  function or Typer app). It is mounted at `command` on the channels its state allows,
+  and its module is never imported elsewhere.
+- **An entry in another registry:** have the registry add it only when
+  `features.enabled("<name>")`, and leave `loader` out if that is all the feature is.
+
+`tt bio` is both: the command is mounted from its entry, and its models are rows of the
+model catalogue, which `modelhub/toolmodels.py` adds only when `enabled("bio")`. That is
+what keeps them out of `tt model list`, `tt serve` and the other `tt model` commands on
+stable, and the same check trims what those commands' `--help` says about them.
+
+The fake test suite runs on the beta channel, so beta features are tested; the tests in
+`test_features.py` and `test_toolmodels.py` start fresh processes to check that stable
+hides them.
+
 `stable` is a developer convenience: set it locally to run a feature from a checkout
 with `uv run tt` while you work on it, or flip it in a release to graduate the feature
 with a one-line change. A graduated feature should not stay in the registry: move its
@@ -127,6 +159,9 @@ the daily check only looks for a newer `tt`. On the beta channel
   than the pinned one, and holds plain version numbers; otherwise `tt` stays on the
   pinned set and says a newer `tt` is needed. On a terminal `tt update` always asks
   `Continue with tt update?` once; `--yes` skips it.
+  A second `tt update` on the same set does nothing: once a set has been applied
+  and nothing has fallen behind, the installer runs again only for a newer set or
+  with `--force` (or under `TT_NO_UPDATE_CHECK=1`, which keeps the old behaviour).
 - `tt update --check` looks now and reports without changing anything. `tt status`
   prints the same table from what the last check recorded, with no network. Both
   take `--json` (`behind`, `tested_set`, `checked_at`, `reminders`, `components`).
@@ -212,10 +247,16 @@ weights alone do not make a model servable.
 | `TT_MANIFEST_PATH` | Override the bundled CLI-tool supplement manifest |
 | `TT_MODEL_SUPPORT_PATH` | Override the bundled generated model support list |
 | `TT_UV_BIN` | Use a specific `uv` binary |
+| `TT_BIO_SFPI_ARCHIVE` | A downloaded SFPI release archive for `tt bio` to use instead of fetching it (air-gapped machines). It is checked against the hash in tt-bio's `ttnn` wheel like a download |
+| `TT_BIO_SFPI_DISTRO` | Which build of the SFPI release `tt bio` fetches, `debian` or `fedora`, whatever the host's package manager is (without it `apt-get` means debian and `dnf` fedora, and a host with neither is told to set this). Read when a copy is fetched; one already unpacked is kept |
+| `TT_BIO_SFPI_CHECK` | `off` leaves tt-bio's compiler to you: `tt bio` checks, fetches and links nothing, and stops no run over it. For trying another compiler on purpose |
+| `TT_BIO_EXEC` | Set to anything: `tt bio` replaces itself with tt-bio instead of staying on as its parent, so tt-bio's output reaches the terminal untouched. Nothing is respelled, no traceback is replaced by an explanation, and no log is saved. For ruling the relay out when a display misbehaves |
+| `TT_SFPI_ROOT` | Where `tt bio` takes the system SFPI compiler to be (default `/opt/tenstorrent/sfpi`). It decides what `tt bio status` reports and whether a run `tt` cannot give its own copy goes ahead on the system one or is stopped. ttnn itself always looks in the default place, so this is for the test suite, which points it at a temp dir |
 | `TT_TOOL_BIN_<CLIENT>` | Also how `tt launch` finds a client (`TT_TOOL_BIN_OPENCODE`, `TT_TOOL_BIN_AIDER`, …), or `tt config set tools.override.<client> <path>` |
 | `TT_SERVE_READY_TIMEOUT` | How long `tt serve` waits for a catalog model's server to answer, in seconds (default 3600). A cold boot compiles kernels and can take most of an hour |
 | `SERVICE_PORT` | Default host port for `tt serve` on the tt-inference-server path when `--port` is not given (tt's own default is 20000) |
 | `TT_TOOL_BIN_CLAUDE` / `TT_AGENT_MARKETPLACE` | How `tt agent` finds Claude Code, and where it registers the plugin marketplace from (GitHub `owner/repo`, git URL, or a local checkout path; default `tenstorrent/skills`, also `tt config set agent.marketplace_source …`) |
+| `TT_OFFLINE` | `1` is `--offline` for every tt command; `tt --offline robotics …` sets it (and `HF_HUB_OFFLINE`) for TT-Robotics, so the tt commands it runs stay offline too |
 | `TT_NO_UPDATE_CHECK` | Skip the daily "newer tt available?" lookup for this run (`tt config set update.check false` to turn it off for good). On the beta channel it also keeps `tt update` on the pinned golden set |
 | `TT_UPDATE_CHECK_URL` | Where that lookup reads PyPI-shaped project JSON from (URL or local file; default `https://pypi.org/pypi/tenstorrent/json`) |
 | `HF_TOKEN` | Hugging Face token handed to tt-inference-server, which requires one for every containerized serve. Falls back to the token `hf auth login` stores; `tt serve` refuses up front when neither exists |

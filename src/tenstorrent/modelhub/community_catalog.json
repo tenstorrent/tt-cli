@@ -12,7 +12,8 @@
     "p300x2"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "apbernalTT/qwen3.8-flash-next-qb2-regen",
@@ -23,7 +24,8 @@
     "p300x2"
    ],
    "validation": "separate",
-   "validated_on": "2026-12-03"
+   "validated_on": "2026-12-03",
+   "pipeline_tag": null
   },
   {
    "repo": "changh95/Alpamayo2-Super-p300x2",
@@ -34,7 +36,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "changh95/depth-anything-3-p150",
@@ -45,7 +48,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "changh95/gaze-lle-p150",
@@ -56,7 +60,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "changh95/GR00T-N1.5-3B-p150",
@@ -67,7 +72,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": "robotics"
   },
   {
    "repo": "changh95/GR00T-N1.6-3B-p150",
@@ -78,7 +84,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": "robotics"
   },
   {
    "repo": "changh95/GR00T-N1.7-3B-p150",
@@ -89,7 +96,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": "robotics"
   },
   {
    "repo": "changh95/hamer-p150",
@@ -100,7 +108,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "changh95/locate-anything-3b-p150",
@@ -111,7 +120,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "changh95/mast3r-p150",
@@ -122,7 +132,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "changh95/moge-2-p150",
@@ -133,7 +144,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "changh95/qwen-image-2.1-p150",
@@ -144,7 +156,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "changh95/qwen3.8-27b-p150x2",
@@ -155,7 +168,8 @@
     "p150x2"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "changh95/qwen3.8-27b-p300x2",
@@ -166,7 +180,8 @@
     "p300x2"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "changh95/rf-detr-p150",
@@ -177,7 +192,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "changh95/RLDX-1-PT-IMG-p150",
@@ -188,7 +204,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": "robotics"
   },
   {
    "repo": "changh95/RLDX-1-PT-p150",
@@ -199,7 +216,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": "robotics"
   },
   {
    "repo": "changh95/sam3-p150",
@@ -210,7 +228,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "changh95/superpoint-p150",
@@ -221,7 +240,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "changh95/vggt-1b-p150",
@@ -232,7 +252,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "changh95/xvla-base-p150",
@@ -243,7 +264,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": "robotics"
   },
   {
    "repo": "jashansinghTT/gpt-oss-120b-blackhole-fast",
@@ -254,7 +276,8 @@
     "p150x4"
    ],
    "validation": "separate",
-   "validated_on": null
+   "validated_on": null,
+   "pipeline_tag": null
   },
   {
    "repo": "jashansinghTT/gpt-oss-20b-blackhole-fast",
@@ -267,7 +290,8 @@
     "p150x4"
    ],
    "validation": "separate",
-   "validated_on": null
+   "validated_on": null,
+   "pipeline_tag": null
   },
   {
    "repo": "jashansinghTT/kimi-linear-48b-a3b-instruct-blackhole",
@@ -279,7 +303,8 @@
     "p300x2"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "jashansinghTT/minimax-h3-blackhole",
@@ -291,7 +316,8 @@
     "p300x2"
    ],
    "validation": "separate",
-   "validated_on": null
+   "validated_on": null,
+   "pipeline_tag": null
   },
   {
    "repo": "jashansinghTT/minimax-music3-blackhole",
@@ -303,7 +329,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "jashansinghTT/olmo-3.1-32b-instruct-blackhole",
@@ -316,7 +343,8 @@
     "p300x2"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "jashansinghTT/s2-pro-blackhole",
@@ -331,7 +359,8 @@
     "p300x4"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "mando2222/laguna-s-2.1-v51",
@@ -342,7 +371,8 @@
     "p150x4"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "mando2222/qwen3-32b-blackhole-v51",
@@ -353,7 +383,8 @@
     "p150x4"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "mando2222/qwen3.8-27b-dflash2-p300x2-q4kv",
@@ -364,7 +395,8 @@
     "p300x2"
    ],
    "validation": "separate",
-   "validated_on": "2026-09-17"
+   "validated_on": "2026-09-17",
+   "pipeline_tag": null
   },
   {
    "repo": "mando2222/vibethinker-3b-blackhole-v51",
@@ -375,7 +407,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "moconnor/gemma4-31b-qb2-regen",
@@ -386,7 +419,8 @@
     "p300x2"
    ],
    "validation": "separate",
-   "validated_on": "2026-12-02"
+   "validated_on": "2026-12-02",
+   "pipeline_tag": null
   },
   {
    "repo": "moconnor/qwen3.8-27b-qb2-regen",
@@ -397,7 +431,8 @@
     "p300x2"
    ],
    "validation": "separate",
-   "validated_on": "2026-12-02"
+   "validated_on": "2026-12-02",
+   "pipeline_tag": null
   },
   {
    "repo": "ndaly/MiMo-V2.6-Distill-Qwen-9B",
@@ -408,7 +443,8 @@
     "p150"
    ],
    "validation": "separate",
-   "validated_on": "2026-10-09"
+   "validated_on": "2026-10-09",
+   "pipeline_tag": null
   },
   {
    "repo": "ndaly/Mistral-Small-4-119B-2603",
@@ -419,7 +455,8 @@
     "p300x2"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "ndaly/Nemotron-3.5-Super-VL-120B-A12B-BF16",
@@ -430,7 +467,8 @@
     "p300x2"
    ],
    "validation": "separate",
-   "validated_on": "2026-11-12"
+   "validated_on": "2026-11-12",
+   "pipeline_tag": null
   },
   {
    "repo": "ndaly/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4",
@@ -441,7 +479,8 @@
     "p300x2"
    ],
    "validation": "separate",
-   "validated_on": "2026-10-13"
+   "validated_on": "2026-10-13",
+   "pipeline_tag": null
   },
   {
    "repo": "ndaly/Voxtral-Mini-4B-Realtime-2602",
@@ -452,7 +491,8 @@
     "p300x2"
    ],
    "validation": "separate",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "raahemnabeel/glm-4.5-air",
@@ -464,7 +504,8 @@
     "p300x2"
    ],
    "validation": "separate",
-   "validated_on": "2026-10-14"
+   "validated_on": "2026-10-14",
+   "pipeline_tag": null
   },
   {
    "repo": "raahemnabeel/hy4-flash",
@@ -475,7 +516,8 @@
     "p300x2"
    ],
    "validation": "separate",
-   "validated_on": null
+   "validated_on": null,
+   "pipeline_tag": null
   },
   {
    "repo": "raahemnabeel/inkling-2-mini",
@@ -483,6 +525,7 @@
    "engine": "vllm-plugin",
    "arch": "blackhole",
    "hardware": [
+    "p100",
     "p150",
     "p150x2",
     "p150x4",
@@ -490,7 +533,8 @@
     "p300x2"
    ],
    "validation": "separate",
-   "validated_on": null
+   "validated_on": null,
+   "pipeline_tag": null
   },
   {
    "repo": "raahemnabeel/inkling-small-hybrid-qb2",
@@ -501,7 +545,8 @@
     "p300x2"
    ],
    "validation": "separate",
-   "validated_on": null
+   "validated_on": null,
+   "pipeline_tag": null
   },
   {
    "repo": "raahemnabeel/ornith-1.5-35b-a3b",
@@ -514,7 +559,8 @@
     "p300x2"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "raahemnabeel/qwen3-5-122b-a10b",
@@ -526,7 +572,8 @@
     "p300x2"
    ],
    "validation": "separate",
-   "validated_on": "2026-10-01"
+   "validated_on": "2026-10-01",
+   "pipeline_tag": null
   },
   {
    "repo": "raahemnabeel/qwen3-coder-30b-a3b",
@@ -538,7 +585,8 @@
     "p300x2"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "raahemnabeel/qwen3-coder-next",
@@ -552,7 +600,8 @@
     "p300x2"
    ],
    "validation": "separate",
-   "validated_on": "2026-10-06"
+   "validated_on": "2026-10-06",
+   "pipeline_tag": null
   },
   {
    "repo": "raahemnabeel/qwen3-reranker-4b",
@@ -560,6 +609,7 @@
    "engine": "tt-dit-server",
    "arch": "blackhole",
    "hardware": [
+    "p100",
     "p150",
     "p150x2",
     "p150x4",
@@ -567,7 +617,8 @@
     "p300x2"
    ],
    "validation": "separate",
-   "validated_on": null
+   "validated_on": null,
+   "pipeline_tag": null
   },
   {
    "repo": "raahemnabeel/qwen3-vl-embedding-8b",
@@ -575,6 +626,7 @@
    "engine": "tt-dit-server",
    "arch": "blackhole",
    "hardware": [
+    "p100",
     "p150",
     "p150x2",
     "p150x4",
@@ -582,7 +634,8 @@
     "p300x2"
    ],
    "validation": "separate",
-   "validated_on": null
+   "validated_on": null,
+   "pipeline_tag": null
   },
   {
    "repo": "raahemnabeel/qwen3-vl-reranker-8b",
@@ -590,6 +643,7 @@
    "engine": "tt-dit-server",
    "arch": "blackhole",
    "hardware": [
+    "p100",
     "p150",
     "p150x2",
     "p150x4",
@@ -597,7 +651,8 @@
     "p300x2"
    ],
    "validation": "separate",
-   "validated_on": null
+   "validated_on": null,
+   "pipeline_tag": null
   },
   {
    "repo": "sjettTT/qwen3.8-flash-next_p150x4",
@@ -609,7 +664,8 @@
     "p300x2"
    ],
    "validation": "separate",
-   "validated_on": null
+   "validated_on": null,
+   "pipeline_tag": null
   },
   {
    "repo": "stisiTT/flux2-dev-qb2",
@@ -620,7 +676,8 @@
     "p300x2"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "stisiTT/gemma-4-12b-it-p150",
@@ -632,7 +689,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "stisiTT/llama-3.2-3b-blackhole-v51",
@@ -644,7 +702,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "stisiTT/smollm2-135m-instruct-p150",
@@ -656,7 +715,8 @@
     "p150"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "tt-hous/clef",
@@ -667,7 +727,8 @@
     "p150x2"
    ],
    "validation": "separate",
-   "validated_on": null
+   "validated_on": null,
+   "pipeline_tag": null
   },
   {
    "repo": "tt-hous/clm-v0.1-8b",
@@ -679,7 +740,8 @@
     "p150x4"
    ],
    "validation": "separate",
-   "validated_on": null
+   "validated_on": null,
+   "pipeline_tag": null
   },
   {
    "repo": "tt-hous/gemma-4-26b-a4b-it",
@@ -692,7 +754,8 @@
     "p150x4"
    ],
    "validation": "separate",
-   "validated_on": null
+   "validated_on": null,
+   "pipeline_tag": null
   },
   {
    "repo": "tt-hous/gpt-oss-120b",
@@ -703,7 +766,8 @@
     "p150x4"
    ],
    "validation": "separate",
-   "validated_on": null
+   "validated_on": null,
+   "pipeline_tag": null
   },
   {
    "repo": "tt-hous/gpt-oss-20b",
@@ -716,7 +780,8 @@
     "p150x4"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "tt-hous/laguna-xs-2.1",
@@ -728,7 +793,8 @@
     "p150x4"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "tt-hous/laya",
@@ -740,7 +806,8 @@
     "p150x4"
    ],
    "validation": "separate",
-   "validated_on": null
+   "validated_on": null,
+   "pipeline_tag": null
   },
   {
    "repo": "tt-hous/laya-typed-decisions",
@@ -752,7 +819,8 @@
     "p150x4"
    ],
    "validation": "separate",
-   "validated_on": null
+   "validated_on": null,
+   "pipeline_tag": null
   },
   {
    "repo": "tt-hous/muse-glimmer-30b",
@@ -763,7 +831,8 @@
     "p300x2"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "tt-hous/ornith-1.0-35b",
@@ -777,7 +846,8 @@
     "p150x4"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "tt-hous/ornith-1.5-9b",
@@ -790,7 +860,8 @@
     "p150x4"
    ],
    "validation": "separate",
-   "validated_on": null
+   "validated_on": null,
+   "pipeline_tag": null
   },
   {
    "repo": "tt-hous/qwen3.6-27b",
@@ -801,7 +872,8 @@
     "p150x4"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "tt-hous/qwen3.8-27b",
@@ -812,7 +884,8 @@
     "p150x4"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   },
   {
    "repo": "tt-hous/qwen3.8-flash-next",
@@ -823,7 +896,8 @@
     "p300x2"
    ],
    "validation": "sweep",
-   "validated_on": "2026-09-25"
+   "validated_on": "2026-09-25",
+   "pipeline_tag": null
   }
  ]
 }

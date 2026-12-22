@@ -227,7 +227,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: softprops/action-gh-release@v3
+      - id: release
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
@@ -237,9 +238,22 @@ jobs:
             dist/*
             src/tenstorrent/modelhub/model_support.json
             src/tenstorrent/modelhub/community_catalog.json
-          draft: false
+          # Releases here are immutable: assets can only be added while a release is a
+          # draft. The action drafts a stable release itself and publishes it after the
+          # upload, but publishes a pre-release straight away, so a beta is drafted
+          # explicitly and published by the next step.
+          draft: ${{ needs.build.outputs.prerelease == 'true' }}
           # Betas are flagged so they do not become the repo's "Latest release".
           prerelease: ${{ needs.build.outputs.prerelease == 'true' }}
+
+      - name: Publish the beta release now that its assets are attached
+        if: needs.build.outputs.prerelease == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ steps.release.outputs.id }}
+        run: |
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" -F draft=false \
+            --jq '"published \(.tag_name): draft=\(.draft) prerelease=\(.prerelease) assets=\(.assets | length)"'
 
   # Not a prerequisite of PyPI: a failed upload is re-run by hand from
   # publish-compat-overrides.yml.

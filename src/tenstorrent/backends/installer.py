@@ -36,7 +36,7 @@ from ..tools.manifest import (
     golden_cache_write,
     parse_golden,
 )
-from ..tools.registry import ToolRegistry
+from ..tools.registry import ToolRegistry, describe_processes
 from ..tools.runner import Runner
 
 INSTALLER_TOOL = "tt-installer"
@@ -476,6 +476,34 @@ class InstallerBackend:
         ran = self.apply_system(offline=offline, version=version, force=force)
         return dataclasses.replace(result, installer_ran=ran)
 
+    def _after_install(self, name: str, *, offline: bool) -> None:
+        """What a tool needs beyond its environment before it can run.
+
+        Only tt-bio has anything (the compiler its kernels build with), and
+        setting that up is tt-bio-adapter's: it is asked to, if it is installed. If
+        it is not, nobody has run `tt bio` here yet, and the first run does it.
+
+        Its failure is a warning it prints itself, never a failed update.
+        """
+        from types import SimpleNamespace
+
+        from ..tools import adapter
+
+        # As much of an AppContext as starting an adapter takes.
+        appctx = SimpleNamespace(
+            registry=self.registry,
+            runner=self.runner,
+            paths=self.paths,
+            output=self.output,
+            offline=offline,
+        )
+        if name != adapter.BIO.wraps or adapter.locate(appctx, adapter.BIO) is None:
+            return
+        try:
+            adapter.run(appctx, adapter.BIO, ["host", "after-update"])
+        except TTError as err:
+            self.output.warn(f"tt-bio's compiler was not checked: {err.what}")
+
     def apply_tools(self, plan: UpdatePlan, *, offline: bool = False) -> UpdateResult:
         """Install or upgrade the managed tools, one step per plan item.
 
@@ -509,6 +537,18 @@ class InstallerBackend:
                 # Routine: the phase line is the confirmation. `-v` unfolds it.
                 if ui.show_detail():
                     ui.note(f"{item.name} {item.current} is up to date", marker="✓")
+                self._after_install(item.name, offline=offline)
+                continue
+            # An upgrade replaces the tool's venv: never under a process running from it
+            # (the TT-Robotics web app, a training run), whose files would vanish.
+            users = self.registry.processes_using(item.name) if item.action == "upgrade" else []
+            if users:
+                who = describe_processes(users)
+                failed.append({"tool": item.name, "error": f"in use ({who})"})
+                self.output.warn(
+                    f"{item.name} was not updated: it is in use ({who}). "
+                    "Run `tt update` again once that stops."
+                )
                 continue
             spec = self.registry.spec(item.name)
             # The error is carried out of the block rather than handled inside it:
@@ -524,10 +564,19 @@ class InstallerBackend:
             if error is not None:
                 failed.append({"tool": item.name, "error": error.what})
                 # Actionable, so never folded — and rendered after the step
-                # collapses, not inside it.
-                self.output.warn(f"{item.name} was not updated: {error.what}")
+                # collapses, not inside it. The warning is all a failed tool gets, so
+                # when the tool itself failed (a build, say) it names the log that
+                # says why; "--offline forbids downloading it" needs no log.
+                log = error.details.get("log_path")
+                if error.exit_code != ExitCode.TOOL_FAILED:
+                    log = None
+                self.output.warn(
+                    f"{item.name} was not updated: {error.what}"
+                    + (f" Full output: {log}" if log else "")
+                )
                 continue
             updated.append(item.name)
+            self._after_install(item.name, offline=offline)
         return UpdateResult(
             updated=updated,
             up_to_date=up_to_date,

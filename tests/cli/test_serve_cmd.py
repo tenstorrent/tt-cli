@@ -20,9 +20,10 @@ SMALL_SUPPORT = (
 
 
 @pytest.fixture(autouse=True)
-def small_spec(monkeypatch):
+def small_spec(monkeypatch, served_catalog_only):
     """Pin the catalog to the fixture: these tests assert on the exact flags a
-    model's support entry produces."""
+    model's support entry produces, and none of them is a tt-bio model
+    (`served_catalog_only`)."""
     monkeypatch.setenv("TT_MODEL_SUPPORT_PATH", str(SMALL_SUPPORT))
 
 
@@ -2068,6 +2069,23 @@ def test_serve_puts_a_single_chip_model_on_a_free_chip(
 
 
 @pytest.mark.fakes_only
+def test_serve_steers_around_a_chip_tt_bio_is_folding_on(
+    runner, fake_docker, fake_server, monkeypatch, tmp_path, tt_bio_lease
+):
+    """No container holds chip 0, but a live tt-bio run does: serve must see it."""
+    root = tmp_path / "dev-tenstorrent"
+    root.mkdir()
+    for i in range(4):
+        (root / str(i)).touch()
+    monkeypatch.setenv("TT_DEVICE_ROOT", str(root))
+    tt_bio_lease(0)
+    result = runner.invoke(app, ["serve", "whisper-large-v3", "--device", "n150"])
+    assert result.exit_code == 0, result.output
+    argv = json.loads(fake_server.read_text().splitlines()[-1])
+    assert argv[argv.index("--device-id") + 1] == "1"
+
+
+@pytest.mark.fakes_only
 def test_serve_refuses_when_every_chip_is_held(runner, docker_present, fake_server, four_chips):
     four_chips(0, 1, 2, 3)
     result = runner.invoke(app, ["serve", "whisper-large-v3", "--device", "n150"])
@@ -2087,9 +2105,9 @@ def test_serve_refuses_the_whole_board_while_a_chip_is_held(
 
 @pytest.mark.fakes_only
 def test_serve_counts_the_chips_a_thin_bundle_server_holds(
-    runner, docker_present, fake_server, four_chips, thin_bundle, monkeypatch
+    runner, fake_docker, fake_server, bio_chips, thin_bundle, monkeypatch
 ):
-    four_chips()
+    bio_chips(4)
     thin_bundle.serve()
     monkeypatch.setattr(
         "tenstorrent.backends.serving.chips.held_by_process", lambda pid: {1}

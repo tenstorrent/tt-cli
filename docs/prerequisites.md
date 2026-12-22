@@ -63,10 +63,10 @@ exit 4 (`TOOL_MISSING`); one that exists but fails produces exit 5 (`TOOL_FAILED
 
 | Tool | Needed by | Notes |
 |---|---|---|
-| **git** | `tt update` (always: tt-model is installed from a git ref); `tt serve` on first use of the inference-server path; `tt update --include-lazy` | Clones a pinned checkout of tt-inference-server (~180 MB) under the data dir |
+| **git** | `tt update` (always: tt-model is installed from a git ref); `tt serve` on first use of the inference-server path; `tt update --include-lazy`; `tt deep-research` on first use (installed from a git ref) | Clones a pinned checkout of tt-inference-server (~180 MB) under the data dir |
 | **sudo** | `tt device reset`; the system phase of `tt update` | `tt` probes `sudo -n true` and prompts on a terminal. Without a TTY (or under `--json`) it exits 6 (`NEEDS_SUDO`) and prints the command to re-run. Running as root skips sudo. Set `tools.sudo_command` to `""` to disable it |
 | **docker or podman** | `tt serve` (inference-server path); `tt model ps` / `stop` / `logs`; `tt launch openwebui` / `anythingllm` | Either runtime works here |
-| **docker** only | `tt serve --studio` (docker compose; podman is not supported); `tt serve <namespace>/<name>` (tt-model container bundles) | v6 thin bundles run from their own venv and need no container runtime |
+| **docker** only | `tt serve --studio` (docker compose; podman is not supported); `tt serve <namespace>/<name>` (tt-model container bundles); `tt deep-research` (docker compose, run by the app) | v6 thin bundles run from their own venv and need no container runtime |
 | **An editor** | bare `tt config` | `$VISUAL`, then `$EDITOR`, then the first of `nano`, `vim`, `vi` on PATH. None found: exit 9 |
 | **A pager** | long output | `TT_PAGER`, `PAGER`, then `less`; optional, falls back to plain printing |
 | **A browser / mail client** | `tt report issue`, `tt report bundle` | Best effort: `webbrowser`, `xdg-open` (needs `DISPLAY` or `WAYLAND_DISPLAY`). On a headless box the URL or `.eml` path is printed instead |
@@ -135,7 +135,7 @@ access." Air-gapped machines can point `TT_GOLDEN_PATH` at a local `golden.json`
 | Endpoint | Used by |
 |---|---|
 | **PyPI** | Installing `tt`; `uv tool install` of tt-smi/tt-flash/TT-Studio; the daily "newer tt available?" check (one request, 10 s timeout; off with `tt config set update.check false`, `TT_NO_UPDATE_CHECK=1`, or `--offline`) |
-| **GitHub** (`github.com`, release assets) | `golden.json`, `install.sh`, and `git clone` of tt-inference-server and tt-model-manager; on the beta channel, the daily update check also downloads tt-sw-manifest's newest `golden.json` (one request, same switches as the PyPI check) |
+| **GitHub** (`github.com`, release assets) | `golden.json`, `install.sh`, and `git clone` of tt-inference-server and tt-model-manager; the SFPI compiler release `tt bio` keeps for tt-bio (about 80 MB, once per release; `TT_BIO_SFPI_ARCHIVE=<file>` supplies it on a machine with no route to GitHub); on the beta channel, the daily update check also downloads tt-sw-manifest's newest `golden.json` (one request, same switches as the PyPI check) |
 | **Tenstorrent package repositories** | install.sh adds them for tt-kmd, tenstorrent-tools and firmware |
 | **Hugging Face Hub** | `tt model search` / `pull` / `info` (for uninstalled bundles) / `login` / `publish` / `unpublish` / `push`; weights and tokenizers for every serve |
 | **ghcr.io / Docker Hub** | Model images pulled by tt-inference-server, tt-model and TT-Studio; `ghcr.io/open-webui/open-webui:main` and `mintplexlabs/anythingllm:latest` for `tt launch` |
@@ -171,20 +171,22 @@ if you serve several models.
 | Model container images | several GB each; the release spec shares 41 images across 67 models |
 | Model weights | from ~12 GB (Whisper distil-large-v3) to 50 GB and more for a large LLM; cached under `HF_HOME` (default `~/.cache/huggingface`) or `paths.hf_model_cache_directory` |
 | `tt launch` web clients | "a few GB" per container image |
+| `tt launch jupyter` | ~190 MB for the JupyterLab tt installs on first use |
+| tt-bio (`tt bio`) | ~7 GB for its environment, installed on first use; ~490 MB for the SFPI compiler `tt` keeps for it under `~/.local/share/tenstorrent/compilers/` (twice that for a moment while a copy is replaced); weights from about 1 GB to tens of GB per model, under `~/.boltz` and the Hugging Face cache |
 
 A cold first serve also JIT-compiles kernels (around ten minutes); the kernel cache is
 bind-mounted to the host so that cost is paid once per model.
 
 ## `tt launch` clients
 
-`tt launch` never installs a client; it finds one and points it at the model you are
-serving. Lookup order is `TT_TOOL_BIN_<ID>`, then `tools.override.<id>` in the config,
-then PATH, then one retry with PATH from a freshly sourced `~/.bashrc` / `~/.zshrc`.
-A missing client exits 4 with the install hint below.
+`tt launch` finds a client and points it at the model you are serving; it installs one
+only for `jupyter`. Lookup order is `TT_TOOL_BIN_<ID>`, then `tools.override.<id>` in
+the config, then PATH, then one retry with PATH from a freshly sourced `~/.bashrc` /
+`~/.zshrc`. A missing client exits 4 with the install hint below.
 
-Every client needs an OpenAI-compatible server already answering `/v1/models`,
-by default at `http://127.0.0.1:20000/v1` (`tt serve` puts one there). The terminal
-clients additionally need a model that supports tool calling.
+Every client but `jupyter` needs an OpenAI-compatible server already answering
+`/v1/models`, by default at `http://127.0.0.1:20000/v1` (`tt serve` puts one there).
+The terminal clients additionally need a model that supports tool calling.
 
 | Client | Needs | Install |
 |---|---|---|
@@ -195,6 +197,7 @@ clients additionally need a model that supports tool calling.
 | `aider` | `aider` on PATH | https://aider.chat/docs/install.html |
 | `qwencode` | `qwen` on PATH; Node.js 22+ | `npm install -g @qwen-code/qwen-code` |
 | `hermes` | `hermes` on PATH | `curl -fsSL https://hermes-agent.nousresearch.com/install.sh \| bash` |
+| `jupyter` | nothing; no served model either. a free port (8888, or the next one up; `--port` names one) | installed by tt on first use: a pinned JupyterLab, ~190 MB on disk, in its own venv under `~/.local/share/tenstorrent/tools/` |
 
 ## Interactive prompts and automation
 

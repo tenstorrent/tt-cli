@@ -118,8 +118,9 @@ def handle_tt_errors(fn: F) -> F:
                     return result
                 except TTError as err:
                     event.record_error(err)
-                    output = appctx.output if appctx is not None else OutputManager()
-                    render_error(err, output)
+                    if not err.shown:
+                        output = appctx.output if appctx is not None else OutputManager()
+                        render_error(err, output)
                     raise typer.Exit(int(err.exit_code)) from err
                 except typer.Exit as exit_exc:
                     event.set_exit_code(getattr(exit_exc, "exit_code", 0) or 0)
@@ -190,7 +191,11 @@ def root(
         bool,
         typer.Option(
             "--offline",
-            help="Never touch the network; fail with guidance instead.",
+            # TT_OFFLINE is also how `tt robotics --offline` reaches the tt commands
+            # TT-Robotics runs (commands/robotics.py).
+            envvar="TT_OFFLINE",
+            show_envvar=False,
+            help="Never touch the network; fail with guidance instead. TT_OFFLINE=1 does the same.",
             rich_help_panel=PANEL_GLOBAL,
         ),
     ] = False,
@@ -267,6 +272,10 @@ def _register_commands() -> None:
     app.add_typer(secrets_app, name="secrets", rich_help_panel=PANEL_CONFIG)
     app.add_typer(report_app, name="report", rich_help_panel=PANEL_TROUBLESHOOTING)
     app.add_typer(self_app, name="self", rich_help_panel=PANEL_SOFTWARE)
+    # For the tools tt starts, not for people (commands/host.py).
+    from .commands.host import host_app
+
+    app.add_typer(host_app, name="host", hidden=True)
 
     # Muscle-memory alias for tt-smi users: `tt smi` == `tt device top`.
     from .commands.device import top
@@ -289,7 +298,7 @@ def _register_commands() -> None:
 def _mount_features(groups: dict) -> None:
     from .features import FEATURES, mount, startup_channel
 
-    if FEATURES:
+    if any(feature.loader for feature in FEATURES):
         mount(groups, startup_channel())
 
 

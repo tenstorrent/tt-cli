@@ -26,6 +26,7 @@ from rich.text import Text
 
 from ..backends.device import get_device_backend
 from ..backends.serving.inference_server import (
+    _ONE_CHIP_DEVICES,
     START_PHASE,
     InferenceServerBackend,
     choose_device,
@@ -41,7 +42,7 @@ from ..cli import JsonFlag, NoColorFlag, QuietFlag, VerboseFlag, handle_tt_error
 from ..context import get_app_context
 from ..errors import ExitCode, TTError
 from ..models.model import ModelInfo
-from ..modelhub import bundles
+from ..modelhub import bundles, toolmodels
 from ..modelhub.catalog import ModelCatalog, unknown_model_error
 from ..modelhub.completions import complete_model
 from ..tools.registry import env_var_for
@@ -61,6 +62,9 @@ class Backend(str, Enum):
     inference_server = "inference-server"
     studio = "studio"
     model_manager = "model-manager"
+    # Never asked for by a flag: a model a tool of its own runs (a tt-bio model)
+    # has one path, and its name picks it (modelhub/toolmodels.py).
+    tool = "tt-bio"
 
 
 def _stdin_isatty() -> bool:
@@ -108,6 +112,18 @@ def _autodetect_device(appctx) -> str | None:
 SERVE_CONTEXT_SETTINGS = {"allow_extra_args": True, "ignore_unknown_options": True}
 
 @handle_tt_errors
+@toolmodels.documented(
+    """
+    A tt-bio model (`tt model list --bio`) is served by tt-bio's controller: a
+    process on this host, not a container, that keeps models loaded on the chips
+    and takes work from `tt bio <command> --controller URL`. It is not an
+    OpenAI-compatible endpoint. It serves on one free chip, as a catalog model
+    does on a multi-chip box; `--device p300` (or p300x2, ...) makes it that
+    board's number of chips, tt's choice of which, and
+    anything tt serve does not recognize is passed to the controller, so
+    `tt serve boltz2 -- --device_ids 0,1` names them exactly.
+    """
+)
 def serve(
     ctx: typer.Context,
     model: str = typer.Argument(
@@ -261,6 +277,27 @@ def serve(
             yes=yes,
         )
         return
+    if chosen is Backend.tool:
+        # Served by the tool itself, which also says which of these options mean
+        # anything to it. `--device` is passed with the number of chips the board
+        # it names has, since the table of boards is tt's.
+        toolmodels.delegate(
+            appctx,
+            entry.name,
+            "serve",
+            backend=backend.value,
+            backend_flag=_BACKEND_FLAGS.get(backend),
+            serve_flags=serve_flags,
+            workflow=workflow.value,
+            device=device,
+            device_chips=_board_chips(device),
+            port=port,
+            offline=offline,
+            force=force,
+            extra_args=extra_args,
+            dry_run=dry_run,
+        )
+        return
     if serve_flags:
         given = [f for f in serve_flags if f.startswith("--")]
         verb = "only applies" if len(given) == 1 else "only apply"
@@ -371,6 +408,10 @@ def _resolve_backend(
             f"{_BACKEND_FLAGS[backend]}.",
             exit_code=ExitCode.UNSUPPORTED,
         )
+    if toolmodels.owns(entry):
+        # Before the backend flags are read: no flag changes the answer. The tool
+        # serves its own models one way, and says so if a flag asked for another.
+        return Backend.tool
     if backend is Backend.auto:
         return (
             Backend.inference_server
@@ -455,7 +496,10 @@ def _pick_model(appctx, catalog: ModelCatalog, backend: Backend) -> str:
             )
         label = "Pulled tt-model bundles"
     else:
-        models = catalog.list()
+        # Never the tt-bio rows: the picker opens for a path flag, and no path
+        # flag serves them (`_resolve_backend`). Offering them here would be a
+        # numbered list whose first answer is an error.
+        models = [m for m in catalog.list() if not toolmodels.owns(m)]
         if backend is not Backend.auto:
             models = [m for m in models if backend.value in m.backends]
         device = _autodetect_device(appctx)
@@ -541,6 +585,20 @@ def _serve_with_studio(
         _confirm_unverified(appctx, entry.name, yes=yes)
     studio.preflight(entry)
     studio.serve(entry, offline=offline, device=device, port=port)
+
+
+def _board_chips(device: str | None) -> int | None:
+    """How many chips a `--device` configuration is, read the way the serving
+    paths read it (`InferenceServerBackend._place`): a one-chip configuration is
+    one chip, anything else the board it names. None for no `--device`, and for a
+    name with no chip count in it (t3k), which is the whole machine."""
+    if device is None:
+        return None
+    device = device.lower()
+    if device in _ONE_CHIP_DEVICES:
+        return 1
+    sized = bundles._hardware_chips(device)
+    return sized[1] if sized else None
 
 
 def _plan_renderer(plan: dict) -> Group:
