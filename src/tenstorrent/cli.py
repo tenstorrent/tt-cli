@@ -338,12 +338,18 @@ def _report_unexpected(exc: BaseException) -> None:
     output = OutputManager()
     detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
     log_path = None
+    redactor = None
     try:
-        from .config.paths import get_paths
         from .redaction import Redactor
-        from .tools.runlog import open_run_log
 
         redactor = Redactor()
+    except Exception:
+        pass
+
+    try:
+        from .config.paths import get_paths
+        from .tools.runlog import open_run_log
+
         run_log = open_run_log(get_paths().logs_dir, "crash", sys.argv, redactor=redactor)
         if run_log is not None:
             run_log.write(detail)
@@ -352,21 +358,38 @@ def _report_unexpected(exc: BaseException) -> None:
     except Exception:
         pass
 
-    try:
-        from .redaction import Redactor
+    raw_args = list(sys.argv[1:])
+    raw_message = str(exc)
+    clean_args: list[str] | None = None
+    clean_detail = "<unavailable: redaction failed>"
+    clean_message = "<unavailable: redaction failed>"
+    if redactor is not None:
+        try:
+            # First pass learns secrets from argv, traceback, and message; final()
+            # then strips those learned values wherever they reappear bare.
+            clean_args = redactor.argv(raw_args)
+            scrubbed_detail = redactor.text(detail)
+            scrubbed_message = redactor.text(raw_message)
+            clean_detail = redactor.final(scrubbed_detail)
+            clean_message = redactor.final(scrubbed_message)
+        except Exception:
+            clean_args = None
+            clean_detail = "<unavailable: redaction failed>"
+            clean_message = "<unavailable: redaction failed>"
 
-        clean_args = Redactor().argv(list(sys.argv[1:]))
-        actions = [f"tt {' '.join(clean_args)} -v" if clean_args else "tt -v"]
-    except Exception:
-        actions = [f"tt {' '.join(sys.argv[1:])} -v" if len(sys.argv) > 1 else "tt -v"]
+    actions = (
+        [f"tt {' '.join(clean_args)} -v" if clean_args else "tt -v"]
+        if clean_args is not None
+        else []
+    )
     actions.append("tt report issue")
     output.ui.card(
         failure_card(
             "tt hit an unexpected error",
             {
                 "cause": type(exc).__name__,
-                "detail": str(exc) or "No message was attached to the exception.",
-                "evidence": detail.strip().splitlines()[-1] if detail.strip() else "",
+                "detail": clean_message or "No message was attached to the exception.",
+                "evidence": clean_detail.strip().splitlines()[-1] if clean_detail.strip() else "",
                 "actions": actions,
             },
             log_path=log_path,
@@ -374,7 +397,7 @@ def _report_unexpected(exc: BaseException) -> None:
         )
     )
     if _argv_verbose():
-        output.status_console.print(detail, style="muted")
+        output.status_console.print(clean_detail, style="muted")
 
 
 def main() -> None:

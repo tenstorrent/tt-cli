@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +37,61 @@ def _slug(text: str) -> str:
     return "".join(safe).strip("-") or "run"
 
 
+def _harden_dir_fd(dir_fd: int, dir_mode: int) -> None:
+    st = os.fstat(dir_fd)
+    if st.st_uid == os.getuid() and stat.S_IMODE(st.st_mode) != dir_mode:
+        os.fchmod(dir_fd, dir_mode)
+
+
+def harden_logs_dir(
+    log_dir: Path,
+    *,
+    dir_mode: int = DIR_MODE,
+    file_mode: int = FILE_MODE,
+) -> None:
+    """Tighten an existing logs directory to 0700 and regular *.log files to 0600.
+
+    Skips missing directories (never creates them), symlinks, FIFOs, subdirectories,
+    and entries not owned by the current user.
+    """
+    try:
+        dir_fd = os.open(log_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return
+    try:
+        try:
+            _harden_dir_fd(dir_fd, dir_mode)
+        except OSError:
+            pass
+        try:
+            entries = os.listdir(dir_fd)
+        except OSError:
+            return
+        for name in entries:
+            if not name.endswith(".log"):
+                continue
+            try:
+                file_fd = os.open(
+                    name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd
+                )
+            except OSError:
+                continue
+            try:
+                fst = os.fstat(file_fd)
+                if (
+                    stat.S_ISREG(fst.st_mode)
+                    and fst.st_uid == os.getuid()
+                    and stat.S_IMODE(fst.st_mode) != file_mode
+                ):
+                    os.fchmod(file_fd, file_mode)
+            except OSError:
+                pass
+            finally:
+                os.close(file_fd)
+    finally:
+        os.close(dir_fd)
+
+
 def open_secure_file(
     path: Path,
     mode: str = "w",
@@ -46,12 +102,19 @@ def open_secure_file(
     dir_mode: int = DIR_MODE,
     file_mode: int = FILE_MODE,
 ) -> Any:
-    """Open a file ensuring its parent directory is 0700 and the file is 0600."""
+    """Open a file refusing symlinks (O_NOFOLLOW), tightening parent to 0700 and fd to 0600."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=dir_mode)
     try:
-        os.chmod(path.parent, dir_mode)
+        dir_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
         pass
+    else:
+        try:
+            _harden_dir_fd(dir_fd, dir_mode)
+        except OSError:
+            pass
+        finally:
+            os.close(dir_fd)
 
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
     if "+" in mode:
@@ -61,19 +124,21 @@ def open_secure_file(
     elif "x" in mode:
         # Create it or fail: the caller is claiming a name nobody else has.
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    flags |= os.O_NOFOLLOW
 
     fd = os.open(path, flags, file_mode)
     try:
-        os.chmod(path, file_mode, follow_symlinks=False)
-    except (OSError, NotImplementedError):
         try:
-            os.chmod(path, file_mode)
+            os.fchmod(fd, file_mode)
         except OSError:
             pass
 
-    if "b" in mode:
-        return open(fd, mode, buffering=buffering)
-    return open(fd, mode, buffering=buffering, encoding=encoding, errors=errors)
+        if "b" in mode:
+            return open(fd, mode, buffering=buffering)
+        return open(fd, mode, buffering=buffering, encoding=encoding, errors=errors)
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 @dataclass

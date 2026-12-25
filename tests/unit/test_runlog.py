@@ -10,8 +10,16 @@ from pathlib import Path
 
 import pytest
 
+from tenstorrent.config.paths import Paths
 from tenstorrent.redaction import Redactor
-from tenstorrent.tools.runlog import DIR_MODE, FILE_MODE, RunLog, open_run_log, open_secure_file
+from tenstorrent.tools.runlog import (
+    DIR_MODE,
+    FILE_MODE,
+    RunLog,
+    harden_logs_dir,
+    open_run_log,
+    open_secure_file,
+)
 
 
 def test_open_secure_file_sets_0700_dir_and_0600_file(tmp_path: Path):
@@ -136,3 +144,127 @@ def test_a_run_log_is_still_opened_when_every_name_of_the_second_is_taken(
     assert str(os.getpid()) in held[-1].path.name
     for log in held:
         log.close()
+
+
+@pytest.mark.parametrize("mode", ["w", "a", "w+", "x"])
+def test_open_secure_file_refuses_symlink_and_preserves_target(tmp_path: Path, mode: str):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep me")
+    os.chmod(outside, 0o644)
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(mode=DIR_MODE)
+    link = log_dir / "serve.log"
+    link.symlink_to(outside)
+
+    with pytest.raises(OSError):
+        open_secure_file(link, mode)
+
+    assert outside.read_text() == "keep me"
+    assert (outside.stat().st_mode & 0o777) == 0o644
+
+
+def test_open_secure_file_does_not_chmod_symlinked_parent(tmp_path: Path):
+    real_dir = tmp_path / "real_dir"
+    real_dir.mkdir(mode=0o755)
+    os.chmod(real_dir, 0o755)
+
+    parent_link = tmp_path / "logs_link"
+    parent_link.symlink_to(real_dir)
+
+    with open_secure_file(parent_link / "run.log", "w") as handle:
+        handle.write("ok\n")
+
+    assert (real_dir.stat().st_mode & 0o777) == 0o755
+
+
+def test_open_run_log_skips_symlink_and_preserves_target(tmp_path: Path, monkeypatch):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("untouched")
+    os.chmod(outside, 0o644)
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(mode=DIR_MODE)
+    monkeypatch.setattr("tenstorrent.tools.runlog.time.strftime", lambda fmt: "20261225-120000")
+    (log_dir / "20261225-120000-serve.log").symlink_to(outside)
+
+    log = open_run_log(log_dir, "serve", ["tt", "serve"])
+    assert log is not None
+    try:
+        assert log.path.name == "20261225-120000-serve-2.log"
+    finally:
+        log.close()
+    assert outside.read_text() == "untouched"
+    assert (outside.stat().st_mode & 0o777) == 0o644
+
+
+def test_harden_logs_dir_tightens_existing_dir_and_logs(tmp_path: Path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside")
+    os.chmod(outside, 0o644)
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(mode=0o755)
+    os.chmod(log_dir, 0o755)
+
+    old_log = log_dir / "old.log"
+    old_log.write_text("old")
+    os.chmod(old_log, 0o644)
+
+    notes = log_dir / "notes.txt"
+    notes.write_text("notes")
+    os.chmod(notes, 0o644)
+
+    subdir = log_dir / "nested.log"
+    subdir.mkdir(mode=0o755)
+    os.chmod(subdir, 0o755)
+
+    (log_dir / "link.log").symlink_to(outside)
+
+    harden_logs_dir(log_dir)
+
+    assert (log_dir.stat().st_mode & 0o777) == DIR_MODE
+    assert (old_log.stat().st_mode & 0o777) == FILE_MODE
+    assert (outside.stat().st_mode & 0o777) == 0o644
+    assert (notes.stat().st_mode & 0o777) == 0o644
+    assert (subdir.stat().st_mode & 0o777) == 0o755
+
+    missing = tmp_path / "does_not_exist"
+    harden_logs_dir(missing)
+    assert not missing.exists()
+
+
+def test_harden_logs_dir_tightens_logs_even_when_dir_already_0700(tmp_path: Path):
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(mode=DIR_MODE)
+    os.chmod(log_dir, DIR_MODE)
+
+    old_log = log_dir / "legacy.log"
+    old_log.write_text("legacy")
+    os.chmod(old_log, 0o644)
+
+    harden_logs_dir(log_dir)
+
+    assert (log_dir.stat().st_mode & 0o777) == DIR_MODE
+    assert (old_log.stat().st_mode & 0o777) == FILE_MODE
+
+
+def test_paths_logs_dir_hardens_without_writing_new_log(tmp_path: Path):
+    paths = Paths(
+        config_dir=tmp_path / "cfg",
+        data_dir=tmp_path / "data",
+        cache_dir=tmp_path / "cache",
+    )
+    assert not paths.logs_dir.exists()
+
+    raw_logs = tmp_path / "data" / "logs"
+    raw_logs.mkdir(parents=True, mode=0o755)
+    os.chmod(raw_logs, 0o755)
+    old_log = raw_logs / "serve-old.log"
+    old_log.write_text("old")
+    os.chmod(old_log, 0o644)
+
+    resolved = paths.logs_dir
+    assert resolved == raw_logs
+    assert (raw_logs.stat().st_mode & 0o777) == DIR_MODE
+    assert (old_log.stat().st_mode & 0o777) == FILE_MODE
