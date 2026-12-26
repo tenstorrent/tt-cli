@@ -346,36 +346,44 @@ def _report_unexpected(exc: BaseException) -> None:
     except Exception:
         pass
 
-    try:
-        from .config.paths import get_paths
-        from .tools.runlog import open_run_log
-
-        run_log = open_run_log(get_paths().logs_dir, "crash", sys.argv, redactor=redactor)
-        if run_log is not None:
-            run_log.write(detail)
-            run_log.close()
-            log_path = run_log.path
-    except Exception:
-        pass
-
+    raw_argv0 = sys.argv[0] if sys.argv else None
     raw_args = list(sys.argv[1:])
     raw_message = str(exc)
+    clean_argv0: str | None = None
     clean_args: list[str] | None = None
     clean_detail = "<unavailable: redaction failed>"
     clean_message = "<unavailable: redaction failed>"
     if redactor is not None:
         try:
             # First pass learns secrets from argv, traceback, and message; final()
-            # then strips those learned values wherever they reappear bare.
-            clean_args = redactor.argv(raw_args)
+            # then strips those learned values everywhere before writing to disk or screen.
+            scrubbed_argv0 = redactor.text(raw_argv0) if raw_argv0 is not None else None
+            scrubbed_args = redactor.argv(raw_args)
             scrubbed_detail = redactor.text(detail)
             scrubbed_message = redactor.text(raw_message)
+            clean_argv0 = redactor.final(scrubbed_argv0) if scrubbed_argv0 is not None else None
+            clean_args = [redactor.final(arg) for arg in scrubbed_args]
             clean_detail = redactor.final(scrubbed_detail)
             clean_message = redactor.final(scrubbed_message)
         except Exception:
+            clean_argv0 = None
             clean_args = None
             clean_detail = "<unavailable: redaction failed>"
             clean_message = "<unavailable: redaction failed>"
+
+    if clean_args is not None:
+        try:
+            from .config.paths import get_paths
+            from .tools.runlog import open_run_log
+
+            log_argv = [clean_argv0, *clean_args] if clean_argv0 is not None else clean_args
+            run_log = open_run_log(get_paths().logs_dir, "crash", log_argv, redactor=redactor)
+            if run_log is not None:
+                run_log.write(clean_detail)
+                run_log.close()
+                log_path = run_log.path
+        except Exception:
+            pass
 
     actions = (
         [f"tt {' '.join(clean_args)} -v" if clean_args else "tt -v"]
