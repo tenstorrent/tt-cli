@@ -181,6 +181,66 @@ def test_watched_serve_redacts_tokens_teed_into_log(harness, tmp_path, monkeypat
     assert "<redacted>" in teed
 
 
+def test_watched_serve_verbose_output_redacts_tokens(harness, tmp_path, monkeypatch):
+    # Split synthetic token literals so static secret scanners do not flag tests.
+    hf_secret = "hf_" + "verboseBootSecret1234567890abcdef"
+    known_secret = "customOpaque" + "KnownToken987654321"
+    logs_script = tmp_path / "docker-logs.py"
+    body = tmp_path / "container.log"
+    body.write_text(
+        CONTAINER_LOG
+        + f"\nINFO running docker run -e HF_TOKEN={hf_secret} ghcr.io/vllm\n"
+        + f"echoed bare value: {known_secret}\n"
+    )
+    replayed = tmp_path / "container-log-replayed"
+    replayed.unlink(missing_ok=True)
+    answers = [False, False, True]
+    followed = []
+
+    def probe(url, timeout_s=0):
+        if followed and not replayed.exists():
+            return None
+        return ["served"] if answers and answers.pop(0) else None
+
+    monkeypatch.setattr(boot, "_PROBE_INTERVAL_S", 0.0)
+    monkeypatch.setattr(boot, "_healthy", lambda url: True)
+    monkeypatch.setattr(boot.discovery, "probe", probe)
+
+    def popen(argv, **kwargs):
+        if argv[:2] == ["docker", "logs"]:
+            followed.append(True)
+            argv = [sys.executable, str(logs_script), str(body), "5.0", str(replayed)]
+        return subprocess.Popen(argv, **kwargs)
+
+    buf = io.StringIO()
+    out = OutputManager(verbose=True, no_color=True)
+    out.status_console = Console(file=buf, highlight=False, no_color=True)
+
+    result = boot.watch_serve(
+        runner=Runner(popen=popen, spawn=_running_on(20000)),
+        output=out,
+        prepare=RunPyPreparation(),
+        argv=[sys.executable, str(harness.script), "0", "0.0"],
+        env={"PATH": "/usr/bin:/bin", "PYTHONUNBUFFERED": "1"},
+        cwd=str(tmp_path),
+        tool="tt-inference-server",
+        model_name="Test-Model",
+        engines=["vLLM"],
+        port=20000,
+        raw_log=tmp_path / "logs" / "serve.log",
+        runtime="docker",
+        hf_token=known_secret,
+    )
+    assert result.ready
+
+    teed = result.raw_log.read_text()
+    screen = buf.getvalue()
+    for text in (teed, screen):
+        assert hf_secret not in text
+        assert known_secret not in text
+        assert "<redacted>" in text
+
+
 
 def test_a_run_py_that_names_no_container_degrades_instead_of_waiting(
     harness, tmp_path, monkeypatch

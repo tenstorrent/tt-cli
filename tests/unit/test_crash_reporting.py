@@ -173,3 +173,147 @@ def test_resume_command_redacts_secrets(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["tt", "serve", "--token", secret])
     assert _resume_command() == "tt serve --token <redacted>"
 
+
+def test_unexpected_error_redacts_exception_message_and_evidence(monkeypatch, capsys):
+    # Split synthetic token literal so static secret scanners do not flag tests.
+    secret = "hf_" + "crashCardSecret1234567890abcdef"
+    monkeypatch.setattr(sys, "argv", ["tt", "device", "status"])
+    try:
+        raise ValueError(f"auth failed for {secret}")
+    except ValueError as exc:
+        _report_unexpected(exc)
+
+    err = capsys.readouterr().err
+    assert secret not in err
+    assert "<redacted>" in err
+    assert "Traceback (most recent call last)" not in err
+
+    from tenstorrent.config.paths import get_paths
+
+    logs = sorted(get_paths().logs_dir.glob("*-crash.log"))
+    assert logs, "no crash log was written"
+    assert secret not in logs[-1].read_text()
+
+
+def test_verbose_unexpected_error_redacts_traceback(monkeypatch, capsys):
+    secret = "hf_" + "verboseCrashSecret1234567890abcd"
+    monkeypatch.setattr(sys, "argv", ["tt", "device", "status", "-v"])
+    try:
+        raise RuntimeError(f"boom with {secret}")
+    except RuntimeError as exc:
+        _report_unexpected(exc)
+
+    err = capsys.readouterr().err
+    assert "Traceback (most recent call last)" in err
+    assert secret not in err
+    assert "<redacted>" in err
+
+
+def test_unexpected_error_scrubs_argv_secret_echoed_bare_in_message(monkeypatch, capsys):
+    bare_secret = "opaqueArgv" + "SecretToken987654321"
+    monkeypatch.setattr(sys, "argv", ["tt", "serve", "--token", bare_secret])
+    try:
+        raise RuntimeError(f"unexpected failure near {bare_secret}")
+    except RuntimeError as exc:
+        _report_unexpected(exc)
+
+    err = capsys.readouterr().err
+    assert bare_secret not in err
+    assert "<redacted>" in err
+
+    from tenstorrent.config.paths import get_paths
+
+    logs = sorted(get_paths().logs_dir.glob("*-crash.log"))
+    assert logs, "no crash log was written"
+    log_text = logs[-1].read_text()
+    assert bare_secret not in log_text
+    assert "<redacted>" in log_text
+
+
+def test_unexpected_error_scrubs_repeated_secret_under_non_secret_flag(monkeypatch, capsys):
+    bare_secret = "opaqueRepeat" + "SecretToken123456789"
+    monkeypatch.setattr(
+        sys, "argv", ["tt", "serve", "--token", bare_secret, "--model", bare_secret]
+    )
+    try:
+        raise RuntimeError(f"failed near {bare_secret}")
+    except RuntimeError as exc:
+        _report_unexpected(exc)
+
+    err = capsys.readouterr().err
+    assert bare_secret not in err
+    assert "<redacted>" in err
+
+    from tenstorrent.config.paths import get_paths
+
+    logs = sorted(get_paths().logs_dir.glob("*-crash.log"))
+    assert logs, "no crash log was written"
+    log_text = logs[-1].read_text()
+    assert bare_secret not in log_text
+    assert "$ tt serve --token '<redacted>' --model '<redacted>'" in log_text
+
+
+def test_unexpected_error_scrubs_exception_secret_from_argv_and_log(monkeypatch, capsys):
+    exc_secret = "opaqueExc" + "SecretValue123456789"
+    monkeypatch.setattr(sys, "argv", ["tt", "serve", "--model", exc_secret])
+    try:
+        raise RuntimeError(f"auth failed with api_key={exc_secret}")
+    except RuntimeError as exc:
+        _report_unexpected(exc)
+
+    err = capsys.readouterr().err
+    assert exc_secret not in err
+    assert "<redacted>" in err
+
+    from tenstorrent.config.paths import get_paths
+
+    logs = sorted(get_paths().logs_dir.glob("*-crash.log"))
+    assert logs, "no crash log was written"
+    log_text = logs[-1].read_text()
+    assert exc_secret not in log_text
+    assert "$ tt serve --model '<redacted>'" in log_text
+
+
+def test_unexpected_error_fails_closed_on_disk_when_redaction_fails(monkeypatch, capsys):
+    from tenstorrent.config.paths import get_paths
+    from tenstorrent.redaction import Redactor
+
+    secret = "opaqueFailClosed" + "Secret987654321"
+    logs_dir = get_paths().logs_dir
+    before = set(logs_dir.glob("*-crash.log"))
+
+    def boom(self, text):
+        raise RuntimeError("redactor broke")
+
+    monkeypatch.setattr(Redactor, "final", boom)
+    monkeypatch.setattr(sys, "argv", ["tt", "serve", "--token", secret])
+    try:
+        raise RuntimeError(f"failed with {secret}")
+    except RuntimeError as exc:
+        _report_unexpected(exc)
+
+    err = capsys.readouterr().err
+    assert secret not in err
+    assert "<unavailable: redaction failed>" in err
+    assert "tt serve" not in err
+    assert set(logs_dir.glob("*-crash.log")) == before
+
+
+def test_unexpected_error_still_redacts_card_when_run_log_fails(monkeypatch, capsys):
+    secret = "hf_" + "noLogCrashSecret1234567890abcdef"
+    monkeypatch.setattr(sys, "argv", ["tt", "serve", "--token", secret])
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("tenstorrent.tools.runlog.open_run_log", boom)
+    try:
+        raise RuntimeError(f"failed with {secret}")
+    except RuntimeError as exc:
+        _report_unexpected(exc)
+
+    err = capsys.readouterr().err
+    assert "tt hit an unexpected error" in err
+    assert secret not in err
+    assert "<redacted>" in err
+

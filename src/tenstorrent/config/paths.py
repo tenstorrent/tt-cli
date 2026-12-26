@@ -76,7 +76,11 @@ class Paths:
 
     @property
     def logs_dir(self) -> Path:
-        return self.data_dir / "logs"
+        path = self.data_dir / "logs"
+        from ..tools.runlog import harden_logs_dir
+
+        harden_logs_dir(path)
+        return path
 
     @property
     def installer_work_dir(self) -> Path:
